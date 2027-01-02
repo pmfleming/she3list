@@ -3,6 +3,7 @@ use super::catalogue;
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use update_api::observations::ReleaseSource;
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq, PartialOrd, Ord)]
 #[serde(tag = "provider", rename_all = "kebab-case", deny_unknown_fields)]
@@ -131,3 +132,30 @@ pub(crate) fn valid_version(version: &str) -> bool {
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b".+-_~".contains(&b))
 }
+
+/// The same source, as the worker keeps it and sends it. The names and the tag that it has here
+/// are those of the inventory that the system is built with.
+macro_rules! both_ways {
+    ($($name:ident { $($field:ident),* }),+ ; $($unit:ident),+) => {
+        impl From<Source> for ReleaseSource {
+            fn from(source: Source) -> Self {
+                match source {
+                    $(Source::$name { $($field),* } => Self::$name { $($field),* },)+
+                    $(Source::$unit => Self::$unit,)+
+                }
+            }
+        }
+        impl From<ReleaseSource> for Source {
+            fn from(source: ReleaseSource) -> Self {
+                match source {
+                    $(ReleaseSource::$name { $($field),* } => Self::$name { $($field),* },)+
+                    $(ReleaseSource::$unit => Self::$unit,)+
+                }
+            }
+        }
+    };
+}
+both_ways!(
+    Github { repo, tag_prefix }, Archive { project }, Gnome { project };
+    ChromeStable, VscodeStable, KernelStable, ElectrumStable, AndroidStudioStable
+);

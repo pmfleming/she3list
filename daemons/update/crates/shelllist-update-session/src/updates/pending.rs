@@ -1,37 +1,15 @@
-//! The worker's published pending set, its tray summary and its one notification.
+//! What the worker last found pending, and the one notification about it.
 use anyhow::Result;
-use shelllist_update_status::pending::{FILE_NAME, MAX_BYTES, PendingSet};
+use shelllist_update_status::{
+    Stored as _,
+    pending::{FILE_NAME, MAX_BYTES, PendingSet},
+};
 use std::path::Path;
 
 pub(super) fn read(directory: &Path) -> Result<Option<PendingSet>> {
     shelllist_daemon_core::read_bytes_bounded(&directory.join(FILE_NAME), MAX_BYTES as u64)?
         .map(|bytes| Ok(PendingSet::decode(&bytes)?))
         .transpose()
-}
-
-/// A reboot is needed when a boot-time component of the current system
-/// differs from the booted one.
-pub(super) fn reboot_needed(current: &Path, booted: &Path) -> bool {
-    ["kernel", "initrd", "kernel-modules", "systemd"]
-        .iter()
-        .any(|name| {
-            std::fs::canonicalize(current.join(name)).ok()
-                != std::fs::canonicalize(booted.join(name)).ok()
-        })
-}
-
-/// "6 pending · most behind 128 d · reboot needed".
-pub(super) fn summary(set: Option<&PendingSet>, reboot: bool) -> String {
-    let mut parts = Vec::new();
-    match set {
-        Some(set) if !set.items.is_empty() => parts.push(set.summary()),
-        Some(_) => parts.push("Nothing pending".into()),
-        None => {}
-    }
-    if reboot {
-        parts.push("reboot needed".into());
-    }
-    parts.join(" · ")
 }
 
 /// "6 updates pending" / "Most behind: sops-nix, 128 days. Also NixOS, Home Manager and 3 more."
@@ -69,8 +47,11 @@ pub(super) fn announcement(set: &PendingSet) -> (String, String) {
 
 #[cfg(test)]
 pub(super) mod tests {
-    use super::{announcement, read, reboot_needed, summary};
-    use shelllist_update_status::pending::{PendingItem, PendingSet, identity};
+    use super::{announcement, read};
+    use shelllist_update_status::{
+        Stored as _,
+        pending::{PendingItem, PendingSet, identity},
+    };
 
     pub(crate) fn set(names: &[(&str, u64)]) -> PendingSet {
         let items: Vec<_> = names
@@ -100,7 +81,7 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn summary_and_announcement_name_the_most_behind_item_without_thresholds() {
+    fn the_announcement_names_the_most_behind_item_without_thresholds() {
         let six = set(&[
             ("sops-nix", 128),
             ("NixOS", 112),
@@ -117,12 +98,6 @@ pub(super) mod tests {
             )
         );
         assert_eq!(
-            summary(Some(&six), true),
-            "6 pending · most behind 128 d · reboot needed"
-        );
-        assert_eq!(summary(Some(&set(&[])), false), "Nothing pending");
-        assert_eq!(summary(None, false), "");
-        assert_eq!(
             announcement(&set(&[("NixOS", 1)])).1,
             "Most behind: NixOS, 1 day."
         );
@@ -132,12 +107,5 @@ pub(super) mod tests {
         assert_eq!(read(root.path()).unwrap().unwrap(), six);
         std::fs::write(root.path().join("pending.json"), "{").unwrap();
         assert!(read(root.path()).is_err());
-        for system in ["current", "booted"] {
-            std::fs::create_dir(root.path().join(system)).unwrap();
-            std::fs::write(root.path().join(system).join("kernel"), system).unwrap();
-        }
-        let (current, booted) = (root.path().join("current"), root.path().join("booted"));
-        assert!(reboot_needed(&current, &booted));
-        assert!(!reboot_needed(&current, &current));
     }
 }

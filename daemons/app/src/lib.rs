@@ -23,11 +23,6 @@ mod rates;
 pub mod resources;
 pub mod service;
 pub mod settings;
-#[expect(
-    clippy::disallowed_types,
-    clippy::disallowed_methods,
-    reason = "what the update worker prints is JSON, until its daemon has left that (job 10)"
-)]
 pub mod software;
 
 pub use config::Config;

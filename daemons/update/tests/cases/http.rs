@@ -23,6 +23,18 @@ struct Server {
     stop: Arc<AtomicBool>,
     thread: Option<std::thread::JoinHandle<()>>,
 }
+/// How long the answer to `/slow` is held back. The test that asks for it stops
+/// the server when it is done, so only a client that waits for the answer waits
+/// this long.
+const HELD: Duration = Duration::from_secs(20);
+
+fn hold(stop: &AtomicBool) {
+    let since = Instant::now();
+    while !stop.load(Ordering::SeqCst) && since.elapsed() < HELD {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
 impl Server {
     fn new() -> Self {
         let certificate =
@@ -30,8 +42,15 @@ impl Server {
         // Public, test-only key, never used for a deployed endpoint.
         let key =
             PrivateKeyDer::from_pem_slice(include_bytes!("../fixtures/localhost.key")).unwrap();
+        #[expect(
+            deprecated,
+            reason = "the client has the same provider; no test here is about post-quantum keys"
+        )]
+        let provider = rustls::crypto::ring::default_provider();
         let config = Arc::new(
-            ServerConfig::builder()
+            ServerConfig::builder_with_provider(Arc::new(provider))
+                .with_safe_default_protocol_versions()
+                .unwrap()
                 .with_no_client_auth()
                 .with_single_cert(vec![certificate], key)
                 .unwrap(),
@@ -71,7 +90,7 @@ impl Server {
                     "/redirect" => format!("HTTP/1.1 302 Found\r\nLocation: {redirect}/redirect\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"),
                     "/insecure" => "HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1/unsafe\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".into(),
                     "/error" => "HTTP/1.1 503 Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".into(),
-                    _ => { if path == "/slow" { std::thread::sleep(Duration::from_millis(200)); } "HTTP/1.1 200 OK\r\nContent-Length: 5\r\nConnection: close\r\n\r\nhello".into() }
+                    _ => { if path == "/slow" { hold(&flag); } "HTTP/1.1 200 OK\r\nContent-Length: 5\r\nConnection: close\r\n\r\nhello".into() }
                 };
                 let _ = stream.write_all(response.as_bytes());
                 let _ = stream.flush();
@@ -129,7 +148,7 @@ async fn metadata_deadlines_and_cancellation_do_not_wait_for_http_completion() {
     let http = client(&runner);
     let start = Instant::now();
     assert!(http.get(&format!("{}/slow", server.url)).await.is_err());
-    assert!(start.elapsed() < Duration::from_millis(150));
+    assert!(start.elapsed() < HELD / 2);
     runner.cancelled.store(true, Ordering::SeqCst);
     assert!(http.get(&server.url).await.is_err());
 }

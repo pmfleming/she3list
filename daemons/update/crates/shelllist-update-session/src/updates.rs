@@ -1,200 +1,132 @@
-use std::path::{Path, PathBuf};
+//! What the daemon knows: it looks at what root and the rebuild scripts write down, tells who
+//! watches, and hands the person a notification.
+use std::{path::Path, sync::Arc, time::Duration};
 
 use anyhow::{Context, Result, ensure};
-use shelllist_update_status::{FILE_NAME, MAX_BYTES, Readiness};
+use shelllist_update_status::{JobState, Outcome};
+use shelllist_update_store::public::{self, Ledger};
+use update_api::{building::BackgroundBuild, overview::UpdateState, params::OpenParams};
 
-use crate::{
-    model::{UpdateLane, UpdateState},
-    state::StateStore,
-};
+use crate::{Config, notification::NotificationService, state::StateStore};
 
 mod catalog;
+#[expect(
+    clippy::disallowed_methods,
+    reason = "what was told is JSON in our database, until the job `state into the store`"
+)]
 mod desktop;
-#[cfg(test)]
-mod desktop_tests;
 mod files;
 pub mod history;
 mod jobs;
-mod json;
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the rebuild scripts write JSON, until they are a command (a later job)"
+)]
 pub mod manual;
 #[cfg(test)]
+#[expect(
+    clippy::disallowed_methods,
+    clippy::disallowed_types,
+    clippy::disallowed_macros,
+    reason = "the rebuild scripts write JSON"
+)]
 mod manual_tests;
 pub mod overview;
 mod pending;
 mod reader;
 mod snapshot;
-mod tray;
 mod watch;
 
-pub async fn open(run_id: &str, token: Option<&str>) -> Result<()> {
-    ensure!(
-        run_id.is_empty() || shelllist_update_status::valid_run_id(run_id),
-        "Invalid update run identity"
-    );
-    let mut command = tokio::process::Command::new(
-        std::env::var_os("BAR_DAEMON_SHELLLIST").unwrap_or_else(|| "shelllist".into()),
-    );
-    if run_id.is_empty() {
-        command.args(["updates", "next"]);
-    } else {
-        command.args(["updates", "run", run_id]);
-    }
-    if let Some(token) = token.filter(|token| token.len() <= 4096) {
+/// Starts the program that shows the updates. Nothing of it is the caller's but the name of a
+/// run and the token that brings its window to the front.
+pub async fn open(config: &Config, params: &OpenParams) -> Result<()> {
+    let mut command = tokio::process::Command::new(&config.shelllist);
+    match &params.run_id {
+        Some(run) => command.args(["updates", "run", run]),
+        None => command.args(["updates", "next"]),
+    };
+    let token = params.activation_token.as_ref();
+    if let Some(token) = token.filter(|it| it.len() <= 4096) {
         command.env("XDG_ACTIVATION_TOKEN", token);
     }
     command.kill_on_drop(true);
-    let status = tokio::time::timeout(std::time::Duration::from_secs(5), command.status())
+    command.stdin(std::process::Stdio::null());
+    let status = tokio::time::timeout(Duration::from_secs(5), command.status())
         .await
         .context("Updates launcher timed out")??;
     ensure!(status.success(), "Updates launcher failed");
     Ok(())
 }
 
-const DEFAULT_STATE_DIR: &str = "/var/lib/nixos-delayed-updates-v2";
-
-pub fn state_dir() -> PathBuf {
-    std::env::var_os("BAR_DAEMON_UPDATE_STATE_DIR")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(DEFAULT_STATE_DIR))
-}
-
-pub async fn monitor(
-    store: StateStore,
-    service: std::sync::Arc<crate::notification::NotificationService>,
-) {
-    monitor_path(store, state_dir(), Some(service)).await;
-}
-
-async fn monitor_path(
-    store: StateStore,
-    directory: PathBuf,
-    service: Option<std::sync::Arc<crate::notification::NotificationService>>,
-) {
-    let enabled =
-        service.is_some() && std::env::var("BAR_DAEMON_UPDATE_DESKTOP").as_deref() != Ok("0");
-    let collect_history = service.is_some();
-    let manual_directory = collect_history.then(manual::directory).flatten();
-    let mut history = service.map(|service| HistoryMonitor {
-        publisher: enabled.then(|| desktop::Publisher::new(service)),
-        last_revision: None,
-        delivered_revision: None,
-    });
-    let tray = if enabled {
-        tray::start()
-            .await
-            .map_err(|error| tracing::warn!(%error, "Update tray unavailable"))
-            .ok()
-    } else {
-        None
+/// Looks for as long as the daemon runs.
+pub async fn monitor(store: &StateStore, config: &Config, notifications: NotificationService) {
+    let publisher = config.deliveries.clone();
+    let mut history = HistoryMonitor {
+        publisher: publisher.map(|it| desktop::Publisher::new(notifications, it)),
+        ..HistoryMonitor::default()
     };
+    let (directory, rebuilds) = (&config.state_dir, config.rebuild_dir.as_deref());
+    let ledger = config.ledger();
     let mut watch = watch::Watch::new();
     let mut manual_watch = watch::Watch::new_rebuilds();
-    let mut pending = PendingMonitor::default();
     loop {
-        watch.refresh(&directory);
-        if let Some(path) = &manual_directory {
+        watch.refresh(directory);
+        if let Some(path) = rebuilds {
             manual_watch.refresh(path);
         }
-        if history.is_some() {
-            // Readers between this wake and the reload below load directly.
-            snapshot::invalidate(&directory, manual_directory.as_deref());
-        }
-        let mut active = refresh_path(&store, directory.clone()).await;
-        if let Some(history) = &mut history {
-            match history
-                .refresh(&store, directory.clone(), manual_directory.clone())
-                .await
-            {
-                Ok(running) => active |= running,
-                Err(error) => {
-                    tracing::warn!(error = %format_args!("{error:#}"), "Update history refresh unavailable")
-                }
+        // Readers between this wake and the reload below load directly.
+        snapshot::invalidate(directory, rebuilds);
+        let state = refresh(store, &ledger).await;
+        let mut active = state.jobs.iter().any(|it| it.status == JobState::Running);
+        match history.refresh(store, config).await {
+            Ok(running) => active |= running,
+            Err(error) => {
+                tracing::warn!(error = %format_args!("{error:#}"), "Update history refresh unavailable");
             }
-            pending
-                .refresh(&directory, history.publisher.as_mut(), tray.as_ref())
-                .await;
         }
-        tokio::select! { _ = watch.wait(active) => {}, _ = manual_watch.wait(active), if manual_directory.is_some() => {} }
+        history.announce(directory).await;
+        history.warn(&state).await;
+        tokio::select! {
+            () = watch.wait(active) => {}
+            () = manual_watch.wait(active), if rebuilds.is_some() => {}
+        }
     }
 }
 
-/// The tray summary and the one notification per new pending set.
 #[derive(Default)]
-struct PendingMonitor {
-    shown: Option<String>,
-    announced: Option<String>,
-}
-impl PendingMonitor {
-    async fn refresh(
-        &mut self,
-        directory: &Path,
-        publisher: Option<&mut desktop::Publisher>,
-        tray: Option<&tray::Guard>,
-    ) {
-        let set = match pending::read(directory) {
-            Ok(set) => set,
-            Err(error) => {
-                tracing::warn!(error = %format_args!("{error:#}"), "Pending update set unavailable");
-                None
-            }
-        };
-        let reboot = pending::reboot_needed(
-            Path::new("/run/current-system"),
-            Path::new("/run/booted-system"),
-        );
-        let summary = pending::summary(set.as_ref(), reboot);
-        if self.shown.as_ref() != Some(&summary) {
-            if let Some(tray) = tray {
-                tray.summarize(summary.clone()).await;
-            }
-            self.shown = Some(summary);
-        }
-        let (Some(set), Some(publisher)) = (set, publisher) else {
-            return;
-        };
-        if self.announced.as_ref() == Some(&set.id) {
-            return;
-        }
-        match publisher.announce(&set).await {
-            Ok(()) => self.announced = Some(set.id),
-            Err(error) => {
-                tracing::warn!(error = %format_args!("{error:#}"), "Pending update notification unavailable")
-            }
-        }
-    }
-}
-
 struct HistoryMonitor {
     last_revision: Option<u64>,
     delivered_revision: Option<u64>,
+    /// The pending set that was announced last.
+    announced: Option<String>,
+    /// The build by itself that was looked at last.
+    build: Option<BackgroundBuild>,
+    /// `None`: nobody is told of anything.
     publisher: Option<desktop::Publisher>,
 }
+
 impl HistoryMonitor {
-    async fn refresh(
-        &mut self,
-        store: &StateStore,
-        directory: PathBuf,
-        manual: Option<PathBuf>,
-    ) -> Result<bool> {
-        let catalog = {
-            let (directory, manual) = (directory.clone(), manual.clone());
-            reader::run(move || {
-                Ok(std::sync::Arc::new(history::load_catalog(
-                    &directory,
-                    manual.as_deref(),
-                )))
-            })
-            .await?
+    /// Whether something is under way.
+    async fn refresh(&mut self, store: &StateStore, config: &Config) -> Result<bool> {
+        let (ledger, rebuilds) = (config.ledger(), config.rebuild_dir.clone());
+        let read = move || {
+            Ok(Arc::new(history::load_catalog(
+                &ledger,
+                rebuilds.as_deref(),
+            )))
         };
+        let generation = snapshot::generation();
+        let catalog = reader::run(read).await?;
         let revision = catalog.revision().context("Fingerprint update catalog")?;
         // Publish before invalidating clients so their re-read hits this copy.
-        snapshot::publish(
-            &directory,
-            manual.as_deref(),
-            std::sync::Arc::clone(&catalog),
+        snapshot::publish_if(
+            generation,
+            &config.state_dir,
+            config.rebuild_dir.as_deref(),
+            Arc::clone(&catalog),
         );
         if self.last_revision != Some(revision) {
-            store.invalidate_update_history().await;
+            store.history_changed();
             self.last_revision = Some(revision);
         }
         // Successful delivery needs no repeated cursor I/O or reconciliation.
@@ -208,108 +140,107 @@ impl HistoryMonitor {
                 .context("Deliver update outcomes")?;
             self.delivered_revision = Some(revision);
         }
-        Ok(catalog
-            .entries
-            .iter()
-            .any(|entry| entry.outcome == "running"))
+        let mut runs = catalog.entries.iter();
+        Ok(runs.any(|entry| entry.run.outcome == Outcome::Running))
+    }
+
+    /// One notification for each new pending set.
+    async fn announce(&mut self, directory: &Path) {
+        let Some(publisher) = &mut self.publisher else {
+            return;
+        };
+        let set = match pending::read(directory) {
+            Ok(Some(set)) if self.announced.as_ref() != Some(&set.id) => set,
+            Ok(_) => return,
+            Err(error) => {
+                tracing::warn!(error = %format_args!("{error:#}"), "Pending update set unavailable");
+                return;
+            }
+        };
+        match publisher.announce(&set).await {
+            Ok(()) => self.announced = Some(set.id),
+            Err(error) => {
+                tracing::warn!(error = %format_args!("{error:#}"), "Pending update notification unavailable");
+            }
+        }
     }
 }
 
-pub async fn refresh_default(store: &StateStore) -> Result<UpdateState> {
-    let directory = state_dir();
-    let state = tokio::task::spawn_blocking(move || read_state(&directory))
-        .await
-        .context("join update status refresh")??;
-    store.update_updates(state.clone()).await;
-    Ok(state)
+impl HistoryMonitor {
+    /// A build by itself that was stopped has no run, so it is told from the state.
+    async fn warn(&mut self, state: &UpdateState) {
+        let Some(publisher) = &mut self.publisher else {
+            return;
+        };
+        if state.awaits_restart || self.build == state.background {
+            return;
+        }
+        match publisher.warn(state.background.as_ref()).await {
+            Ok(()) => self.build.clone_from(&state.background),
+            Err(error) => {
+                tracing::warn!(error = %format_args!("{error:#}"), "The warning cannot be told");
+            }
+        }
+    }
 }
 
-/// True while a job is projected as running.
-async fn refresh_path(store: &StateStore, directory: PathBuf) -> bool {
-    let state_directory = directory_display(&directory);
-    let result = tokio::task::spawn_blocking(move || read_state(&directory))
-        .await
-        .unwrap_or_else(|error| Err(error.into()));
-    let state = match result {
-        Ok(state) => state,
-        // Keep the last published lanes and jobs rather than reporting the
-        // service as unavailable because one read failed.
-        Err(error) => UpdateState {
-            state_directory,
-            error: Some(format!("{error:#}")),
-            ..store.snapshot().await
-        },
+/// Looks at the jobs again and tells who watches when they are others.
+pub async fn refresh(store: &StateStore, ledger: &Ledger) -> UpdateState {
+    let look = store.look();
+    let read = {
+        let ledger = ledger.clone();
+        tokio::task::spawn_blocking(move || read_state(&ledger))
     };
-    let active = state.jobs.iter().any(|job| job.status == "running");
-    store.update_updates(state).await;
-    active
+    let state = read.await.unwrap_or_else(|error| UpdateState {
+        // One look that failed does not take away what was known.
+        error: Some(error.to_string()),
+        ..store.last()
+    });
+    store.found(look, state)
 }
 
-fn read_state(directory: &Path) -> Result<UpdateState> {
+/// Somebody has heard that root is from another build. What was remembered of root does not
+/// count any more, and who watches is told at once.
+pub async fn look_again(store: &StateStore, config: &Config) {
+    if store.last().awaits_restart {
+        return;
+    }
+    public::forget();
+    snapshot::invalidate(&config.state_dir, config.rebuild_dir.as_deref());
+    if refresh(store, &config.ledger()).await.awaits_restart {
+        store.history_changed();
+    }
+}
+
+fn read_state(ledger: &Ledger) -> UpdateState {
+    let directory = ledger.directory();
+    let state = UpdateState {
+        state_directory: directory.to_string_lossy().into_owned(),
+        ..UpdateState::default()
+    };
     if !directory.exists() {
-        return Ok(UpdateState {
-            available: false,
-            state_directory: directory_display(directory),
-            error: None,
-            ..UpdateState::default()
-        });
+        return state;
     }
-    let (lane, error) = match read_lane(directory, "delayed") {
-        Ok(lane) => (lane, None),
-        Err(error) => (
-            UpdateLane {
-                name: "delayed".into(),
-                ..Default::default()
-            },
-            Some(format!("Update readiness is unavailable: {error:#}")),
-        ),
-    };
-    let (jobs, jobs_error) = jobs::read(directory);
-    let error = match (error, jobs_error) {
-        (Some(lane), Some(jobs)) => Some(format!("{lane}\n{jobs}")),
-        (lane, jobs) => lane.or(jobs),
-    };
-    Ok(UpdateState {
+    let state = UpdateState {
         available: true,
-        ready: lane.ready,
-        lanes: vec![lane],
-        jobs,
-        state_directory: directory_display(directory),
-        error,
-    })
-}
-
-fn read_lane(directory: &Path, name: &str) -> Result<UpdateLane> {
-    let bytes = shelllist_daemon_core::read_bytes_bounded(
-        &directory.join(name).join(FILE_NAME),
-        MAX_BYTES as u64,
-    )?
-    .context("readiness.json is missing; update-worker must publish its public status")?;
-    let record = Readiness::decode(&bytes)?;
-    let Some(candidate) = record.candidate else {
-        return Ok(UpdateLane {
-            name: name.into(),
-            ..Default::default()
-        });
+        ..state
     };
-    // Check the path contained in this record, never the mutable legacy link.
-    ensure!(
-        std::fs::metadata(&candidate.system)?.is_dir(),
-        "Candidate system is not a directory"
-    );
-    Ok(UpdateLane {
-        name: name.into(),
-        ready: true,
-        revision: Some(candidate.revision),
-        base_hash: Some(candidate.base_hash),
-        created_at: Some(candidate.created_at),
-        auto_apply: candidate.auto_apply,
-        system: Some(directory_display(&candidate.system)),
-    })
-}
-
-fn directory_display(path: &Path) -> String {
-    path.to_string_lossy().to_string()
+    let Ok((jobs, error)) = jobs::read(ledger) else {
+        return UpdateState {
+            awaits_restart: true,
+            ..state
+        };
+    };
+    let background = public::background(ledger).unwrap_or_else(|error| {
+        tracing::warn!(error = %format_args!("{error:#}"), "The build by itself cannot be read");
+        None
+    });
+    UpdateState {
+        jobs,
+        error,
+        background,
+        ..state
+    }
 }
 
 #[cfg(test)]

@@ -1,28 +1,33 @@
 # Test suites
 
-The suite has **111 default tests** (75 Rust + 36 Python), plus **one opt-in
-real-Nix regression**: **112 registered tests** in total. These are discovered
-libtest functions and unittest methods, not individual rows in an input matrix.
-The Nix launcher derivation and external host/vendor integration checks are
-separate packaging checks, unchanged by this count.
+The Rust tests are those of the worker, of the session daemon and of the two crates of records,
+and run with the worker package. The Nix launcher derivation and external host and vendor
+checks are separate packaging checks.
 
 ## Coverage map
 
-| Rust tests | Registered tests | Essential contracts |
-| --- | ---: | --- |
-| `tests/cases/manifest.rs` | 6 | Durable hash oracles, capture/verify races, hidden edits, modes/symlinks, lock projection and helper failures |
-| `tests/cases/vendor.rs` | 20 | Provider metadata trust, complete integrity digests, isolated profiles, aggregate outcomes, holds, rollback, retention and interruption |
-| `tests/cases/http.rs` | 2 | Real loopback TLS, redirects, status/body limits, cancellation and deadlines |
-| `tests/cases/process.rs` | 5 | Output bounds, environment isolation, process groups, cancellation before/after spawn and abandoned futures |
-| `tests/cases/source.rs` | 4 | Git failures/hooks, escaping trees/submodules, regular locks and FIFOs |
-| `tests/cases/state.rs` | 4 | Atomic persistence, inode/directory trust and status contracts |
-| `tests/cases/system.rs` | 13 | Quarantine, approval, source/lock races, independent verification, next-boot staging and recovery |
-| `tests/cases/transaction.rs` | 7 | Staging preconditions, complete preimages, every recovery phase, retry, unrelated edits and cancellation-safe cleanup |
-| `tests/cases/worker.rs` | 7 | CLI/config trust boundaries, runtime/root guard, family/deployment locks, status failures and lanes |
-| `tests/cases/readiness.rs` | 5 | Candidate lifecycle/manual policy, display-not-authority boundary, invalidation ordering and atomic concurrent reads |
-| `tests/cases/source_graph.rs` | 1 opt-in | Changed local graphs, stable snapshots, remote-only persistence and live-lock preservation |
-| `crates/shelllist-update-status/src/lib.rs` | 2 | Bounded public DTO decoding, required candidate fields, versioning and malformed records |
-| **Rust total** | **76** | **75 default + 1 opt-in** |
+| Rust tests | Essential contracts |
+| --- | --- |
+| `tests/cases/manifest.rs` | Durable hash oracles, capture/verify races, hidden edits, modes/symlinks, lock projection and helper failures |
+| `tests/cases/vendor.rs` | Provider metadata trust, complete integrity digests, isolated profiles, aggregate outcomes, holds, rollback, retention and interruption |
+| `tests/cases/http.rs` | Real loopback TLS, redirects, status/body limits, cancellation and deadlines |
+| `tests/cases/process.rs` | Output bounds, environment isolation, process groups, cancellation before/after spawn and abandoned futures |
+| `tests/cases/source.rs` | Git failures/hooks, escaping trees/submodules, regular locks and FIFOs |
+| `tests/cases/state.rs` | Atomic persistence, inode/directory trust and status contracts |
+| `tests/cases/system.rs` | Quarantine, approval, source/lock races, independent verification, next-boot staging and recovery |
+| `tests/cases/transaction.rs` | Staging preconditions, complete preimages, every recovery phase, retry, unrelated edits and cancellation-safe cleanup |
+| `tests/cases/worker.rs` | CLI/config trust boundaries, runtime/root guard, family/deployment locks, status failures and lanes |
+| `tests/cases/reader.rs` | What `update-worker read` answers over the connection that it was started with |
+| `tests/cases/update.rs` | One update from the plan to the next start, and building ahead: on a change, once for each plan, and never installed. What begins on which power, and a low battery, with UPower played on a private bus |
+| `tests/cases/services.rs` | Root's three programs as processes: who may ask, what the journal says where a choice cannot be read, the end when they are told to end, and the installed programs for who is not root |
+| `nix/tests/units.nix` | The same programs in their units in a virtual machine: the sandbox of each, and what people with other accounts are answered (`nix build .#checks.x86_64-linux.update-units`). `tests/units/ask_root.rs` asks there |
+| `tests/cases/largest.rs` | The largest answers that the bounds of the worker allow, against the limit of each method |
+| `tests/cases/source_graph.rs` | Changed local graphs, stable snapshots, remote-only persistence and live-lock preservation |
+| `src/actions.rs`, `src/policy_service.rs`, `src/status.rs` and the other modules | Who may ask root for what, what the Nix modules declare, the plan, the status and its text |
+| `crates/shelllist-update-status` | What a record must meet, its size, and which runs are kept |
+| `crates/shelllist-update-store` | The ledger, and the socket of the observations with a caller of another person |
+| `crates/shelllist-update-session/src` | The history with its limits, the overview, what the desktop is told |
+| `crates/shelllist-update-session/tests/session` | The daemon as a process on a private bus, beside a worker and a root that are played: every method and stream, the refusals, the time between an installation and the restart with the session manager played, calls under way at the end, one notification for a run |
 
 | Python tests | Tests | Essential contracts |
 | --- | ---: | --- |
@@ -49,17 +54,26 @@ Default Rust tests need Rust/Cargo, Git and util-linux. They use temporary
 checkouts, real local Git, an independent Rust subprocess fixture and offline
 metadata. TLS tests bind only to loopback, with a committed **public test-only**
 localhost key/certificate. They need no provider credentials, root or live
-profiles. Golden fixtures contain Python-generated bytes and hashes, but Rust
+profiles. Tests that need a bus start `dbus-daemon` with one of their own. Golden fixtures contain Python-generated bytes and hashes, but Rust
 tests do not invoke Python. Python cache tests use only temporary directories;
 no test prunes real workspace caches.
 
 `tests/support/effects.rs` is a harness-free Cargo example. `cargo test` builds it
 as `examples/test-effects`; `--all-targets` (including `cargo llvm-cov`) builds it
 only as `test_effects-HASH` in its build directory, which the native tests also accept, so coverage
-needs no extra step. Before a selected `--test native` run on a clean tree, build it:
+needs no extra step. Before a selected `--test native` run on a clean tree, and after each
+change of the worker, build it. The tests refuse one that is older than what it was made
+from:
 
 ```sh
 cargo build --locked --example test-effects
+```
+
+The tests of the session daemon start the example `played-worker` of their crate in the same way.
+Before `--test session` alone:
+
+```sh
+cargo build --locked -p shelllist-update-session --example played-worker
 ```
 
 Use matching target/profile flags for the build and test commands. The fixture's

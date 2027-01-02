@@ -1,15 +1,28 @@
-//! Session-side update domain. Privileged work is never run here: the only
-//! effects are validated by the wheel-only system action socket (see `actions`).
-pub mod actions;
-pub mod api;
-pub mod notification;
-pub mod state;
+//! The update daemon of the session: [`run`] is the whole daemon, `bin/update-daemon.rs` the
+//! program around it.
+//!
+//! It runs as the person and never changes the system. What a person asks for goes to the
+//! sockets of root, and root looks at everything again.
+mod api;
+mod config;
+mod daemon;
+mod logind;
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the bar takes a notification as JSON over D-Bus, until it is on the socket (job 7)"
+)]
+mod notification;
+mod state;
+#[cfg(test)]
+mod tests;
 pub mod updates;
 mod worker;
-pub mod model {
-    pub use shelllist_update_status::api::{UpdateJob, UpdateLane, UpdateState};
-}
-pub mod time {
+
+pub use config::{Config, System};
+pub use daemon::run;
+pub use notification::NotificationService;
+
+mod time {
     pub fn unix_ms() -> u64 {
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -17,36 +30,5 @@ pub mod time {
             .as_millis()
             .try_into()
             .unwrap_or(u64::MAX)
-    }
-}
-
-pub mod client;
-pub mod service;
-
-#[cfg(test)]
-pub(crate) mod test_bus {
-    use std::ffi::OsStr;
-    /// Run one test of this binary as the child of a private session bus. Pure
-    /// builds have no host /etc/dbus-1/session.conf, so the bus is isolated
-    /// from host configuration and service activation.
-    pub(crate) fn run_child(child: &str, env: &[(&str, &OsStr)]) {
-        let result = std::process::Command::new("dbus-run-session")
-            .arg(concat!(
-                "--config-file=",
-                env!("CARGO_MANIFEST_DIR"),
-                "/test_support/dbus-session.conf"
-            ))
-            .arg("--")
-            .arg(std::env::current_exe().unwrap())
-            .args(["--exact", child, "--nocapture"])
-            .envs(env.iter().copied())
-            .output()
-            .unwrap();
-        assert!(
-            result.status.success(),
-            "{}\n{}",
-            String::from_utf8_lossy(&result.stdout),
-            String::from_utf8_lossy(&result.stderr)
-        );
     }
 }

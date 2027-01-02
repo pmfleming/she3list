@@ -378,8 +378,7 @@ impl NotificationEngine {
         incoming: IncomingNotification,
     ) -> Result<()> {
         anyhow::ensure!(
-            key.len() <= 1024
-                && (run_id.is_empty() || shelllist_update_status::valid_run_id(&run_id)),
+            key.len() <= 1024 && (run_id.is_empty() || update_api::runs::valid_run_id(&run_id)),
             "Invalid update notification identity"
         );
         self.policy.validate(&incoming)?;
@@ -991,7 +990,7 @@ impl NotificationEngine {
         if action_key == "default"
             && let Some(run_id) = update_target
         {
-            crate::updates::open(&run_id, token.as_deref()).await?;
+            crate::updates::open(&run_id, token.clone()).await?;
         }
         if let Some(token) = token {
             self.emit(NotificationSignal::ActivationToken { id, token });

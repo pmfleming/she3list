@@ -5,10 +5,14 @@ use crate::{
 use serde_json::{Value, json};
 use sha2::{Digest, Sha512};
 use std::{collections::BTreeMap, fs, path::PathBuf, time::Duration};
+use update_api::params::{Pin, PolicyChange};
 use update_worker::{
     fs::{hash, lock},
     job::Job,
-    vendor::{self, Operation, Tool, ToolPhase, Version, discovery, profiles::Profiles},
+    vendor::{
+        self, Comparison, Operation, Tool, ToolPhase, Version, command, discovery,
+        profiles::Profiles,
+    },
     worker,
 };
 
@@ -27,7 +31,7 @@ impl Harness {
         fs::create_dir(h.f.root().join("old-profile/bin")).unwrap();
         for tool in Tool::ALL {
             fs::write(
-                h.f.root().join("old-profile/bin").join(tool.command()),
+                h.f.root().join("old-profile/bin").join(command(tool)),
                 "bootstrap",
             )
             .unwrap();
@@ -181,7 +185,7 @@ async fn reported_freshness_compares_versions_receipts_and_packaging_without_mut
     let mut h = Harness::new();
     assert!(h.state(Tool::Claude).comparison.is_none());
     assert_eq!(h.run(&[Tool::Claude], false).await, 0);
-    assert_eq!(h.state(Tool::Claude).comparison.as_deref(), Some("current"));
+    assert_eq!(h.state(Tool::Claude).comparison, Some(Comparison::Current));
     let status = h.f.read("ai/vendor/claude/status.json");
     let calls = h.calls();
     h.state(Tool::Claude);
@@ -189,7 +193,7 @@ async fn reported_freshness_compares_versions_receipts_and_packaging_without_mut
     assert_eq!(h.calls(), calls);
     h.publish(Tool::Claude, "1.2.4");
     assert_eq!(h.run(&[Tool::Claude], true).await, 0);
-    assert_eq!(h.state(Tool::Claude).comparison.as_deref(), Some("newer"));
+    assert_eq!(h.state(Tool::Claude).comparison, Some(Comparison::Newer));
     // Neither a forged cached comparison nor a hold changes release evidence.
     let mut saved = h.f.json("ai/vendor/claude/status.json");
     saved["comparison"] = json!("current");
@@ -198,16 +202,16 @@ async fn reported_freshness_compares_versions_receipts_and_packaging_without_mut
         "ai/vendor/claude/hold.json",
         &json!({"since":1,"reason":"rollback"}),
     );
-    assert_eq!(h.state(Tool::Claude).comparison.as_deref(), Some("newer"));
+    assert_eq!(h.state(Tool::Claude).comparison, Some(Comparison::Newer));
     assert!(h.state(Tool::Claude).hold.is_some());
     fs::remove_file(h.f.root().join("ai/vendor/claude/hold.json")).unwrap();
     h.publish(Tool::Claude, "1.2.3");
     assert_eq!(h.run(&[Tool::Claude], true).await, 0);
     h.f.config.vendor.recipe = h.f.root().join("different-recipe.nix");
-    assert_eq!(h.state(Tool::Claude).comparison.as_deref(), Some("rebuild"));
+    assert_eq!(h.state(Tool::Claude).comparison, Some(Comparison::Rebuild));
     h.publish(Tool::Claude, "1.2.2");
     assert_eq!(h.run(&[Tool::Claude], true).await, 1);
-    assert_eq!(h.state(Tool::Claude).comparison.as_deref(), Some("ahead"));
+    assert_eq!(h.state(Tool::Claude).comparison, Some(Comparison::Ahead));
 }
 
 fn repo(tool: Tool) -> &'static str {
@@ -539,8 +543,9 @@ async fn activation_failure_isolation_and_no_host_worktree_dependency() {
     assert_eq!(h.state(Tool::Pi).origin, "bootstrap");
     assert_eq!(h.calls(), Tool::ALL.len());
     assert_eq!(h.job()["phase"], "blocked");
-    let history = format!("state/history/{}.json", h.job()["id"].as_str().unwrap());
-    let run = shelllist_update_status::RunRecord::decode(&h.f.read(&history)).unwrap();
+    let runs = shelllist_update_store::public::history(&h.f.config.ledger()).unwrap();
+    let run = runs.unwrap().remove(0);
+    assert_eq!(h.job()["id"], run.job.id.as_str());
     assert_eq!(run.components.len(), Tool::ALL.len());
     for (component, tool) in run.components.iter().zip(Tool::ALL) {
         assert_eq!(component.name, tool.name());
@@ -868,7 +873,7 @@ fn native_ai_cli_has_no_production_configuration_or_execution_override() {
         vec!["update", "unknown"],
         vec!["rollback", "all"],
         vec!["resume"],
-        vec!["status", "--evil"],
+        vec!["status", "--json"],
         vec!["exec", "bash"],
     ] {
         assert!(Operation::parse(&strings(&args)).is_err());
@@ -880,7 +885,7 @@ fn native_ai_cli_has_no_production_configuration_or_execution_override() {
     let output = std::process::Command::new(env!("CARGO_BIN_EXE_ai-tools"))
         .env_clear()
         .env("PATH", "/missing")
-        .args(["status", "--json"])
+        .arg("status")
         .output()
         .unwrap();
     assert_eq!(
@@ -913,10 +918,10 @@ async fn app_panel_pin_holds_independent_ai_profile_and_unpin_uses_latest_releas
             policy,
             attribute: vec!["claude-code".into()],
         });
-    let request = update_worker::policy_service::Request {
+    let request = PolicyChange {
         package: "claude-code".into(),
         source: "unstable".into(),
-        pin: Some("installed".into()),
+        pin: Some(Pin::Installed),
         expected_revision: 0,
     };
     update_worker::policy_service::update(&h.f.config, request.clone()).unwrap();
@@ -925,7 +930,7 @@ async fn app_panel_pin_holds_independent_ai_profile_and_unpin_uses_latest_releas
     assert_eq!(h.state(Tool::Claude).phase, ToolPhase::Current);
     update_worker::policy_service::update(
         &h.f.config,
-        update_worker::policy_service::Request {
+        PolicyChange {
             pin: None,
             expected_revision: 1,
             ..request

@@ -1,111 +1,105 @@
-//! Compatibility transport to the independent update owner. No storage access.
+//! A click on the notification of an update. Everything else about updates is asked at the
+//! socket of the update daemon.
 use std::{
-    sync::atomic::{AtomicBool, Ordering},
+    path::{Path, PathBuf},
     time::Duration,
 };
 
-use crate::{model::UpdateState, state::StateStore};
-use anyhow::Result;
-pub(crate) use shelllist_update_session::client::open;
+use anyhow::{Context, Result};
+use shelllist_daemon_core::{BlockingCaller, api::Daemon as _};
+use update_api::{UpdateDaemon, params::OpenParams, session::Open};
 
-const RETRY_INITIAL: Duration = Duration::from_secs(2);
-const RETRY_MAXIMUM: Duration = Duration::from_secs(60);
-
-pub(crate) async fn refresh_default(store: &StateStore) -> Result<UpdateState> {
-    let value = shelllist_update_session::client::refresh().await?;
-    store.update_updates(value.clone()).await;
-    Ok(value)
+/// Asks the update daemon to show this run, or what is pending when `run_id` is empty.
+pub(crate) async fn open(run_id: &str, token: Option<String>) -> Result<()> {
+    let runtime = std::env::var_os("XDG_RUNTIME_DIR").context("XDG_RUNTIME_DIR is required")?;
+    let socket = Path::new(&runtime).join(format!("{}.sock", UpdateDaemon::SOCKET));
+    open_at(socket, run_id, token).await
 }
 
-pub(crate) async fn monitor(store: StateStore) {
-    // Halved so the first retry after an absence still waits RETRY_INITIAL.
-    let mut delay = RETRY_INITIAL / 2;
-    loop {
-        let connected = AtomicBool::new(false);
-        let result = shelllist_update_session::client::watch(|value| {
-            connected.store(true, Ordering::Relaxed);
-            let store = store.clone();
-            async move { store.replace_updates(value).await }
-        })
-        .await;
-        // The error state deduplicates, so an absent owner does not republish
-        // UPDATES on every retry; only real transitions reach subscribers.
-        store
-            .update_updates(UpdateState {
-                error: Some(
-                    result
-                        .err()
-                        .map_or_else(|| "Update service disconnected".into(), |e| e.to_string()),
-                ),
-                ..Default::default()
-            })
-            .await;
-        delay = next_delay(delay, connected.load(Ordering::Relaxed));
-        tokio::time::sleep(delay).await;
-    }
-}
-
-/// Back off while the owner stays absent; retry promptly after a session
-/// that did connect, since owner replacement is the common reason it ended.
-fn next_delay(previous: Duration, connected: bool) -> Duration {
-    if connected {
-        RETRY_INITIAL
-    } else {
-        (previous * 2).min(RETRY_MAXIMUM)
-    }
+async fn open_at(socket: PathBuf, run_id: &str, token: Option<String>) -> Result<()> {
+    // More than the 5 seconds that the launcher has.
+    const PATIENCE: Duration = Duration::from_secs(6);
+    let params = OpenParams {
+        run_id: (!run_id.is_empty()).then(|| run_id.into()),
+        activation_token: token,
+    };
+    let asking = move || {
+        let mut updates = BlockingCaller::connect(UpdateDaemon, &socket, PATIENCE)?;
+        anyhow::Ok(updates.call::<Open>(&params, PATIENCE)?)
+    };
+    let asked = tokio::task::spawn_blocking(asking).await?;
+    asked.context("The updates are not shown")
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use shelllist_daemon_core::{
+        CannotConnect,
+        api::Call as _,
+        blocking_caller::NoAnswer,
+        socket::{Body, Never, Opening, Refused},
+    };
+    use shelllist_daemon_tokio::frames::{
+        Asker, Caller, FrameLimits, FrameListener, FrameService, ServedMethod, ServedStream,
+        Watched,
+    };
+    use std::sync::{Arc, Mutex};
 
-    #[test]
-    fn retry_backs_off_while_absent_and_resets_after_a_connection() {
-        let mut delay = RETRY_INITIAL;
-        let mut seen = Vec::new();
-        for _ in 0..7 {
-            delay = next_delay(delay, false);
-            seen.push(delay.as_secs());
+    /// An update daemon that only opens, and not without a token.
+    #[derive(Default)]
+    struct Updates(Mutex<Vec<OpenParams>>);
+
+    impl FrameService for Updates {
+        const OPENING: Opening = UpdateDaemon::OPENING;
+
+        fn method(&self, method: u16) -> Option<ServedMethod> {
+            (method == Open::NUMBER).then(|| ServedMethod::new(Open::NAME, None, None))
         }
-        assert_eq!(seen, [4, 8, 16, 32, 60, 60, 60]);
-        assert_eq!(next_delay(RETRY_MAXIMUM, true), RETRY_INITIAL);
-    }
-
-    async fn revision(store: &StateStore) -> u64 {
-        store
-            .read(|s| s.publications[crate::protocol::stream::UPDATES].revision)
-            .await
-    }
-
-    #[tokio::test]
-    async fn a_changed_signal_publishes_updates_exactly_once() {
-        let store = StateStore::default();
-        let start = revision(&store).await;
-        let value = UpdateState {
-            error: Some("changed".into()),
-            ..Default::default()
-        };
-        store.replace_updates(value.clone()).await;
-        assert_eq!(
-            revision(&store).await,
-            start + 1,
-            "one publication per signal"
-        );
-        // An unchanged value still publishes: history may have changed.
-        store.replace_updates(value).await;
-        assert_eq!(revision(&store).await, start + 2);
+        fn stream(&self, _: u16) -> Option<ServedStream> {
+            None
+        }
+        async fn call(&self, _: Asker, _: u16, parameters: Body) -> Body {
+            let asked = Open::read_params(&parameters).unwrap();
+            let answer = match asked.activation_token {
+                Some(_) => Ok(()),
+                None => Err(Refused::Failed { ticket: 7 }),
+            };
+            self.0.lock().unwrap().push(asked);
+            Open::write_answer(&answer).unwrap()
+        }
+        async fn watch(&self, _: &Caller, _: u16, _: &Body) -> Result<Watched, Body> {
+            unreachable!()
+        }
+        async fn gone(&self, _: &Caller) {}
     }
 
     #[tokio::test]
-    async fn a_repeated_absence_error_does_not_republish() {
-        let store = StateStore::default();
-        let absent = UpdateState {
-            error: Some("Update service disconnected".into()),
-            ..Default::default()
-        };
-        store.update_updates(absent.clone()).await;
-        let after_first = revision(&store).await;
-        store.update_updates(absent).await;
-        assert_eq!(revision(&store).await, after_first);
+    async fn a_click_asks_the_update_daemon_for_its_run_or_for_what_is_pending() {
+        // Not in `TMPDIR`: the path of a socket may have 107 bytes only.
+        let runtime = tempfile::Builder::new()
+            .permissions(std::os::unix::fs::PermissionsExt::from_mode(0o700))
+            .tempdir_in("/tmp")
+            .unwrap();
+        let socket = runtime.path().join("update-daemon.sock");
+        let error = open_at(socket.clone(), "", None).await.unwrap_err();
+        assert_eq!(error.downcast_ref(), Some(&CannotConnect::NotRunning));
+
+        let listener = FrameListener::bind(runtime.path(), UpdateDaemon::SOCKET);
+        let listener = listener.await.unwrap();
+        let updates = Arc::new(Updates::default());
+        let never = std::future::pending();
+        let serving = listener.serve(Arc::clone(&updates), FrameLimits::default(), never);
+        let serving = tokio::spawn(serving);
+        let token = || Some("token".to_owned());
+        open_at(socket.clone(), "run-1", token()).await.unwrap();
+        open_at(socket.clone(), "", token()).await.unwrap();
+        let error = open_at(socket, "run-2", None).await.unwrap_err();
+        let refused = NoAnswer::<Never>::Refused(Refused::Failed { ticket: 7 });
+        assert_eq!(error.downcast_ref(), Some(&refused));
+        let asked = updates.0.lock().unwrap().clone();
+        let asked: Vec<_> = asked.iter().map(|it| it.run_id.as_deref()).collect();
+        assert_eq!(asked, [Some("run-1"), None, Some("run-2")]);
+        serving.abort();
     }
 }
