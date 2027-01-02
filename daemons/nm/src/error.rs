@@ -757,6 +757,11 @@ fn dbus_name_is_gone(name: &str) -> bool {
     )
 }
 
+/// What NetworkManager answers when it is asked to end a connection that has ended already.
+pub(crate) fn had_ended(error: &zbus::Error) -> bool {
+    dbus_error_name(error).as_deref() == Some("org.freedesktop.NetworkManager.ConnectionNotActive")
+}
+
 fn dbus_name_is_not_found(name: &str) -> bool {
     matches!(
         name,

@@ -14,6 +14,10 @@ To stop watching does not end an operation. `operation.cancel` does, and the las
 
 `operation.status` says to the connection that began an operation whether it is `Running` or `Finished`, for a connect with the last state. The end of a connect is kept for five minutes, in memory and for that connection only. It is `Unknown` after that, after the daemon has started again, and to everybody else. Of the other operations no end is kept. See [what a connect promises](../contracts/wifi-connect-recovery.md).
 
+## What has ended already
+
+A connection can end by itself in the moment before somebody ends it. `wifi.disconnect`, `vpn.disconnect` and `hotspot.stop` then say `Noop`, as they do when there was nothing to end. `network.deactivate` names one connection and has no such word: it refuses with `NotFound`, as it does a moment later.
+
 ## Scan scheduling
 
 NetworkManager limits how often it scans, so the daemon owns one scheduler per Wi-Fi device rather than letting each caller ask independently:

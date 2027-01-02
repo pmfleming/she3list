@@ -6,21 +6,24 @@ use nm_api::{
         Attempt, BandStep, ConnectProgress, ConnectStep, HotspotProgress, ScanProgress,
         StatisticsStep, VpnProgress,
     },
-    model::{ConnectFailureReason, ConnectStatus, HotspotSecurity, WifiBand},
+    model::{
+        ConnectFailureReason, ConnectStatus, DisconnectStatus, HotspotSecurity, HotspotStopStatus,
+        WifiBand,
+    },
     network::{
-        ClaimPortal, CompletePortal, ConnectVpn, Connectivity, DisconnectVpn, Hotspot,
+        ClaimPortal, CompletePortal, ConnectVpn, Connectivity, Deactivate, DisconnectVpn, Hotspot,
         HotspotStatus, PreparePortal, StartHotspot, Statistics, StopHotspot, VpnList, VpnStatus,
         WatchStatistics,
     },
     operations::{Cancel, Status as OperationStatus},
     params::{
-        BandSetParams, ClaimParams, CompleteParams, ConnectTargetParams, HotspotStartParams,
-        OperationParams, PortalMode, PortalOutcome, PrepareParams, QrConnectParams, ScanParams,
-        StatisticsWatchParams, VpnConnectParams, VpnSelectParams,
+        BandSetParams, ClaimParams, CompleteParams, ConnectTargetParams, DeactivateParams,
+        HotspotStartParams, OperationParams, PortalMode, PortalOutcome, PrepareParams,
+        QrConnectParams, ScanParams, StatisticsWatchParams, VpnConnectParams, VpnSelectParams,
     },
     refusals::{NoOperation, NoPortal, Problem},
     replies::{OperationKind, PortalChoice, RequestStatus, Started},
-    wifi::{ConnectQr, ConnectTarget, Connecting, Networks, Saved, Scan, SetBand},
+    wifi::{ConnectQr, ConnectTarget, Connecting, Disconnect, Networks, Saved, Scan, SetBand},
 };
 use shelllist_daemon_core::{
     api::{Call, CallTo},
@@ -135,6 +138,71 @@ fn a_connect_is_told_to_its_end_and_only_to_who_began_it() -> Result<()> {
             assert_eq!(later.state().await?, last);
             assert_eq!(later.end().await?, Ended::Finished);
             assert_eq!(session.state().activations.len(), 2);
+            Ok(())
+        },
+    )
+}
+
+/// It ended by itself in the moment before. That is what the person wanted, so it is no failure.
+#[test]
+fn what_has_just_ended_is_ended_already() -> Result<()> {
+    session(
+        concat!(module_path!(), "::what_has_just_ended_is_ended_already"),
+        with([Outcome::Connected, Outcome::Connected]),
+        async |session| {
+            let mut peer = session.peer().await?;
+            connect(&mut peer).await?;
+            session.state().ends_by_itself = true;
+            let ended = give::<Disconnect>(&mut peer, &()).await?;
+            assert_eq!(ended.status, DisconnectStatus::Noop);
+            // This one names what it ends, and has no word for that.
+            let named = DeactivateParams {
+                path: Some(ACTIVE.into()),
+                uuid: None,
+            };
+            let refused = refuse::<Deactivate>(&mut peer, &named).await?;
+            assert_eq!(refused, Refused::Said(Problem::NotFound));
+
+            session.state().ends_by_itself = false;
+            give::<Disconnect>(&mut peer, &()).await?;
+            let mut asked = peer
+                .ask::<StartHotspot>(&HotspotStartParams::default())
+                .await?;
+            asked.answer().await?.map_err(no)?;
+            let mut steps = asked.then();
+            let over = |now: &HotspotProgress| matches!(now, HotspotProgress::Started(_));
+            steps.until(over).await?;
+            session.state().ends_by_itself = true;
+            let stopped = give::<StopHotspot>(&mut peer, &()).await?;
+            assert_eq!(stopped.status, HotspotStopStatus::Noop);
+            assert_eq!(session.state().deleted, 1, "its passphrase goes with it");
+            Ok(())
+        },
+    )
+}
+
+#[test]
+fn a_vpn_that_has_just_ended_is_ended_already() -> Result<()> {
+    session(
+        concat!(
+            module_path!(),
+            "::a_vpn_that_has_just_ended_is_ended_already"
+        ),
+        |bus| FakeNm::vpn_on_bus(bus, [Outcome::Connected]),
+        async |session| {
+            let mut peer = session.peer().await?;
+            let params = VpnConnectParams {
+                uuid: Some("test-vpn".into()),
+                ..VpnConnectParams::default()
+            };
+            give::<ConnectVpn>(&mut peer, &params).await?;
+            let connected = || session.state().current == Some(Outcome::Connected);
+            until("the VPN", connected).await?;
+            session.state().ends_by_itself = true;
+            let any = VpnSelectParams::default();
+            let ended = give::<DisconnectVpn>(&mut peer, &any).await?;
+            assert_eq!(ended.status, DisconnectStatus::Noop);
+            assert_eq!(ended.uuid.as_deref(), Some("test-vpn"));
             Ok(())
         },
     )
