@@ -880,6 +880,54 @@ async fn what_is_put_in_a_place_while_the_call_that_empties_it_is_held_up_stays(
     Ok(())
 }
 
+/// One of two names of a file has gone, and somebody writes into it before the daemon has
+/// looked at it again. Here they have a tenth of a second for that.
+#[tokio::test]
+async fn another_name_of_a_file_that_is_written_while_the_first_one_goes_stays() -> Result<()> {
+    use std::{io::Write as _, os::unix::fs::MetadataExt as _};
+    let home = Home::new()?;
+    let folder = home.agent_session().join("scratchpad");
+    let (one, other) = (folder.join("one"), folder.join("other"));
+    fs::write(&one, "notes")?;
+    fs::hard_link(&one, &other)?;
+    let Some(mut daemon) = home.spawn_with("unlinkat:delay_exit=100000")? else {
+        return Ok(());
+    };
+    let mut peer = home.peer().await?;
+    let asked = measured(&home, &mut peer).await?;
+    peer.call::<Clean>(&asked).await?.unwrap();
+    let started = Instant::now();
+    // Whoever had it open before would hold the session in its place. What counts is the same:
+    // somebody has it when it is deleted.
+    let both = || {
+        let removals = fs::read_dir(home.state().join("removals")).ok()?;
+        let mut taken = removals.flatten().map(|it| it.path());
+        let taken = taken.find(|it| it.extension().is_some_and(|it| it == "gone"))?;
+        let names = ["one", "other"].map(|it| taken.join("scratchpad").join(it));
+        let open = |it| fs::File::options().append(true).open(it).ok();
+        let file = names.iter().find_map(open)?;
+        (file.metadata().ok()?.nlink() == 2).then_some(file)
+    };
+    let mut open = loop {
+        if let Some(file) = both() {
+            break file;
+        }
+        ensure!(started.elapsed() < PATIENCE, "nothing is taken out");
+        tokio::time::sleep(Duration::from_millis(1)).await;
+    };
+    while open.metadata()?.nlink() > 1 {
+        ensure!(started.elapsed() < PATIENCE, "nothing goes");
+        tokio::time::sleep(Duration::from_millis(1)).await;
+    }
+    open.write_all(b" and mine")?;
+    settled(&mut peer).await?;
+    assert_eq!(open.metadata()?.nlink(), 1, "what was written is gone");
+    let kept = [one, other].into_iter().find(|it| it.exists());
+    assert_eq!(fs::read_to_string(kept.unwrap())?, "notes and mine");
+    daemon.0.kill()?;
+    Ok(())
+}
+
 /// Without a record of what it was, nobody could say later whose it is. So it does not go.
 #[tokio::test]
 async fn nothing_is_taken_out_when_there_is_no_room_to_write_down_what_it_was() -> Result<()> {

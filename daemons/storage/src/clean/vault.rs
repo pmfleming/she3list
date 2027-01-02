@@ -730,8 +730,12 @@ impl Place {
         } else {
             0
         });
+        // Unless somebody has written into it in that moment: then it is theirs, and stays.
         if let Some(handle) = handle {
-            known.relink(Seen::of(&handle)?);
+            let now = Seen::of(&handle)?;
+            if (now.size, now.modified, now.mode) == (seen.size, seen.modified, seen.mode) {
+                known.relink(now);
+            }
         }
         Ok(())
     }
