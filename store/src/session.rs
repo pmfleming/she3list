@@ -963,6 +963,7 @@ pub(crate) fn open(
     let main = layout.main();
     files::no_directory_beside(&main)?;
     let begun = if alone {
+        files::return_log(&main)?;
         Report::unfinished(layout)?
     } else {
         None

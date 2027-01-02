@@ -315,10 +315,13 @@ it checks the file, or while it replaces it. This is what the store does about i
   of the apps answers about the log at once, so the right log may arrive between the judgment and the move. Until
   2 January 2027 that log was set aside, or deleted where nothing may be kept, with what was only there. Now the
   store compares the database and the log with the two that it has judged just before it moves the log, and again
-  when that has its new name and before anything is deleted. If one of them is another, the log stays or gets its
-  name back, and the store looks at both from the beginning. If the process is killed between the two names, the
-  log is set aside: then its changes are missing at the next start, somebody is asked, and the log is there for
-  seven days.
+  when that has another name and before anything is deleted. If one of them is another, the log stays or gets its
+  name back, and the store looks at both from the beginning. That other name is not yet the one of a log that is
+  set aside. It ends in `.parting-wal` and says that nobody has looked at the log there. If the process is killed
+  then, the next start gives the log its name back before it looks at anything, and judges it like any other. So
+  nothing is missing, also if the store never had this database open and could not know that it has a log. (Before,
+  the log stayed set aside, and the store asked about it only if it had had the database open.) If yet another log
+  has the name by then, the one that was taken away is set aside for seven days.
 - **A clock that jumps deletes no log.** There is only the clock of the computer to say how old a log is, and
   the times of files are made with the same one. A computer without a battery begins far in the past until
   the network corrects it. So a log is deleted only if it seems to be between seven and thirty days old. If it

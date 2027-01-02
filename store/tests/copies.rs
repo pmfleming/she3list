@@ -2536,6 +2536,56 @@ async fn a_log_that_fits_by_now_is_not_taken_away() {
     }
 }
 
+/// The process is killed while it takes a foreign log away, when that has its new name. If the
+/// right log came before the store looked for the last time, that was never moved. If it came
+/// after that, it is moved, and the next start gives its name back. No row is missing, and nobody
+/// has to ask for it: the store never had this database open before.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_log_that_came_in_time_survives_a_kill() {
+    for (copies, when) in [Copies::Snapshots]
+        .into_iter()
+        .chain(NO_SNAPSHOTS)
+        .flat_map(|copies| [Fault::LogBeforeParting, Fault::LogAtParting].map(|it| (copies, it)))
+    {
+        let case = format!("{copies:?}, {when:?}");
+        let (root, theirs) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        killed_with(root.path(), copies, "only in the log").await;
+        killed_with(theirs.path(), copies, "only in their log").await;
+        let (main, from) = (main_file(root.path()), main_file(theirs.path()));
+        put(None, &std::fs::read(&from).unwrap(), &main);
+        let late = PathBuf::from(format!("{}.other", log_of(&main).display()));
+        std::fs::copy(log_of(&from), late).unwrap();
+
+        let faults = Faults::default();
+        faults.once(when);
+        faults.once(Fault::PartingPanics);
+        let mut once = config(root.path()).with_faults(&faults);
+        // After a kill it does nothing more.
+        once.retry = match when {
+            Fault::LogAtParting => Duration::from_secs(600),
+            _ => Duration::from_millis(50),
+        };
+        let store = Store::start(once, alpha(copies));
+        let found = broken(&store, "alpha").await;
+        assert_eq!(found.problem, Problem::ForeignLog, "{case}");
+        let namespace = store.namespace("alpha");
+        let _ = namespace.go_on_without_log(found.found_ms).await;
+        let moved = !faults.is_armed(Fault::PartingPanics);
+        assert_eq!(moved, when == Fault::LogAtParting, "{case}");
+        if !moved {
+            assert!(log_of(&main).exists(), "{case}: the right log is away");
+        }
+        store.shutdown(SOON).await;
+
+        let store = start(root.path(), alpha(copies));
+        let rows = bodies(&ready(&store, "alpha").await, "alpha").await;
+        assert_eq!(rows, ["only in their log"], "{case}");
+        assert_eq!(foreign_logs(&store), NOTHING, "{case}");
+        let health = store.health().files.remove(0);
+        assert!(!health.deleted_log && !health.without_log, "{case}");
+    }
+}
+
 /// The log of a database that is gone is deleted, and then the disk fails. The log is away all
 /// the same, so the store says so.
 #[tokio::test(flavor = "multi_thread")]

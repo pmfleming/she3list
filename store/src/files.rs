@@ -43,6 +43,9 @@ const LOG: &str = SIDE_FILES[0];
 const KEPT_ASIDE_MS: i64 = 7 * 24 * 60 * 60 * 1000;
 /// How old such a log can be. If it seems to be older, the clock was wrong, then or now.
 const BELIEVED_MS: i64 = 30 * 24 * 60 * 60 * 1000;
+/// The ending of a log while the store takes it away and has not looked at it there yet. If the
+/// process is killed then, the next start gives the name back (`return_log`).
+const PARTING: &str = ".parting-wal";
 
 /// Beside a database while it is being moved aside: under which name.
 const MOVING: &str = ".moving";
@@ -653,7 +656,7 @@ pub(crate) fn take(
     let stamp = begin_move(main)?;
     let taken = move_one(main, stamp, "")?;
     if taken {
-        interruption(faults);
+        interruption(faults, Fault::RecoveryPanicsBetweenFiles);
     }
     let found = if taken {
         Mark::of(&aside(main, stamp, ""))
@@ -756,7 +759,7 @@ pub(crate) fn move_aside(
 ) -> io::Result<()> {
     let stamp = begin_move(main)?;
     if move_one(main, stamp, "")? {
-        interruption(faults);
+        interruption(faults, Fault::RecoveryPanicsBetweenFiles);
     }
     move_rest(main, stamp, contents_too, faults, note)
 }
@@ -777,7 +780,7 @@ pub(crate) fn move_rest(
 ) -> io::Result<()> {
     for suffix in side_suffixes(contents_too) {
         if move_one(main, stamp, suffix)? {
-            interruption(faults);
+            interruption(faults, Fault::RecoveryPanicsBetweenFiles);
         }
     }
     if let Some(directory) = main.parent() {
@@ -803,7 +806,7 @@ pub(crate) fn delete_taken(
             sync_directory(directory)?;
         }
         if there {
-            interruption(faults);
+            interruption(faults, Fault::RecoveryPanicsBetweenFiles);
         }
     }
     Ok(())
@@ -815,26 +818,46 @@ pub(crate) fn delete_taken(
 /// Returns where it is now. If there is another log in its place by then, nobody has judged that
 /// one, and it stays.
 ///
-/// `None`: the log that was moved is not the right one (`is_it` is asked when it has its new
-/// name), and it has got its old name back.
+/// It is moved twice. Under the first name it is looked at (`is_it`), and only under the second
+/// it counts as set aside. `None`: it is not the right one, and has got its old name back.
 pub(crate) fn part(
     main: &Path,
     faults: &Faults,
     is_it: impl FnOnce(&Path) -> io::Result<bool>,
 ) -> io::Result<Option<PathBuf>> {
-    let (log, place) = (free_name(main, now_ms())?, beside(main, LOG));
-    rename_new(&place, &log)?;
+    let (taken, place) = (beside(main, PARTING), beside(main, LOG));
+    rename_new(&place, &taken)?;
     faults.replace(Fault::LogWhileParting, &place)?;
-    let right = is_it(&log)?;
-    if right {
-        for suffix in SIDE_FILES.into_iter().filter(|suffix| *suffix != LOG) {
-            remove_member(&beside(main, suffix))?;
-        }
-    } else {
-        give_name_back(&log, &place)?;
+    interruption(faults, Fault::PartingPanics);
+    if !is_it(&taken)? {
+        return_log(main)?;
+        return Ok(None);
+    }
+    let log = free_name(main, now_ms())?;
+    rename_new(&taken, &log)?;
+    for suffix in SIDE_FILES.into_iter().filter(|suffix| *suffix != LOG) {
+        remove_member(&beside(main, suffix))?;
     }
     main.parent().map_or(Ok(()), sync_directory)?;
-    Ok(right.then_some(log))
+    Ok(Some(log))
+}
+
+/// Give a log its name back that was taken away and that nobody has looked at since. Only while
+/// nobody has the database open. If another log has the name by now, this one is set aside.
+pub(crate) fn return_log(main: &Path) -> io::Result<()> {
+    let (taken, place) = (beside(main, PARTING), beside(main, LOG));
+    if !present(&taken)? {
+        return Ok(());
+    }
+    match rename_new(&taken, &place) {
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+            let log = free_name(main, now_ms())?;
+            rename_new(&taken, &log)?;
+            tracing::error!(path = %log.display(), "another log has the name of this one");
+        }
+        returned => returned?,
+    }
+    main.parent().map_or(Ok(()), sync_directory)
 }
 
 /// What a log is called that is set aside now.
@@ -942,9 +965,8 @@ pub(crate) fn half_moved(main: &Path) -> io::Result<Vec<PathBuf>> {
     begun_move(main)?.map_or(Ok(Vec::new()), |stamp| set_aside(main, stamp))
 }
 
-/// Where a process may be killed between two files of a set.
-fn interruption(faults: &Faults) {
-    let fault = Fault::RecoveryPanicsBetweenFiles;
+/// Where a process may be killed between two files.
+fn interruption(faults: &Faults, fault: Fault) {
     assert!(!faults.strikes(fault), "injected fault: {fault:?}");
 }
 
