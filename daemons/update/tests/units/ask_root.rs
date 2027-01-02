@@ -9,15 +9,15 @@
 )]
 use anyhow::{Context, Result, bail};
 use serde_json::json;
-use shelllist_daemon_core::BlockingCaller;
+use shelllist_daemon_core::{BlockingCaller, api::Call as _};
 use std::{fs, path::Path, time::Duration};
 use update_api::{
     UpdateActions, UpdateObservations, UpdatePolicy,
     actions::Begin,
-    building::{BuildSettings, PowerWarning},
-    observations::Builds,
+    building::{BuildChange, BuildSettings, PowerWarning, StopWarning},
+    observations::{Background, Builds},
     params::Action,
-    policy::SetBuilds,
+    policy::{Set, SetBuilds},
 };
 use update_worker::{
     config::Config,
@@ -45,21 +45,43 @@ async fn main() -> Result<()> {
         }
         ["press", plan] => press(plan, PowerWarning::NotShown)?,
         ["press-warned", plan] => press(plan, PowerWarning::Accepted)?,
-        ["on-battery", on] => {
-            let chosen = BuildSettings {
-                in_background: false,
-                on_battery: on == "yes",
-            };
+        ["builds", background, battery] => {
+            builds(background, battery, StopWarning::NotShown)?;
+        }
+        ["builds-warned", background, battery] => {
+            builds(background, battery, StopWarning::Accepted)?;
+        }
+        ["policy"] => {
             let mut root = BlockingCaller::connect(UpdatePolicy, Path::new(POLICY), PATIENCE)?;
-            println!("{:?}", root.call::<SetBuilds>(&chosen, PATIENCE));
+            println!("{:?}", root.call::<Set>(&Set::example(), PATIENCE));
         }
-        ["builds"] => {
-            let socket = Path::new(shelllist_update_store::public::SOCKET);
-            let mut root = BlockingCaller::connect(UpdateObservations, socket, PATIENCE)?;
-            println!("{:?}", root.call::<Builds>(&(), PATIENCE));
-        }
-        _ => bail!("prepare CONFIG | press PLAN | press-warned PLAN | on-battery yes|no | builds"),
+        ["builds"] => println!("{:?}", observations()?.call::<Builds>(&(), PATIENCE)),
+        ["background"] => println!("{:?}", observations()?.call::<Background>(&(), PATIENCE)),
+        _ => bail!(
+            "prepare CONFIG | press PLAN | press-warned PLAN | builds [on|off BACKGROUND, on|off BATTERY] | builds-warned … | background | policy"
+        ),
     }
+    Ok(())
+}
+
+fn observations() -> Result<BlockingCaller<UpdateObservations>> {
+    let socket = Path::new(shelllist_update_store::public::SOCKET);
+    Ok(BlockingCaller::connect(
+        UpdateObservations,
+        socket,
+        PATIENCE,
+    )?)
+}
+
+/// `on` or `off` for each of the two.
+fn builds(background: &str, battery: &str, warning: StopWarning) -> Result<()> {
+    let settings = BuildSettings {
+        in_background: background == "on",
+        on_battery: battery == "on",
+    };
+    let change = BuildChange { settings, warning };
+    let mut root = BlockingCaller::connect(UpdatePolicy, Path::new(POLICY), PATIENCE)?;
+    println!("{:?}", root.call::<SetBuilds>(&change, PATIENCE));
     Ok(())
 }
 

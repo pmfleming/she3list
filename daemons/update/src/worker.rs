@@ -41,6 +41,7 @@ pub async fn execute_with_metadata<M: vendor::discovery::Metadata>(
     job: Job,
     metadata: Option<&M>,
 ) -> Result<i32> {
+    crate::cli::log_to_stderr();
     let _check = if let Job::CheckAll { daily } = job {
         let Some(held) = crate::pending::begin_check(config, daily)? else {
             return Ok(0);

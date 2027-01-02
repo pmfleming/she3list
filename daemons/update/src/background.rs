@@ -1,7 +1,8 @@
 //! The build that nobody has pressed for: what is pending is built where the person has chosen
 //! that, and not installed, so that an update finds it built.
 use crate::{
-    building::{self, Wanted, may_build},
+    battery,
+    building::{self, NoBuild, Wanted, may_build},
     config::Config,
     fs,
     job::{Job, Status, now},
@@ -12,13 +13,55 @@ use crate::{
 };
 use anyhow::Result;
 use shelllist_update_store::public::{background, keep_background};
+use std::time::{Duration, Instant};
+use tokio::time::sleep;
 use update_api::{
-    building::{BackgroundBuild, BuildState},
+    building::{BackgroundBuild, Battery, BuildState, Power},
     pending::PendingItem,
 };
 
 /// A folder with the links of each plan that was begun. They keep what was built.
 const AHEAD: &str = "update/ahead";
+
+/// How long a start of the unit waits for UPower to answer. After that the next start asks
+/// again: that of UPower itself, of a check, or of mains power when it comes.
+const WAITS: Duration = Duration::from_secs(10 * 60);
+
+/// Whether the computer may build by itself now. Where UPower says nothing that counts as the
+/// battery, and then this waits for an answer: mains power is there perhaps, and nothing else
+/// starts the unit when that becomes known.
+async fn may_begin(config: &Config, runner: &Runner) -> Result<bool> {
+    let until = Instant::now() + WAITS;
+    loop {
+        // What the person has chosen can be another thing by now.
+        let chosen = building::chosen(config)?;
+        if !chosen.in_background {
+            return Ok(false);
+        }
+        let (supply, silent) = building::supply(config, runner).await;
+        building::tell(silent.as_ref());
+        match may_build(Wanted::ByItself, chosen, supply) {
+            Ok(()) => return Ok(true),
+            Err(NoBuild::NotOnMains) if supply.power() == Power::Unknown => {}
+            Err(_) => return Ok(false),
+        }
+        if Instant::now() > until {
+            return Ok(false);
+        }
+        let another_look = async {
+            if supply.battery() == Battery::Unknown {
+                battery::answers(config).await;
+            } else {
+                // It is systemd that says nothing.
+                sleep(battery::AGAIN).await;
+            }
+        };
+        tokio::select! {
+            () = another_look => {}
+            _ = runner.interrupted() => return Ok(false),
+        }
+    }
+}
 
 /// Builds the system of the pending plan. Tools are not built: they are downloaded when it is
 /// time.
@@ -27,12 +70,10 @@ const AHEAD: &str = "update/ahead";
 /// again by itself. One that was stopped is, also where nobody could write that down because
 /// the computer lost its power.
 ///
-/// It is in no lane and holds no lock while it builds. An update need not wait for it, and
-/// looks at everything again.
+/// It is in no lane, and no update waits for it: each looks at everything again. The one lock
+/// that it holds says that it runs, for who turns it off.
 pub async fn build(config: &Config, runner: &Runner) -> Result<()> {
-    let chosen = building::chosen(config)?;
-    let supply = building::supply(config, runner).await;
-    if may_build(Wanted::ByItself, chosen, supply).is_err() {
+    if !may_begin(config, runner).await? {
         return Ok(());
     }
     if fs::lock(&config.deployment_lock, false)?.is_none() {
@@ -62,7 +103,7 @@ pub async fn build(config: &Config, runner: &Runner) -> Result<()> {
             eprintln!("This plan is not tried again by itself: {why}");
             true
         }
-        Some(BuildState::Begun | BuildState::BatteryLow) | None => false,
+        Some(BuildState::Begun | BuildState::BatteryLow | BuildState::Stopped) | None => false,
     };
     for old in std::fs::read_dir(&ahead)? {
         let old = old?;
@@ -80,6 +121,10 @@ pub async fn build(config: &Config, runner: &Runner) -> Result<()> {
     let say = |state| {
         let (plan, since) = (set.id.clone(), now());
         keep_background(&ledger, Some(&BackgroundBuild { plan, state, since }))
+    };
+    // Until the end of this function.
+    let Some(_runs) = building::begins(config).await? else {
+        return Ok(());
     };
     say(BuildState::Begun)?;
     fs::private_directory(&directory)?;
@@ -99,7 +144,14 @@ pub async fn build(config: &Config, runner: &Runner) -> Result<()> {
     };
     std::fs::remove_dir_all(&directory)?;
     match error.downcast_ref() {
-        // It stays "begun": it was stopped and is tried again.
+        // The person has turned it off, which [`building::change`] writes down before it stops
+        // anything. Else it stays "begun": it is tried again.
+        Some(Interruption::Cancelled)
+            if building::chosen(config).is_ok_and(|it| !it.in_background) =>
+        {
+            eprintln!("Building in the background was turned off; the build is stopped");
+            say(BuildState::Stopped)
+        }
         Some(Interruption::Cancelled) => Err(error),
         Some(Interruption::BatteryLow) => say(BuildState::BatteryLow),
         Some(Interruption::TimedOut) | None => {

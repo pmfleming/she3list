@@ -7,6 +7,7 @@ mod largest;
     reason = "flake.lock and the source manifest under test are JSON"
 )]
 mod manifest;
+mod power;
 #[expect(
     clippy::disallowed_methods,
     reason = "the played program prints its environment as JSON"
@@ -25,6 +26,7 @@ mod system;
     reason = "the journals of root are JSON, as the owner decided"
 )]
 mod transaction;
+mod turned_off;
 #[expect(
     clippy::disallowed_macros,
     clippy::disallowed_methods,

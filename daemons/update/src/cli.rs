@@ -61,7 +61,10 @@ async fn inspect(words: &[&str], args: &[String]) -> Result<Option<i32>> {
         ["source", ..] => print(manifest::command(&config()?, &args[1..]).await?),
         // The flake attribute a rebuild builds: configuration, never caller input.
         ["host-name"] => print(config()?.host_name),
-        ["status"] => crate::status::print(&config()?).await.map(|()| 0),
+        ["status"] => {
+            log_to_stderr();
+            crate::status::print(&config()?).await.map(|()| 0)
+        }
         _ => return Ok(None),
     };
     code.map(Some)
@@ -74,13 +77,17 @@ pub async fn read(config: Config) -> Result<i32> {
     Ok(0)
 }
 
-/// The journal has what an answer does not say. The standard output may be the connection.
-fn log_to_stderr() {
+/// What is worth a warning and ends nothing goes to the journal, or to the terminal of who
+/// started this. The standard output may be a connection. Each way into the worker calls it, and
+/// some of them lead into another one.
+pub(crate) fn log_to_stderr() {
     tracing_subscriber::fmt()
         .with_writer(std::io::stderr)
         .with_ansi(false)
         .with_max_level(tracing::Level::WARN)
-        .init();
+        // It is there already then.
+        .try_init()
+        .ok();
 }
 
 /// Root commands outside the job lanes. Each owns its own locks.
@@ -106,6 +113,7 @@ async fn administer(words: &[&str]) -> Result<Option<i32>> {
 /// its own cleanup (an activation, a recovery journal, process groups) and
 /// releases its locks before the worker exits with 143.
 pub async fn administer_as(config: &Config, command: &[&str]) -> Result<i32> {
+    log_to_stderr();
     let runner = config.runner();
     match command {
         ["action-service"] => {
@@ -141,7 +149,6 @@ async fn answer(
     runner: &crate::process::Runner,
     serve: impl AsyncFnOnce(&crate::process::Runner, tokio::net::UnixStream) -> Result<()>,
 ) -> Result<i32> {
-    log_to_stderr();
     let serving = async { serve(runner, crate::connection::accepted()?).await };
     runner.supervise(serving).await??;
     Ok(0)
@@ -225,6 +232,7 @@ async fn observe_inputs(config: &Config, runner: &crate::process::Runner) -> boo
     }
 }
 pub async fn ai(args: &[String]) -> Result<i32> {
+    log_to_stderr();
     if args == ["--help"] || args.is_empty() {
         println!(
             "ai-tools: update|check [claude|codex|antigravity|pi|t3|all] | rollback TOOL | resume TOOL | retry TOOL | stale | status"
@@ -311,6 +319,7 @@ pub async fn observation_reader() -> Result<i32> {
 /// What the reader does once it knows that it is root and where the ledger is.
 pub async fn observe(config: &Config) -> Result<i32> {
     use crate::connection::{Door, limits, may_ask, told_to_end};
+    log_to_stderr();
     answer(&config.runner(), async |runner, stream| {
         let door = Door::Reads;
         ensure!(may_ask(config, door, &stream)?, "This caller may not read");

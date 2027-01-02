@@ -2,7 +2,10 @@
 //! builds by itself. For
 //! `/run/nixos-package-policy.sock`. Only whose system it is may ask, and root.
 use crate::{
-    building::BuildSettings, examples, params::PolicyChange, refusals::NotSaved,
+    building::{BuildChange, BuildsSaved},
+    examples,
+    params::PolicyChange,
+    refusals::NotSaved,
     software::PackagePolicy,
 };
 use shelllist_daemon_core::{ExecutionMode, MethodPolicy, Sensitivity};
@@ -26,12 +29,13 @@ shelllist_daemon_core::declare_api! {
             example: examples::policy_change(),
             result_example: examples::package_policy(),
         }
-        /// What is kept from now on.
+        /// When the computer builds by itself. Turning that off stops the build that runs, after
+        /// a warning: see [`BuildRuns`](NotSaved::BuildRuns).
         SetBuilds {
-            name: "policy.setBuilds", params: BuildSettings, result: BuildSettings,
+            name: "policy.setBuilds", params: BuildChange, result: BuildsSaved,
             refuses: NotSaved, handler: set_builds, policy: EFFECT,
-            example: examples::build_settings(),
-            result_example: examples::build_settings(),
+            example: examples::build_change(),
+            result_example: examples::builds_saved(),
         }
     }
 }

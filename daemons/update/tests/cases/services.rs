@@ -1,7 +1,7 @@
 //! The three programs of root that answer a connection, each as a process of its own and with
 //! the connection as its standard input, as systemd hands it over. They run with the made-up
 //! configuration of a fixture, and root's own sockets are never touched.
-use crate::common::Fixture;
+use crate::common::{Fixture, journal::Running};
 use shelllist_daemon_core::{
     BlockingCaller,
     api::{Call as _, Daemon},
@@ -20,7 +20,7 @@ use std::{
 use update_api::{
     UpdateActions, UpdateObservations, UpdatePolicy,
     actions::Begin,
-    building::{BuildSettings, Power, PowerWarning},
+    building::{BuildChange, BuildSettings, Power, PowerWarning, StopWarning},
     observations::Builds,
     params::Action,
     policy::{Set, SetBuilds},
@@ -28,12 +28,13 @@ use update_api::{
 };
 
 const PATIENCE: Duration = Duration::from_secs(20);
+const OPENED_AGAIN: &str = "the ledger is opened again";
 const ACTIONS: &[&str] = &["admin", "action-service"];
-const POLICY: &[&str] = &["admin", "policy-service"];
+pub(super) const POLICY: &[&str] = &["admin", "policy-service"];
 const OBSERVATIONS: &[&str] = &["observation-reader"];
 
 /// As the unit does it: the connection is the first descriptor and the second.
-fn start(f: &Fixture, program: &[&str]) -> (UnixStream, Child) {
+pub(super) fn start(f: &Fixture, program: &[&str]) -> (UnixStream, Child) {
     let (ours, theirs) = UnixStream::pair().unwrap();
     let [first, more @ ..] = program else {
         unreachable!()
@@ -46,12 +47,12 @@ fn start(f: &Fixture, program: &[&str]) -> (UnixStream, Child) {
     (ours, command.spawn().unwrap())
 }
 
-fn over<D: Daemon>(daemon: D, stream: UnixStream) -> BlockingCaller<D> {
+pub(super) fn over<D: Daemon>(daemon: D, stream: UnixStream) -> BlockingCaller<D> {
     BlockingCaller::over(daemon, stream, PATIENCE).unwrap()
 }
 
 /// It ends by itself, and well.
-fn ends(mut child: Child) {
+pub(super) fn ends(mut child: Child) {
     let end = Instant::now() + PATIENCE;
     while Instant::now() < end {
         if let Some(status) = child.try_wait().unwrap() {
@@ -68,6 +69,10 @@ const CHOSEN: BuildSettings = BuildSettings {
     in_background: false,
     on_battery: true,
 };
+const CHANGE: BuildChange = BuildChange {
+    settings: CHOSEN,
+    warning: StopWarning::NotShown,
+};
 
 #[tokio::test]
 async fn whose_system_it_is_is_answered_by_all_three_and_each_ends_with_its_caller() {
@@ -83,8 +88,8 @@ async fn whose_system_it_is_is_answered_by_all_three_and_each_ends_with_its_call
 
     let (stream, child) = start(&f, POLICY);
     let mut root = over(UpdatePolicy, stream);
-    let saved = root.call::<SetBuilds>(&CHOSEN, PATIENCE).unwrap();
-    assert_eq!(saved, CHOSEN);
+    let saved = root.call::<SetBuilds>(&CHANGE, PATIENCE).unwrap();
+    assert_eq!((saved.settings, saved.stops), (CHOSEN, false));
     drop(root);
     ends(child);
 
@@ -130,7 +135,7 @@ async fn somebody_else_begins_nothing_decides_nothing_and_may_read() {
         };
         assert_eq!(why, NotSaved::NotYours);
     };
-    not_yours(root.call::<SetBuilds>(&CHOSEN, PATIENCE).unwrap_err());
+    not_yours(root.call::<SetBuilds>(&CHANGE, PATIENCE).unwrap_err());
     // Whoever it is hears nothing about the packages either: this one is not configured.
     not_yours(root.call::<Set>(&Set::example(), PATIENCE).unwrap_err());
     assert!(!f.config.packages_directory().join("policy.json").exists());
@@ -196,30 +201,39 @@ fn the_installed_programs_answer_nobody_when_they_are_not_root() {
     }
 }
 
+/// What a press on "Update" is answered, without a warning shown before, and what the program
+/// says in the journal.
+pub(super) fn press(f: &Fixture, plan: &str) -> (Result<(), NotStarted>, String) {
+    let action = Action::Update {
+        plan: plan.into(),
+        warning: PowerWarning::NotShown,
+    };
+    let (stream, mut child) = start(f, ACTIONS);
+    let mut root = over(UpdateActions, stream);
+    let answer = root
+        .call::<Begin>(&action, PATIENCE)
+        .map_err(|why| match why {
+            NoAnswer::Refused(socket::Refused::Said(why)) => why,
+            why => panic!("it was not refused in words: {why}"),
+        });
+    drop(root);
+    let mut journal = String::new();
+    let mut said = child.stderr.take().unwrap();
+    said.read_to_string(&mut journal).unwrap();
+    ends(child);
+    (answer, journal)
+}
+
 /// Where the ledger cannot be read nobody knows that the person builds on battery. Then they
 /// are warned as if they did not, and the journal says why.
 #[tokio::test]
 async fn a_choice_that_cannot_be_read_is_taken_for_no_and_the_journal_says_so() {
-    let f = super::update::approved().await;
+    let (f, _upower) = super::update::on_mains().await;
     f.effect("systemctl", "systemctl");
     f.mark("on-battery");
-    let press = Action::Update {
-        plan: super::update::plan(&f),
-        warning: PowerWarning::NotShown,
-    };
     update_worker::building::choose(&f.config, CHOSEN).unwrap();
-    let asked = |f: &Fixture| {
-        let (stream, mut child) = start(f, ACTIONS);
-        let mut root = over(UpdateActions, stream);
-        let answer = root.call::<Begin>(&press, PATIENCE);
-        drop(root);
-        let mut journal = String::new();
-        let mut said = child.stderr.take().unwrap();
-        said.read_to_string(&mut journal).unwrap();
-        ends(child);
-        (answer, journal)
-    };
-    let (answer, journal) = asked(&f);
+    let plan = super::update::plan(&f);
+    let (answer, journal) = press(&f, &plan);
     answer.unwrap();
     assert!(!journal.contains("cannot be read"), "{journal}");
 
@@ -227,12 +241,9 @@ async fn a_choice_that_cannot_be_read_is_taken_for_no_and_the_journal_says_so() 
     let ledger = f.config.state_directory.join("updates-turso-v1.db");
     std::fs::set_permissions(&ledger, std::fs::Permissions::from_mode(0o666)).unwrap();
     let calls = f.calls().len();
-    let (answer, journal) = asked(&f);
-    let NoAnswer::Refused(socket::Refused::Said(why)) = answer.unwrap_err() else {
-        panic!("it was not refused in words");
-    };
+    let (answer, journal) = press(&f, &plan);
     let power = Power::Battery;
-    assert_eq!(why, NotStarted::NotOnMains { power });
+    assert_eq!(answer, Err(NotStarted::NotOnMains { power }));
     assert_eq!(f.calls().len(), calls, "something was started");
     for part in ["whether to build on battery cannot be read", "Untrusted"] {
         assert!(journal.contains(part), "{journal}");
@@ -290,4 +301,39 @@ async fn what_was_asked_before_the_end_is_answered() {
         "{answer}"
     );
     ends(child);
+}
+
+/// Somebody else is at the ledger for a moment when it is begun: the run waits for it, and the
+/// journal says that it was so, of a job as of the other commands.
+#[tokio::test]
+async fn a_ledger_that_is_opened_again_is_said_by_a_job_and_by_a_command() {
+    let f = Fixture::system().await;
+    let ledger = f.config.state_directory.join("updates-turso-v1.db");
+    let other = turso::Builder::new_local(ledger.to_str().unwrap())
+        .with_io(turso::IoBackend::Syscall)
+        .experimental_multiprocess_wal(true)
+        .build()
+        .await
+        .unwrap();
+    let holding = other.connect().unwrap();
+    holding.execute("BEGIN IMMEDIATE", ()).await.unwrap();
+    let mut job = Running::start(&f, &["check"]);
+    job.says(OPENED_AGAIN).await;
+    holding.execute("ROLLBACK", ()).await.unwrap();
+    drop((holding, other));
+    job.ends().await;
+    assert!(ledger.exists());
+
+    // Nobody has begun this one, and who only reads does not begin it.
+    for file in std::fs::read_dir(&f.config.state_directory).unwrap() {
+        let file = file.unwrap().path();
+        let name = file.file_name().unwrap().to_str().unwrap();
+        if name.starts_with("updates-turso") {
+            std::fs::remove_file(file).unwrap();
+        }
+    }
+    std::fs::write(&ledger, "").unwrap();
+    let mut command = Running::build_pending(&f);
+    command.says(OPENED_AGAIN).await;
+    assert!(!command.child.wait().unwrap().success());
 }

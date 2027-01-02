@@ -7374,6 +7374,7 @@ dependencies = [
  "tokio",
  "tracing",
  "tracing-subscriber",
+ "turso",
  "update-api",
  "update-worker",
  "zbus 6.5.0",
@@ -7402,6 +7403,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "tracing",
+ "tracing-subscriber",
  "turso",
  "update-api",
 ]
@@ -8881,6 +8883,7 @@ dependencies = [
  "tokio",
  "tracing",
  "tracing-subscriber",
+ "turso",
  "update-api",
  "zbus 6.5.0",
 ]

@@ -52,7 +52,8 @@ restart, or another person who is at the computer, is also a no.
 
 **An installation that was cut short** is not hidden behind the restart: the overview is then
 the usual one, with `pending_transaction` and the problems. It cannot be recovered from a
-session that is older than root, but from one that was begun after it.
+session that is older than root, but from one that was begun after it. Where nobody can read
+whether one was cut short, it counts as that, and the errors of the report say why.
 
 `update-daemon.service` belongs to `graphical-session.target`, and nothing else starts it:
 there is no name on D-Bus and no tray icon. [What it reads](docs/reading.md) has the limits
@@ -71,6 +72,25 @@ settings of the person change that. Both are off until somebody turns them on:
 `session::SetBuilds` changes them, for the person whose system it is, and `reader::Report` says
 what they are. Root keeps them in its ledger, as two words and not as JSON.
 
+**Who turns `in_background` off while the computer builds by itself is asked first**, because
+that stops the build. Root refuses with `NotSaved::BuildRuns` and changes nothing. The panel
+then says "This will stop the background build that is running.", with Continue and Cancel. It
+is a guard and not a save button: where no such build runs, the setting is off at once.
+Continue asks again with `StopWarning::Accepted`: root writes that it is off, tells systemd to
+stop the build, and answers with `stops`. Cancel asks nothing. Both are decided under one lock,
+which a build takes too before it begins, so none begins in between.
+
+| | |
+|---|---|
+| The build has ended before Continue | The setting is off, `stops` is false, and the build stays built |
+| systemd does not stop it | `NotSaved::NotStopped`, and the setting stays on |
+| Root's program is ended between the two, or its time is over | The setting is off, and whoever asks again has the build stopped, without another warning |
+| An update that a person began | It is no build in the background: nobody is warned of it, and it is not stopped |
+| A build that waits for mains power | It has not begun, so there is no warning, and it does not begin |
+
+`StopWarning` and the `PowerWarning` of a press are two types: one is worth nothing for the
+other.
+
 [`may_build`](src/building.rs) is the one place that decides:
 
 | | On mains power | On battery, `on_battery` on | On battery, off | Nobody can say |
@@ -78,8 +98,19 @@ what they are. Root keeps them in its ledger, as two words and not as JSON.
 | "Update" | begins | begins | `NotStarted::NotOnMains`, unless the press says that the person has seen the warning | as on battery |
 | By itself | begins | begins | waits | as on battery |
 
-Root reads the power itself, when the press arrives. That nobody can say is taken for the
-battery: one warning too many costs one press.
+Root asks for the power itself, when the press arrives: systemd for mains power or battery, and
+UPower for whether the battery is low. Mains power counts only where UPower answers too.
+**Where nobody can say, that is taken for the battery.** So without UPower:
+
+| | |
+|---|---|
+| "Update" | warns first, unless `on_battery` is on, and begins after the warning |
+| By itself | begins where `on_battery` is on. Else it waits for an answer, for ten minutes, and each start of UPower, each check and mains power when it comes let it look again |
+| A build that runs | goes on, by hand or by itself: only a low battery stops it, and nobody says that it is low. When UPower is back and says so, it is stopped |
+
+The journal says it once when nobody can say, and once when that is over. The report has it as
+`Power::Unknown` and `Battery::Unknown`. The module turns UPower on, and a configuration can
+turn it off again.
 
 **A low battery** stops a build that runs on it, whoever began it and whatever was chosen, and
 none begins: a press is refused with `NotStarted::BatteryLow`, also after the warning. Low is
@@ -87,16 +118,19 @@ what UPower calls low. The process of the build listens to it ([`battery`](src/b
 The build ends as it does when somebody cancels it. It is no failure: it is written down as
 `battery-low`, a notification says so, and nothing was installed. What was begun by hand can be
 pressed again, and what the computer began by itself begins again with mains power. An
-installation is never stopped for this. Where UPower cannot be asked the build goes on, and
-the report says that the battery is not known.
+installation is never stopped for this.
 
 `nixos-update-build.service` begins what the computer builds by itself. It is started after
 each check, of the timer and by hand, also after one that failed in part: what the check did
-find is pending all the same. It is started by udev when mains power comes, and by
-root when `in_background` is turned on. Each time it asks `may_build`. What became of the last
-one is in the state of the session (`background`): begun, built, failed and why, or stopped for
-the battery. A plan that was built or failed is not built again by itself. One that was begun
-and has no end, because the computer went off, is.
+find is pending all the same. It is started by udev when mains power comes, by the
+start of UPower, and by root when `in_background` is turned on. Each time it asks `may_build`.
+What became of the last one is in the state of the session (`background`): begun, built, failed
+and why, stopped for the battery (`battery-low`), or stopped by the person (`stopped`).
+
+**A plan that failed is not tried again by itself**: the next build by itself is that of another
+plan, and "Update" builds this one whenever it is pressed. One that was built is not built again
+either. One that the person stopped begins again when `in_background` is turned on again, and
+one that was begun and has no end, because the computer went off, begins again by itself.
 
 ### The JSON that is left
 

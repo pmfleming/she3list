@@ -19,8 +19,10 @@ checks are separate packaging checks.
 | `tests/cases/worker.rs` | CLI/config trust boundaries, runtime/root guard, family/deployment locks, status failures and lanes |
 | `tests/cases/reader.rs` | What `update-worker read` answers over the connection that it was started with |
 | `tests/cases/update.rs` | One update from the plan to the next start, and building ahead: on a change, once for each plan, and never installed. What begins on which power, and a low battery, with UPower played on a private bus |
-| `tests/cases/services.rs` | Root's three programs as processes: who may ask, what the journal says where a choice cannot be read, the end when they are told to end, and the installed programs for who is not root |
-| `nix/tests/units.nix` | The same programs in their units in a virtual machine: the sandbox of each, and what people with other accounts are answered (`nix build .#checks.x86_64-linux.update-units`). `tests/units/ask_root.rs` asks there |
+| `tests/cases/power.rs` | What is warned, what waits and what goes on where UPower is not there or does not answer, and what the journal says of it |
+| `tests/cases/turned_off.rs` | Building in the background is turned off while such a build runs: the warning, what is stopped and what is not, and the two at the same moment. Root's program and the build are processes of their own, and the test plays systemd |
+| `tests/cases/services.rs` | Root's three programs as processes: who may ask, what the journal says where a choice cannot be read or the ledger had to be opened again, the end when they are told to end, and the installed programs for who is not root |
+| `nix/tests/units.nix` | The same programs in their units in a virtual machine: the sandbox of each, what people with other accounts are answered, UPower that does not start, and a build in the background that is stopped (`nix build .#checks.x86_64-linux.update-units`). `tests/units/ask_root.rs` asks there |
 | `tests/cases/largest.rs` | The largest answers that the bounds of the worker allow, against the limit of each method |
 | `tests/cases/source_graph.rs` | Changed local graphs, stable snapshots, remote-only persistence and live-lock preservation |
 | `src/actions.rs`, `src/policy_service.rs`, `src/status.rs` and the other modules | Who may ask root for what, what the Nix modules declare, the plan, the status and its text |

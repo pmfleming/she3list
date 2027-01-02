@@ -7,7 +7,10 @@ use shelllist_daemon_core::{
 };
 use std::{
     io::{Read, Write},
-    os::{fd::OwnedFd, unix::net::UnixStream},
+    os::{
+        fd::OwnedFd,
+        unix::{fs::PermissionsExt as _, net::UnixStream},
+    },
     process::{Child, Stdio},
     time::Duration,
 };
@@ -141,4 +144,36 @@ async fn a_restart_is_refused_while_an_installation_runs_or_was_cut_short() {
     std::os::unix::fs::symlink(f.profile("candidate"), profile).unwrap();
     let why = NotStarted::Blocked(WhyNot::OtherNextBoot);
     assert_eq!(may(), refused(why));
+}
+
+/// Nobody can say whether an installation was cut short. Then it counts as one that was: the
+/// computer is not restarted into it, and who looks is told.
+#[tokio::test]
+async fn what_cannot_be_read_of_an_earlier_installation_counts_as_cut_short() {
+    let f = Fixture::system().await;
+    let state = &f.config.state_directory;
+    let mode = |mode| {
+        let mode = std::fs::Permissions::from_mode(mode);
+        std::fs::set_permissions(state, mode).unwrap();
+    };
+    mode(0o000);
+    if state.join("transaction.json").try_exists().is_ok() {
+        // Root reads everything.
+        return;
+    }
+    let (stream, _child) = start(&f);
+    let mut reader = BlockingCaller::over(UpdateReader, stream, PATIENCE).unwrap();
+    let may = reader.call::<reader::MayRestart>(&(), PATIENCE);
+    let report = reader.call::<reader::Report>(&(), PATIENCE);
+    let blocked = update_worker::update::refusal(&f.config).map(drop);
+    mode(0o700);
+    let why = NotStarted::Blocked(WhyNot::NeedsRecovery);
+    assert_eq!(may, Err(NoAnswer::Refused(Refused::Said(why))));
+    let system = report.unwrap().system;
+    assert!(system.pending_transaction, "{system:?}");
+    assert_eq!(system.staged_for_next_boot, None);
+    let said = system.errors.join("\n");
+    assert!(said.contains("needs recovery cannot be read"), "{said}");
+    assert!(said.contains("Permission denied"), "{said}");
+    assert_eq!(blocked.unwrap_err().why, WhyNot::NeedsRecovery);
 }

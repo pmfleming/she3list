@@ -534,6 +534,22 @@ pub fn build_settings() -> BuildSettings {
 }
 
 #[must_use]
+pub fn build_change() -> BuildChange {
+    BuildChange {
+        settings: BuildSettings::default(),
+        warning: StopWarning::Accepted,
+    }
+}
+
+#[must_use]
+pub fn builds_saved() -> BuildsSaved {
+    BuildsSaved {
+        settings: BuildSettings::default(),
+        stops: true,
+    }
+}
+
+#[must_use]
 pub fn background_build() -> BackgroundBuild {
     BackgroundBuild {
         plan: pending().id,

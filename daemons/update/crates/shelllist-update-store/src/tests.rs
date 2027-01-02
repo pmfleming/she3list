@@ -288,3 +288,27 @@ fn an_opening_that_is_refused_for_what_is_there_is_refused_at_once() {
     fs::set_permissions(&path, fs::Permissions::from_mode(0o666)).unwrap();
     assert!(fails(&path, false).contains("Untrusted"));
 }
+
+/// One thread closes the ledger as the last one while another one of the same process opens it.
+#[test]
+fn it_can_be_opened_while_another_thread_closes_it() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join(FILE_NAME);
+    Store::open(&path, true, true).unwrap();
+    let both = std::sync::Barrier::new(2);
+    for round in 0..400 {
+        let last = Store::open(&path, false, true).unwrap();
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                both.wait();
+                drop(last);
+            });
+            both.wait();
+            // Another moment of the closing each time.
+            for _ in 0..(round % 100) * 50 {
+                std::hint::spin_loop();
+            }
+            Store::open(&path, false, true).unwrap();
+        });
+    }
+}

@@ -31,6 +31,8 @@ zbus = { version = "6.5", default-features = false, features = ["tokio", "proxy"
 [dev-dependencies]
 # The tests play UPower.
 zbus = { version = "6.5", default-features = false, features = ["tokio", "proxy", "service"] }
+# The test holds the ledger as another process would.
+turso = { workspace = true }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 
 [[bin]]

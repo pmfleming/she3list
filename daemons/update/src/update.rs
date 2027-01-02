@@ -80,8 +80,18 @@ pub fn plans(set: &PendingSet, attempt: Option<&Attempt>) -> Vec<Plan> {
 /// An interrupted update transaction or generation rollback left its journal.
 /// The worker recovers it first under the deployment lock (`Job::Recover`,
 /// any system job, or a rebuild's `recover-deployment`).
-pub fn recovery_pending(config: &Config) -> bool {
-    Transaction::path(config).exists() || config.state_directory.join("rollback.json").exists()
+///
+/// An error where nobody can say it. That is never taken for "nothing is left": whoever begins
+/// something or restarts the computer does not, and whoever only looks is told.
+pub fn recovery_pending(config: &Config) -> Result<bool> {
+    for journal in [Transaction::path(config), crate::rollback::journal(config)] {
+        let journal = fs::optional_metadata(&journal);
+        let text = "Whether an earlier deployment needs recovery cannot be read";
+        if journal.context(text)?.is_some() {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// Why nothing can be updated now: what it is, and the sentence for the record of the run.
@@ -104,9 +114,13 @@ impl Refusal {
 /// The approval an Update builds from, or why it cannot run now.
 pub fn refusal(config: &Config) -> Result<Approval, Refusal> {
     use WhyNot::*;
-    if recovery_pending(config) {
-        let text = "An earlier deployment needs recovery; recover it or run rebuild";
-        return Err(Refusal::new(NeedsRecovery, text));
+    match recovery_pending(config) {
+        Ok(false) => {}
+        Ok(true) => {
+            let text = "An earlier deployment needs recovery; recover it or run rebuild";
+            return Err(Refusal::new(NeedsRecovery, text));
+        }
+        Err(error) => return Err(Refusal::new(NeedsRecovery, format!("{error:#}"))),
     }
     let approval = transaction::read_approval(config)
         .map_err(|error| {
@@ -414,7 +428,7 @@ fn finish(config: &Config, attempt: &mut Attempt, result: &Result<()>, items: &[
         attempt.error = Some(text);
         return;
     }
-    attempt.outcome = if attempt.changed || Transaction::path(config).exists() {
+    attempt.outcome = if attempt.changed || recovery_pending(config).unwrap_or(true) {
         AttemptOutcome::Partial
     } else {
         AttemptOutcome::Failed
@@ -641,9 +655,18 @@ fn running() -> anyhow::Error {
 
 /// The active system, where it is wholly installed and is what the next boot starts.
 fn whole(config: &Config) -> Result<std::path::PathBuf> {
-    if recovery_pending(config) {
-        let text = "An interrupted deployment needs recovery before reboot";
-        return Err(say(NotStarted::Blocked(WhyNot::NeedsRecovery), text));
+    let blocked = |text| say(NotStarted::Blocked(WhyNot::NeedsRecovery), text);
+    match recovery_pending(config) {
+        Ok(false) => {}
+        Ok(true) => {
+            let text = "An interrupted deployment needs recovery before reboot";
+            return Err(blocked(text.to_owned()));
+        }
+        Err(error) => {
+            let error = format!("{error:#}");
+            tracing::warn!(error, "the computer is not restarted");
+            return Err(blocked(error));
+        }
     }
     let active =
         std::fs::canonicalize(&config.active_system).context("Active system unreadable")?;

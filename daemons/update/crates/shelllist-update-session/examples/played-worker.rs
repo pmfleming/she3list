@@ -60,6 +60,7 @@ impl Handler for Played {
         Err(Refused::Said(match self.orders.as_str() {
             "installing" => NotStarted::Running,
             "cut short" => NotStarted::Blocked(WhyNot::NeedsRecovery),
+            "other next boot" => NotStarted::Blocked(WhyNot::OtherNextBoot),
             _ => return Ok(()),
         }))
     }

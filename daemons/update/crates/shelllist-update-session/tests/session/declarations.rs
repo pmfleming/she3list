@@ -259,6 +259,8 @@ const fn every_word_of_root(saved: NotSaved, started: NotStarted) {
         | NotSaved::SourceNotAllowed
         | NotSaved::NoSuchRelease
         | NotSaved::NothingInstalled
+        | NotSaved::BuildRuns
+        | NotSaved::NotStopped
         | NotSaved::NotYours
         | NotSaved::Worker(_) => {}
     }

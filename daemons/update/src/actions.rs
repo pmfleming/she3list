@@ -86,7 +86,7 @@ pub async fn begin(config: &Config, runner: &Runner, action: &Action) -> Result<
         Action::Recover => {
             idle(config)?;
             // The unit takes both locks again; this only answers promptly.
-            if !update::recovery_pending(config) {
+            if !update::recovery_pending(config)? {
                 let text = "No interrupted deployment needs recovery";
                 return Err(say(NotStarted::NothingToRecover, text));
             }
@@ -166,12 +166,13 @@ async fn powered(config: &Config, runner: &Runner, warning: PowerWarning) -> Res
         );
         BuildSettings::default()
     });
-    let supply = building::supply(config, runner).await;
+    let (supply, silent) = building::supply(config, runner).await;
+    building::tell(silent.as_ref());
     may_build(Wanted::ByHand(warning), chosen, supply).map_err(|why| match why {
         NoBuild::BatteryLow => say(NotStarted::BatteryLow, "the battery is low"),
         // That the computer does not build by itself never comes after a press.
         NoBuild::NotOnMains | NoBuild::NotChosen => {
-            let power = supply.power;
+            let power = supply.power();
             let text = "the computer is not on mains power";
             say(NotStarted::NotOnMains { power }, text)
         }
@@ -313,6 +314,9 @@ mod modules {
             "systemd.services.nixos-package-availability = thenBuild;",
             "SUBSYSTEM==\"power_supply\", ATTR{online}==\"1\"",
             "systemctl start --no-block nixos-update-build.service",
+            // It cannot begin on mains power without an answer of UPower.
+            "services.upower.enable = lib.mkDefault true;",
+            "wantedBy = [ \"upower.service\" ];",
         ] {
             assert_eq!(SESSION.matches(line).count(), 1, "{line}");
         }

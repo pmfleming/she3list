@@ -87,11 +87,8 @@ impl System<'_> {
         crate::fs::private_directory(&self.delayed())?;
         // Never guess a legacy journal's missing identity/preimage.
         ensure!(
-            !self
-                .config
-                .state_directory
-                .join("apply-transaction")
-                .exists(),
+            crate::fs::optional_metadata(&self.config.state_directory.join("apply-transaction"))?
+                .is_none(),
             "legacy transaction present; recover with the previous worker before migration"
         );
         if *job == Job::Recover {
@@ -103,7 +100,7 @@ impl System<'_> {
         }
         // A stop during one recovery must not start another: the journal stays.
         self.runner.check_cancelled()?;
-        if Transaction::path(self.config).exists() {
+        if crate::fs::optional_metadata(&Transaction::path(self.config))?.is_some() {
             self.status.phase(Phase::Recovering)?;
             transaction::recover(self.config, self.runner).await?;
         }
@@ -117,7 +114,7 @@ impl System<'_> {
     }
     async fn approve(&mut self, manifest: &Path, deployed: Option<&Path>) -> Result<()> {
         ensure!(
-            !Transaction::path(self.config).exists(),
+            crate::fs::optional_metadata(&Transaction::path(self.config))?.is_none(),
             "recover pending transaction before approving another baseline"
         );
         self.status.phase(Phase::Verifying)?;

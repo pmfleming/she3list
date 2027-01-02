@@ -6,6 +6,7 @@ use std::{
     fs::{self, File, OpenOptions},
     os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt},
     path::{Path, PathBuf},
+    sync::{Mutex, MutexGuard, PoisonError},
     time::{Duration, Instant},
 };
 
@@ -15,9 +16,49 @@ pub const FILE_NAME: &str = "updates-turso-v1.db";
 const APPLICATION: i64 = 0x53555044;
 const SCHEMA: i64 = 1;
 
+/// Within one process a database is opened once and shared. But the last one that closes it is
+/// not shared any more a moment before its files are free, and who opens it in that moment is
+/// refused. So one thread at a time opens or closes one.
+static OPENS_OR_CLOSES: Mutex<()> = Mutex::new(());
+
+fn one_at_a_time() -> MutexGuard<'static, ()> {
+    // It guards no data, so nothing is broken where a thread has panicked.
+    OPENS_OR_CLOSES
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+}
+
+/// A database that is open. Always there until it is dropped.
+struct Open(Option<(turso::Connection, turso::Database)>);
+
+impl Open {
+    fn new(path: &Path, write: bool) -> Result<Self> {
+        let _turn = one_at_a_time();
+        let database = block_on(
+            turso::Builder::new_local(path.to_str().context("Non-UTF8 database path")?)
+                .with_io(turso::IoBackend::Syscall)
+                .experimental_multiprocess_wal(true)
+                .read_only(!write)
+                .build(),
+        )?;
+        Ok(Self(Some((database.connect()?, database))))
+    }
+}
+impl std::ops::Deref for Open {
+    type Target = turso::Connection;
+    fn deref(&self) -> &turso::Connection {
+        &self.0.as_ref().expect("it is open until it is dropped").0
+    }
+}
+impl Drop for Open {
+    fn drop(&mut self) {
+        let _turn = one_at_a_time();
+        self.0 = None;
+    }
+}
+
 pub struct Store {
-    connection: turso::Connection,
-    _database: turso::Database,
+    connection: Open,
     _file: File,
     _lock: Option<File>,
     path: PathBuf,
@@ -185,13 +226,7 @@ impl Store {
     fn connect(path: &Path, write: bool, mode: u32, owner: u32) -> Result<Self> {
         check_sidecars(path, write, owner, mode)?;
         let file = regular(path, write, write, owner, mode)?;
-        let database = block_on(
-            turso::Builder::new_local(path.to_str().context("Non-UTF8 database path")?)
-                .with_io(turso::IoBackend::Syscall)
-                .experimental_multiprocess_wal(true)
-                .read_only(!write)
-                .build(),
-        )?;
+        let connection = Open::new(path, write)?;
         let held = file.metadata()?;
         let opened = fs::symlink_metadata(path)?;
         ensure!(
@@ -199,8 +234,7 @@ impl Store {
             "Database changed while opening"
         );
         let store = Self {
-            connection: database.connect()?,
-            _database: database,
+            connection,
             _file: file,
             _lock: None,
             path: path.into(),

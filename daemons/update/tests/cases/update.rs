@@ -8,7 +8,9 @@ use std::{fs, time::Duration};
 use update_api::{
     UpdateActions, UpdatePolicy,
     actions::Begin,
-    building::{BuildSettings, BuildState, Power, PowerWarning},
+    building::{
+        BuildChange, BuildSettings, BuildState, BuildsSaved, Power, PowerWarning, StopWarning,
+    },
     generations::JobSeen,
     params::Action,
     pending::AttemptOutcome,
@@ -75,6 +77,13 @@ pub(super) async fn approved() -> Fixture {
     f
 }
 
+/// The same on a computer that is on mains power, and of which UPower says so.
+pub(super) async fn on_mains() -> (Fixture, UPower) {
+    let mut f = approved().await;
+    let upower = UPower::play(&mut f, ENOUGH).await;
+    (f, upower)
+}
+
 pub(super) fn plan(f: &Fixture) -> String {
     let set = pending::compute(&f.config, now(), None);
     assert_eq!(set.items.len(), 1, "{set:?}");
@@ -83,7 +92,7 @@ pub(super) fn plan(f: &Fixture) -> String {
 }
 
 /// What a person is answered who asks for it.
-async fn begin(f: &Fixture, action: Action) -> Result<(), Refused<NotStarted>> {
+pub(super) async fn begin(f: &Fixture, action: Action) -> Result<(), Refused<NotStarted>> {
     let (ours, theirs) = tokio::net::UnixStream::pair().unwrap();
     let call = tokio::task::spawn_blocking(move || {
         let stream = theirs.into_std().unwrap();
@@ -259,7 +268,7 @@ async fn the_panel_recovers_an_interrupted_deployment_without_a_rebuild() {
     assert_eq!(f.profile("active"), f.root().join("candidate"));
     assert_eq!(why_not(&f), Some(WhyNot::NeedsRecovery));
     fs::remove_file(f.root().join("fail-restore")).unwrap();
-    assert!(update::recovery_pending(&f.config));
+    assert!(update::recovery_pending(&f.config).unwrap());
     assert_eq!(why_not(&f), Some(WhyNot::NeedsRecovery));
     f.effect("systemctl", "systemctl");
     // Admission: refused while a rebuild or update holds the deployment lock.
@@ -288,7 +297,7 @@ async fn the_panel_recovers_an_interrupted_deployment_without_a_rebuild() {
     f.system_job(Job::Recover).await.unwrap();
     assert_eq!(f.profile("active"), f.root().join("original"));
     assert_eq!(f.profile("profile"), f.root().join("original"));
-    assert!(!update::recovery_pending(&f.config));
+    assert!(!update::recovery_pending(&f.config).unwrap());
     assert_eq!(why_not(&f), None, "Update is offered again");
     let calls = f.calls().len();
     let refused = begin(&f, Action::Recover).await.unwrap_err();
@@ -306,7 +315,7 @@ async fn the_panel_recovers_an_interrupted_deployment_without_a_rebuild() {
 /// Only the units that are written down here are started, with nothing of the caller in them.
 #[tokio::test]
 async fn an_action_starts_its_own_unit_and_an_update_only_what_is_pending_now() {
-    let f = approved().await;
+    let (f, _upower) = on_mains().await;
     f.effect("systemctl", "systemctl");
     let plan = plan(&f);
     let apply = format!("nixos-update-apply@{plan}.service");
@@ -354,7 +363,7 @@ async fn an_action_starts_its_own_unit_and_an_update_only_what_is_pending_now() 
     assert_eq!(f.calls().len(), calls, "nothing was started");
 }
 
-fn choose(f: &Fixture, in_background: bool, on_battery: bool) {
+pub(super) fn choose(f: &Fixture, in_background: bool, on_battery: bool) {
     let chosen = BuildSettings {
         in_background,
         on_battery,
@@ -362,7 +371,7 @@ fn choose(f: &Fixture, in_background: bool, on_battery: bool) {
     assert_eq!(building::choose(&f.config, chosen).unwrap(), chosen);
 }
 
-async fn build_ahead(f: &Fixture) -> anyhow::Result<i32> {
+pub(super) async fn build_ahead(f: &Fixture) -> anyhow::Result<i32> {
     update_worker::cli::administer_as(&f.config, &["build-pending"]).await
 }
 
@@ -370,7 +379,7 @@ async fn build_ahead(f: &Fixture) -> anyhow::Result<i32> {
 /// asks for the update.
 #[tokio::test]
 async fn what_is_pending_is_built_ahead_once_and_not_installed() {
-    let f = approved().await;
+    let (f, _upower) = on_mains().await;
     choose(&f, true, false);
     let id = plan(&f);
     let lock = f.read("flake/flake.lock");
@@ -406,7 +415,7 @@ async fn what_is_pending_is_built_ahead_once_and_not_installed() {
 
 #[tokio::test]
 async fn a_plan_that_does_not_build_ahead_is_not_tried_again_by_itself() {
-    let f = approved().await;
+    let (f, _upower) = on_mains().await;
     choose(&f, true, false);
     let id = plan(&f);
     f.mark("fail-build");
@@ -424,7 +433,7 @@ async fn a_plan_that_does_not_build_ahead_is_not_tried_again_by_itself() {
 /// What the last rebuild did not approve is not built either.
 #[tokio::test]
 async fn nothing_is_built_ahead_where_an_update_would_be_refused() {
-    let f = approved().await;
+    let (f, _upower) = on_mains().await;
     choose(&f, true, false);
     fs::write(f.config.flake_directory.join("flake.lock"), b"{}").unwrap();
     assert_eq!(why_not(&f), Some(WhyNot::LockChanged));
@@ -437,7 +446,7 @@ async fn nothing_is_built_ahead_where_an_update_would_be_refused() {
 /// has come.
 #[tokio::test]
 async fn the_computer_builds_by_itself_only_where_and_on_what_power_it_was_chosen() {
-    let f = approved().await;
+    let (f, _upower) = on_mains().await;
     let id = plan(&f);
     let calls = f.calls().len();
     let built = f.config.state_directory.join("update/ahead").join(id);
@@ -458,7 +467,7 @@ async fn the_computer_builds_by_itself_only_where_and_on_what_power_it_was_chose
 /// plan was not tried.
 #[tokio::test]
 async fn a_build_that_was_cut_short_is_begun_again() {
-    let f = approved().await;
+    let (f, _upower) = on_mains().await;
     choose(&f, true, false);
     let id = plan(&f);
     f.mark("hold-build");
@@ -484,7 +493,7 @@ async fn a_build_that_was_cut_short_is_begun_again() {
 }
 
 /// What the ledger says of the last build by itself.
-fn background(f: &Fixture) -> Option<(String, BuildState)> {
+pub(super) fn background(f: &Fixture) -> Option<(String, BuildState)> {
     let build = shelllist_update_store::public::background(&f.config.ledger());
     build.unwrap().map(|it| (it.plan, it.state))
 }
@@ -581,7 +590,7 @@ fn system_job(f: &Fixture) -> JobStatus {
 /// looks at the power itself.
 #[tokio::test]
 async fn a_press_on_battery_starts_the_update_only_where_that_was_chosen_or_after_a_warning() {
-    let f = approved().await;
+    let (f, _upower) = on_mains().await;
     f.effect("systemctl", "systemctl");
     let plan = plan(&f);
     let press = |warning| {
@@ -620,7 +629,7 @@ async fn a_press_on_battery_starts_the_update_only_where_that_was_chosen_or_afte
 /// Nobody can say what the computer runs on: then the person is asked.
 #[tokio::test]
 async fn a_press_warns_where_the_power_is_not_known() {
-    let f = approved().await;
+    let (f, _upower) = on_mains().await;
     f.effect("systemctl", "systemctl");
     f.mark("power-not-known");
     let action = Action::Update {
@@ -669,7 +678,8 @@ async fn the_setting_begins_what_waits_when_it_is_turned_on() {
             on_battery,
         };
         let calls = f.calls().len();
-        assert_eq!(set_builds(&f, chosen).await.unwrap(), chosen);
+        let saved = set_builds(&f, chosen).await.unwrap();
+        assert_eq!((saved.settings, saved.stops), (chosen, false));
         f.calls().split_off(calls)
     };
     let started = [["--no-block", "start", building::UNIT]];
@@ -684,15 +694,19 @@ async fn the_setting_begins_what_waits_when_it_is_turned_on() {
 
 async fn set_builds(
     f: &Fixture,
-    chosen: BuildSettings,
-) -> Result<BuildSettings, NoAnswer<NotSaved>> {
+    settings: BuildSettings,
+) -> Result<BuildsSaved, NoAnswer<NotSaved>> {
+    let change = BuildChange {
+        settings,
+        warning: StopWarning::NotShown,
+    };
     let (ours, theirs) = tokio::net::UnixStream::pair().unwrap();
     let call = tokio::task::spawn_blocking(move || {
         let stream = theirs.into_std().unwrap();
         stream.set_nonblocking(false).unwrap();
         let long = Duration::from_secs(20);
         let mut root = BlockingCaller::over(UpdatePolicy, stream, long).unwrap();
-        root.call::<SetBuilds>(&chosen, long)
+        root.call::<SetBuilds>(&change, long)
     });
     let served = update_worker::policy_service::serve(&f.config, &f.runner, ours);
     served.await.unwrap();

@@ -140,8 +140,7 @@ async fn after_an_installation_the_session_manager_restarts_the_computer() -> Re
 
 /// The session manager does not look at what root looks at, so that is looked at before.
 #[tokio::test]
-async fn the_session_manager_is_not_asked_while_an_installation_runs_or_was_cut_short() -> Result<()>
-{
+async fn the_session_manager_is_not_asked_where_root_would_refuse_the_restart() -> Result<()> {
     let place = Place::new()?;
     let (_bus, address) = private_bus::start("dbus-daemon", &place.path("bus"), PATIENCE).await?;
     let logind = Logind::default();
@@ -161,6 +160,10 @@ async fn the_session_manager_is_not_asked_while_an_installation_runs_or_was_cut_
     for (orders, why) in [
         ("installing", NotStarted::Running),
         ("cut short", NotStarted::Blocked(WhyNot::NeedsRecovery)),
+        (
+            "other next boot",
+            NotStarted::Blocked(WhyNot::OtherNextBoot),
+        ),
         // Nobody can say it: then it is not done either.
         ("end", NotStarted::Worker(NoWorker::Silent)),
     ] {
