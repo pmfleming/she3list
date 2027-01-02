@@ -536,33 +536,67 @@ pub(crate) fn native_locks(kind: Kind, path: &Path, home: &Path) -> Result<Vec<N
 // The producer's word for it: this file, with the number of its format and the time in
 // seconds since 1970, each on a line of its own.
 pub(crate) const COMPLETED: &str = ".storage-completed";
+// What the daemon before this one asked for, which was JSON. Nothing is cleaned for it any more.
+pub(crate) const COMPLETED_BEFORE: &str = ".storage-completed.json";
 fn completion(bytes: &[u8]) -> Option<u64> {
     let text = std::str::from_utf8(bytes).ok()?.strip_prefix("1\n")?;
     let time = text.strip_suffix('\n').unwrap_or(text);
     let digits = time.bytes().all(|digit| digit.is_ascii_digit());
     digits.then(|| time.parse().ok()).flatten()
 }
-pub(crate) fn completed_logs(path: &Path) -> bool {
-    let marker = shelllist_daemon_core::read_bytes_bounded(&path.join(COMPLETED), 4096);
+#[expect(
+    clippy::disallowed_methods,
+    reason = "programs that are not ours have left this file, and some still write it"
+)]
+fn completion_before(bytes: &[u8]) -> Option<u64> {
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Completion {
+        schema_version: u32,
+        completed_at: u64,
+    }
+    let read = serde_json::from_slice::<Completion>(bytes).ok()?;
+    (read.schema_version == 1).then_some(read.completed_at)
+}
+// Whether this file says so, of a time that has been.
+fn says_complete(file: &Path, completion: fn(&[u8]) -> Option<u64>) -> bool {
+    let marker = shelllist_daemon_core::read_bytes_bounded(file, 4096);
     let marker = marker.ok().flatten();
-    let Some(completed_at) = marker.as_deref().and_then(completion) else {
-        return false;
-    };
-
-    let batch_entry = |entry: std::io::Result<fs::DirEntry>| {
-        entry.is_ok_and(|entry| {
-            let name = entry.file_name();
-            let name = name.to_string_lossy();
-            entry.file_type().is_ok_and(|t| t.is_file())
-                && (name == COMPLETED
-                    || name == ".storage.lock"
-                    || name.ends_with(".log")
-                    || name.ends_with(".jsonl"))
-        })
-    };
-    (1..=now()).contains(&completed_at)
-        && path.join(".storage.lock").is_file()
-        && fs::read_dir(path).is_ok_and(|mut entries| entries.all(batch_entry))
+    let completed_at = marker.as_deref().and_then(completion);
+    completed_at.is_some_and(|it| (1..=now()).contains(&it))
+}
+pub(crate) fn completed_logs(path: &Path) -> bool {
+    says_complete(&path.join(COMPLETED), completion) && logs(path, &[COMPLETED]).is_some()
+}
+// Logs of which their producer has said in the form of before that they are complete, and that
+// would be so with a file of now in its place. A file of now that is there already has to be a
+// good one: then it is enough to take the old one away.
+pub(crate) fn completed_before(path: &Path) -> bool {
+    let (old, new) = (path.join(COMPLETED_BEFORE), path.join(COMPLETED));
+    // What is there by these names, and not what a link there leads to.
+    fs::symlink_metadata(&old).is_ok_and(|it| it.is_file())
+        && logs(path, &[COMPLETED, COMPLETED_BEFORE]).is_some_and(|logs| logs > 0)
+        && match fs::symlink_metadata(&new).is_ok() {
+            true => says_complete(&new, completion),
+            false => says_complete(&old, completion_before),
+        }
+}
+// How many logs there are in a folder that has a lock and nothing else besides these markers.
+fn logs(path: &Path, markers: &[&str]) -> Option<usize> {
+    let mut logs = 0;
+    for entry in fs::read_dir(path).ok()? {
+        let entry = entry
+            .ok()
+            .filter(|it| it.file_type().is_ok_and(|it| it.is_file()))?;
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if name.ends_with(".log") || name.ends_with(".jsonl") {
+            logs += 1;
+        } else if name != ".storage.lock" && !markers.contains(&&*name) {
+            return None;
+        }
+    }
+    path.join(".storage.lock").is_file().then_some(logs)
 }
 
 pub(crate) fn active(family: Kind) -> bool {

@@ -62,8 +62,6 @@ enum Command {
 #[derive(Debug, Subcommand)]
 enum DebugCommand {
     ProtocolRegistry,
-    /// Read worker/manual rebuild history without updating or notifying.
-    UpdateHistory,
     /// Read kernel/swap/ThinkPad sleep evidence without initiating sleep.
     SleepDiagnostics,
     /// Observe compositor lock confirmation without requesting a lock or sleep.
@@ -109,7 +107,6 @@ async fn dispatch(command: Command) -> Result<()> {
         Command::Debug { command } => {
             let value = match command {
                 DebugCommand::ProtocolRegistry => protocol::registry(),
-                DebugCommand::UpdateHistory => bar_daemon::update_history().await?,
                 DebugCommand::SleepDiagnostics => bar_daemon::sleep_diagnostics(),
                 DebugCommand::LockState => bar_daemon::inspect_lock().await?,
             };

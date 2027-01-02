@@ -19,7 +19,9 @@ use shelllist_daemon_core::{
     api::Daemon as _,
     socket::{Answer, Ended, Never, NotDone, Refused},
 };
-use shelllist_daemon_tokio::frames::{Asker, Caller, FrameLimits, FrameListener, States};
+use shelllist_daemon_tokio::frames::{
+    Asker, Caller, FrameLimits, FrameListener, States, serve_connection,
+};
 use tokio::sync::{Notify, RwLock, RwLockReadGuard, mpsc};
 
 const LONG: Duration = Duration::from_secs(10);
@@ -94,11 +96,18 @@ async fn work_is_held_to_its_end_and_a_daemon_that_ends_lets_nobody_in() {
         ..FrameLimits::default()
     };
     let other = FrameListener::bind(&folder, "other").await.unwrap();
-    let refused = other.serve(service.clone(), too_small, std::future::pending());
+    let refused = other.serve(service.clone(), too_small.clone(), std::future::pending());
     let said = refused.await.unwrap_err().to_string();
     assert!(
         said.contains("declares a state of 16777216 bytes"),
         "{said}"
+    );
+    let (_ours, theirs) = tokio::net::UnixStream::pair().unwrap();
+    let alone = serve_connection(theirs, service.clone(), too_small, std::future::pending());
+    assert_eq!(
+        alone.await.unwrap_err().to_string(),
+        said,
+        "for one caller too"
     );
     let limits = FrameLimits::default();
     let serving = tokio::spawn(listener.serve(service.clone(), limits, std::future::pending()));

@@ -25,6 +25,20 @@ fn a_directory_is_listed_only_as_far_as_the_budget_can_visit() {
         (vec![], false)
     );
 }
+// There can be as many of these as a walk has entries, and the owner reads of a few.
+#[test]
+fn of_many_logs_in_the_old_form_only_the_first_are_held() {
+    let mut logs = super::InOldForm::default();
+    assert_eq!(logs.note(), None);
+    for number in 0..10_000 {
+        logs.add(format!("/run/{number}").into());
+    }
+    assert_eq!((logs.first.len(), logs.first.capacity()), (8, 8));
+    let note = logs.note().unwrap();
+    assert!(note.ends_with(
+        ": /run/0, /run/1, /run/2, /run/3, /run/4, /run/5, /run/6, /run/7 and 9992 more"
+    ));
+}
 #[test]
 fn overlapping_roots_and_hard_links_are_counted_once_without_remembering_every_inode() {
     use std::os::unix::fs::MetadataExt;

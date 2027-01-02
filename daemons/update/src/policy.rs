@@ -2,55 +2,33 @@
 use crate::nix_cli::store_path;
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
+pub use update_api::software::{AgeBasis, Policy, PolicyLane as Lane};
 
-#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-pub enum Lane {
-    Stable,
-    Ai,
-    Local,
-    Component,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
-pub struct Policy {
-    pub package: String,
-    pub source: String,
-    pub architecture: String,
-    pub lane: Lane,
-    pub wait_seconds: u64,
-    /// An explicit artifact selection, not a routine resolved input lock.
-    pub pin: Option<String>,
-}
-
-impl Policy {
-    pub fn validate(&self) -> Result<()> {
-        for value in [&self.package, &self.source, &self.architecture] {
-            ensure!(identifier(value), "invalid package policy identity");
-        }
-        ensure!(
-            self.wait_seconds <= 366 * 86400,
-            "waiting period exceeds one year"
-        );
-        if matches!(self.lane, Lane::Ai | Lane::Local) {
-            ensure!(
-                self.wait_seconds == 0,
-                "AI and local sources have no waiting period"
-            );
-        }
-        if self.lane == Lane::Local {
-            ensure!(
-                self.pin.is_none(),
-                "local sources must follow the captured checkout"
-            );
-        }
-        ensure!(
-            self.pin.as_deref().is_none_or(identifier),
-            "invalid pin identity"
-        );
-        Ok(())
+pub fn validate(policy: &Policy) -> Result<()> {
+    for value in [&policy.package, &policy.source, &policy.architecture] {
+        ensure!(identifier(value), "invalid package policy identity");
     }
+    ensure!(
+        policy.wait_seconds <= 366 * 86400,
+        "waiting period exceeds one year"
+    );
+    if matches!(policy.lane, Lane::Ai | Lane::Local) {
+        ensure!(
+            policy.wait_seconds == 0,
+            "AI and local sources have no waiting period"
+        );
+    }
+    if policy.lane == Lane::Local {
+        ensure!(
+            policy.pin.is_none(),
+            "local sources must follow the captured checkout"
+        );
+    }
+    ensure!(
+        policy.pin.as_deref().is_none_or(identifier),
+        "invalid pin identity"
+    );
+    Ok(())
 }
 
 /// A bounded Nix attribute path with no path-like components.
@@ -66,13 +44,6 @@ pub fn identifier(value: &str) -> bool {
         && value
             .bytes()
             .all(|c| c.is_ascii_alphanumeric() || b"._+-:/".contains(&c))
-}
-
-#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-pub enum AgeBasis {
-    PackagePublication,
-    FirstObservation,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -105,6 +76,18 @@ impl Candidate {
     }
     pub fn same_package(&self, other: &Self) -> bool {
         self.identity() == other.identity()
+    }
+    /// What others need to know of it.
+    pub fn shown(self) -> update_api::software::Candidate {
+        update_api::software::Candidate {
+            package: self.package,
+            source: self.source,
+            version: self.version,
+            release: self.release,
+            available_since: self.available_since,
+            age_basis: self.age_basis,
+            sequence: self.sequence,
+        }
     }
 
     pub fn validate(&self) -> Result<()> {
@@ -161,7 +144,7 @@ pub enum Selection {
 }
 
 pub fn resolve(policy: &Policy, candidates: &[Candidate], now: u64) -> Result<Selection> {
-    policy.validate()?;
+    validate(policy)?;
     if policy.lane == Lane::Local {
         return Ok(Selection::LocalSnapshot);
     }

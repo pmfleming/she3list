@@ -6,7 +6,7 @@ only its own methods and streams. `bar.snapshot {}` returns that owner's state.
 
 | Executable / user service | Responsibilities | Session bus name |
 | --- | --- | --- |
-| `bar-daemon` | Media, audio, brightness, hardware OSD, theme, updates, search | `org.laufan.BarStatusDaemon` |
+| `bar-daemon` | Media, audio, brightness, hardware OSD, theme, search | `org.laufan.BarStatusDaemon` |
 | `notification-daemon` | Notification server, history, privacy and toast routing | `org.laufan.BarNotificationDaemon` |
 | `power-daemon` | Battery, profiles, sleep, lid and critical-battery policy | `org.laufan.BarPowerDaemon` |
 | `compositor-daemon` | Workspace lifecycle, display policy, geometry and preferences | `org.laufan.BarCompositorDaemon` |
@@ -54,36 +54,11 @@ contract crate and the daemon framework, excluding PipeWire and Turso. Build and
 test the complete distribution with `cargo build --workspace` and
 `cargo test --workspace --all-targets`.
 
-## Shelllist Updates
+## Updates
 
-The desktop update monitor exports a genuine `shelllist-updates` StatusNotifierItem
-(with native menu and watcher recovery), reads the worker's bounded per-run ledger,
-and sends meaningful outcome notifications. `updates.queryHistory` supplies
-revision-fenced, searchable pages; `updates.readLog` supplies a bounded read-only
-worker journal or private manual rebuild log. `updates.getOverview` reads the
-installed worker's bounded, unprivileged status report for deployment/baseline,
-installed versions, successful checks and timer schedules, plus unresolved
-history issues. Recovery annotations never rewrite historical failures. See
-[worker status](docs/update-worker.md) for deadlines and executable configuration.
-The catalog also imports the existing
-user-owned `nixos-rebuild/history.jsonl` ledger and live markers under XDG state;
-`BAR_DAEMON_REBUILD_STATE_DIR` can override that directory. Explicit rebuild
-completion notifies even when unchanged; automatic no-change checks stay silent.
-Old successful rebuilds import without a popup backlog. No new update execution
-API is exposed. `bar-daemon debug update-history` diagnoses these reads without
-sending notifications or changing the running system.
-
-Install the matching Shelllist application for the launcher/icon/viewer and the
-matching update-worker with `notificationOwner = "desktop"`. Old/legacy records
-do not trigger desktop delivery. `BAR_DAEMON_UPDATE_DESKTOP=0` disables the tray and
-publisher for rollback; coordinate the worker's switch back to legacy ownership.
-`BAR_DAEMON_SHELLLIST` optionally supplies the absolute launcher executable when
-it is not on the user service's PATH. Native notifications have transactional
-idempotency keys; external notification backends receive summary-only messages
-without a claim of exactly-once delivery or retained action support.
-
-Behavior, coverage, migration and evidence are in `docs/updates.md`
-in the repository of the older QML shell, which is not part of this one.
+Everything about updates is asked at the socket of the [update daemon](../update/README.md).
+It hands a notification over on a private D-Bus method, and a click on that notification asks
+it to show the run (`session::Open`). That is all that is left here.
 
 
 Rust status, policy, and action service for a Quickshell desktop bar.
@@ -101,7 +76,6 @@ Quickshell owns layout, rendering, animation, input, and system-tray menu hostin
 - power-profiles-daemon state, driver metadata, degradation state, and validated profile changes
 - systemd-logind sleep capabilities, active inhibitors, confirmed lock-before-suspend/hibernate actions, shared/separate idle profiles, and read-only ThinkPad sleep diagnostics
 - Native Freedesktop notification server with expiry, actions, DND, active state, and embedded Turso 0.8.4 history; resilient SwayNC fallback adapter
-- Event-driven NixOS delayed-update readiness and read-only worker job status
 - systemd-timedated timezone, city, abbreviation, and current UTC offset
 
 Notification storage now uses typed relational rows in `notifications-turso-v2.db`;

@@ -1,9 +1,9 @@
 use crate::{
     advise::{self, Places},
     caches::{
-        Processes, RQLENS_HELPERS, SHARED_CACHES, active, agent_session, build_output,
-        completed_logs, enclosing_repository, native_locks, owned, owned_dirs, quality_runs,
-        repository, shared_cache_entry, tracked,
+        COMPLETED, COMPLETED_BEFORE, Processes, RQLENS_HELPERS, SHARED_CACHES, active,
+        agent_session, build_output, completed_before, completed_logs, enclosing_repository,
+        native_locks, owned, owned_dirs, quality_runs, repository, shared_cache_entry, tracked,
     },
     clean,
     model::{
@@ -200,6 +200,7 @@ fn scan_budgeted(
         registry_free: None,
         caches: 0,
         sessions: 0,
+        completed_before: InOldForm::default(),
         units: Units {
             at: started,
             bound: units::bound(policy),
@@ -301,6 +302,8 @@ struct Scanner<'a> {
     // Candidates so far: caches, and agent sessions, each with its own limit.
     caches: usize,
     sessions: usize,
+    // Logs that are complete in the form of the daemon before this one.
+    completed_before: InOldForm,
     units: Units<'a>,
 }
 // Cold units inside Cargo profiles, gathered while their profiles are
@@ -324,6 +327,7 @@ const MAX_CACHES: usize = 4096;
 const MAX_SESSIONS: usize = 4096;
 const MAX_BANDS: usize = 4096;
 const MAX_ERRORS: usize = 64;
+const MAX_NOTES: usize = 16;
 // Every band's units together, keeping the private membership file under a
 // few megabytes (about 80 bytes a unit); the coldest units are kept.
 const MAX_UNITS: usize = 100_000;
@@ -448,7 +452,7 @@ impl Scanner<'_> {
         let mut chosen = vec![];
         for path in roots.iter().filter(|path| path.exists()) {
             if let Some(outer) = self.walked.iter().find(|outer| path.starts_with(outer)) {
-                if self.result.observation_notes.len() < 16 {
+                if self.result.observation_notes.len() < MAX_NOTES {
                     let (path, outer) = (path.display(), outer.display());
                     let note = format!("{path} is measured as part of {outer}");
                     self.result.observation_notes.push(note);
@@ -470,8 +474,15 @@ impl Scanner<'_> {
             on_device,
             home,
             reused,
+            completed_before,
             ..
         } = self;
+        if let Some(note) = completed_before.note() {
+            // First, so that what is only observed does not push it out.
+            let notes = &mut result.observation_notes;
+            notes.insert(0, note);
+            notes.truncate(MAX_NOTES);
+        }
         let at = result.scanned_at;
         result.usage = usage
             .into_iter()
@@ -499,7 +510,7 @@ impl Scanner<'_> {
     fn error(&mut self, message: String) {
         if let Some(root) = &self.observation {
             self.partial.insert(root.clone());
-            if self.result.observation_notes.len() < 16 {
+            if self.result.observation_notes.len() < MAX_NOTES {
                 self.result.observation_notes.push(message);
             }
             return;
@@ -616,7 +627,7 @@ impl Scanner<'_> {
             fresh = true;
             atime(path)
         });
-        if fresh && !recorded && self.result.observation_notes.len() < 16 {
+        if fresh && !recorded && self.result.observation_notes.len() < MAX_NOTES {
             let note = format!(
                 "No cold units measured on the filesystem holding {}: it does not record reads (noatime)",
                 path.display()
@@ -858,7 +869,14 @@ impl Scanner<'_> {
         if !dir || self.store_links(&path) {
             return vec![];
         }
-        let children = self.children(&path, room).into_iter().rev();
+        let children = self.children(&path, room);
+        let old = |it: &PathBuf| it.file_name().is_some_and(|it| it == COMPLETED_BEFORE);
+        // The workspace itself is not for the daemon to clean.
+        let inside = discover && walk.category == Category::Projects && path != walk.root;
+        if inside && children.iter().any(old) && completed_before(&path) {
+            self.completed_before.add(path);
+        }
+        let children = children.into_iter().rev();
         children
             .map(|child| pending(child, &owner, discover))
             .collect()
@@ -870,6 +888,37 @@ impl Scanner<'_> {
     }
 }
 
+// Logs that nobody cleans until their producer says in the form of now that they are complete:
+// the first of them, and how many there are besides.
+#[derive(Default)]
+struct InOldForm {
+    first: Vec<PathBuf>,
+    more: usize,
+}
+impl InOldForm {
+    const NAMED: usize = 8;
+    fn add(&mut self, logs: PathBuf) {
+        if self.first.len() < Self::NAMED {
+            self.first.push(logs);
+        } else {
+            self.more += 1;
+        }
+    }
+    // What the owner reads of them.
+    fn note(&self) -> Option<String> {
+        let first = self.first.iter().map(|it| it.display().to_string());
+        let first = first.collect::<Vec<_>>().join(", ");
+        let more = match self.more {
+            0 => String::new(),
+            more => format!(" and {more} more"),
+        };
+        let note = format!(
+            "Completed logs that stay until {COMPLETED} takes the place of {COMPLETED_BEFORE}: \
+             {first}{more}"
+        );
+        (!self.first.is_empty()).then_some(note)
+    }
+}
 // A child still to visit. Discovery stops at a repository's own data and at
 // anything this user does not own.
 fn pending(child: PathBuf, owner: &Path, discover: bool) -> (PathBuf, PathBuf, bool) {

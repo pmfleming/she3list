@@ -117,8 +117,8 @@ impl Nm {
     }
 
     fn set_refresh_rate(&self, device_path: &str, rate_ms: u32) -> Result<()> {
-        self.proxy(device_path, STATISTICS_IFACE)?
-            .set_property("RefreshRateMs", rate_ms)
+        let statistics = self.proxy(device_path, STATISTICS_IFACE)?;
+        self.set_property(&statistics, "RefreshRateMs", rate_ms)
             .with_context(|| format!("set RefreshRateMs for {device_path}"))
     }
 }

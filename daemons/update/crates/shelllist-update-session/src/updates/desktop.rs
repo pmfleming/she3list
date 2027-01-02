@@ -1,19 +1,23 @@
-//! One session-owned publisher. Notification failures never affect update jobs.
+//! Tells the person how runs ended, each of them once. When that fails it never changes what
+//! a run did, and it is tried again.
 use super::catalog::{Catalog, Entry};
 use crate::notification::{
     IncomingNotification, NotificationAction, NotificationHints, NotificationService,
 };
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
-use shelllist_update_status::NotificationOwner;
-use shelllist_update_status::pending::PendingSet;
+use shelllist_update_status::{Lane, NotificationOwner, Outcome, pending::PendingSet};
+use shelllist_update_store::Store;
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::PathBuf,
-    sync::Arc,
 };
+use update_api::building::{BackgroundBuild, BuildState};
 
-#[derive(Default, Serialize, Deserialize)]
+const STOPPED: &str = "The battery is low, so the build was stopped. Nothing was installed.";
+
+/// What was told. It is a record in the database of this daemon.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 struct Delivery {
     initialized: bool,
     #[serde(default)]
@@ -23,79 +27,60 @@ struct Delivery {
     /// The pending set last announced; a changed set is announced once.
     #[serde(default)]
     pending: Option<String>,
+    /// The build by itself that was stopped last, and told.
+    #[serde(default)]
+    stopped: Option<String>,
 }
 
 pub(super) struct Publisher {
-    service: Arc<NotificationService>,
-    path: PathBuf,
+    service: NotificationService,
+    database: PathBuf,
     first_scan: bool,
 }
+
 impl Publisher {
-    pub(super) fn new(service: Arc<NotificationService>) -> Self {
+    pub(super) fn new(service: NotificationService, database: PathBuf) -> Self {
         Self {
             service,
-            path: crate::notification::legacy_database_path()
-                .with_file_name("update-delivery.json"),
+            database,
             first_scan: true,
         }
     }
+
     pub(super) async fn reconcile(&mut self, catalog: &Catalog) -> Result<()> {
-        if !catalog.available || !catalog.errors.is_empty() {
+        // What is not here now would be told once more after the restart.
+        if !catalog.available || !catalog.errors.is_empty() || catalog.awaits_restart {
             return Ok(());
         }
-        let mut state = self.load().await?;
-        let old = serde_json::to_vec(&state)?;
+        let old = self.load().await?;
+        let mut state = old.clone();
         let events = state.events(catalog);
         if let Some(last) = events.last() {
             self.send(last, events.len(), state.incidents.len()).await?;
         }
-        self.save(&state, old).await?;
+        self.save(state, &old).await?;
         self.first_scan = false;
         Ok(())
     }
 
     async fn load(&self) -> Result<Delivery> {
-        let path = self.path.clone();
-        tokio::task::spawn_blocking(move || -> Result<Delivery> {
-            let database = path.with_file_name("update-session-turso-v1.db");
-            if let Some(rows) =
-                shelllist_update_store::Store::read_namespace(&database, "delivery", false)?
-            {
-                return Ok(rows
-                    .into_iter()
-                    .next()
-                    .map(|(_, payload)| serde_json::from_str(&payload))
-                    .transpose()?
-                    .unwrap_or_default());
-            }
-            Ok(
-                shelllist_daemon_core::read_bytes_bounded(&path, 512 * 1024)?
-                    .map(|bytes| serde_json::from_slice(&bytes))
-                    .transpose()?
-                    .unwrap_or_default(),
-            )
+        let database = self.database.clone();
+        tokio::task::spawn_blocking(move || {
+            let rows = Store::read_namespace(&database, "delivery", false)?.unwrap_or_default();
+            let told = rows.first().map(|(_, told)| serde_json::from_str(told));
+            Ok(told.transpose()?.unwrap_or_default())
         })
         .await?
     }
 
-    async fn save(&self, state: &Delivery, old: Vec<u8>) -> Result<()> {
-        let bytes = serde_json::to_vec(state)?;
-        if bytes == old {
+    async fn save(&self, state: Delivery, old: &Delivery) -> Result<()> {
+        if state == *old {
             return Ok(());
         }
-        let path = self.path.clone();
-        tokio::task::spawn_blocking(move || -> Result<()> {
-            let database = path.with_file_name("update-session-turso-v1.db");
-            shelllist_update_store::Store::open(&database, true, false)?.replace(
-                "delivery",
-                &[("session".into(), String::from_utf8(bytes.clone())?)],
-            )?;
-            shelllist_daemon_core::write_bytes_atomic(
-                &path,
-                &bytes,
-                shelllist_daemon_core::AtomicFilePolicy::PRIVATE,
-            )?;
-            Ok(())
+        let database = self.database.clone();
+        tokio::task::spawn_blocking(move || {
+            let row = ("session".into(), serde_json::to_string(&state)?);
+            Store::open(&database, true, false)?.replace("delivery", &[row])
         })
         .await
         .context("Join update delivery persistence")?
@@ -104,70 +89,87 @@ impl Publisher {
     /// One notification when the pending set changes; none while it is
     /// unchanged, after a restart, or while nothing is pending.
     pub(super) async fn announce(&mut self, set: &PendingSet) -> Result<()> {
-        let mut state = self.load().await?;
-        let old = serde_json::to_vec(&state)?;
+        let old = self.load().await?;
         let id = (!set.items.is_empty()).then(|| set.id.clone());
-        if id.is_some() && id != state.pending {
+        if id.is_some() && id != old.pending {
             let (summary, body) = super::pending::announcement(set);
-            let notification = self.notification(summary, body, "Open Updates");
+            let notification = notification(summary, body, "Open Updates");
             let key = format!("updates:pending:{}", set.id);
             self.service
-                .notify_update_once(key, String::new(), notification)
+                .notify_once(key, String::new(), notification)
                 .await?;
         }
-        state.pending = id;
-        self.save(&state, old).await
+        let state = Delivery {
+            pending: id,
+            ..old.clone()
+        };
+        self.save(state, &old).await
     }
 
-    /// A persistent update notification; only a durable service offers its action.
-    fn notification(&self, summary: String, body: String, action: &str) -> IncomingNotification {
-        IncomingNotification {
-            app_name: "Shelllist Updates".into(),
-            app_icon: "shelllist-updates".into(),
-            summary,
-            body,
-            actions: if self.service.durable_updates() {
-                vec![NotificationAction {
-                    key: "default".into(),
-                    label: action.into(),
-                }]
-            } else {
-                vec![]
-            },
-            hints: NotificationHints {
-                desktop_entry: "shelllist-updates".into(),
-                urgency: 1,
-                category: "system.update".into(),
-                suppress_sound: true,
-                ..Default::default()
-            },
-            expire_timeout: -1,
+    /// One warning for each time that a low battery stops the build that the computer began
+    /// by itself. It is in no history.
+    pub(super) async fn warn(&mut self, build: Option<&BackgroundBuild>) -> Result<()> {
+        let stopped = build.filter(|it| it.state == BuildState::BatteryLow);
+        let stopped = stopped.map(|it| format!("{}:{}", it.plan, it.since));
+        let old = self.load().await?;
+        if let Some(id) = &stopped
+            && old.stopped != stopped
+        {
+            let summary = "Build stopped: the battery is low".to_owned();
+            let body = format!("{STOPPED} It goes on with mains power.");
+            let notification = notification(summary, body, "Open Updates");
+            let key = format!("updates:stopped:{id}");
+            self.service
+                .notify_once(key, String::new(), notification)
+                .await?;
         }
+        let state = Delivery {
+            stopped,
+            ..old.clone()
+        };
+        self.save(state, &old).await
     }
 
     async fn send(&self, last: &Entry, count: usize, unresolved: usize) -> Result<()> {
         let catchup = self.first_scan || count > 1;
-        let summary = if catchup {
-            "Recent updates to review"
-        } else {
-            &last.title
-        };
-        let body = if catchup {
-            format!(
-                "{} update outcome(s); {} unresolved issue(s). Open Updates to review.",
-                count, unresolved
+        let (summary, body) = if catchup {
+            (
+                "Recent updates to review".to_owned(),
+                format!(
+                    "{count} update outcome(s); {unresolved} unresolved issue(s). Open Updates to review."
+                ),
             )
         } else {
-            outcome_body(last)
+            (last.run.title.clone(), outcome_body(last))
         };
-        let notification = self.notification(summary.into(), body, "Review update");
-        let target = if catchup { "" } else { &last.record.job.id };
+        let notification = notification(summary, body, "Review update");
+        let id = &last.job().id;
+        let target = if catchup { String::new() } else { id.clone() };
         // Stable across a crash after delivery but before the cursor write.
-        let key = format!("updates:run:{}", last.record.job.id);
-        self.service
-            .notify_update_once(key, target.into(), notification)
-            .await?;
-        Ok(())
+        let key = format!("updates:run:{id}");
+        self.service.notify_once(key, target, notification).await
+    }
+}
+
+/// It stays until somebody has seen it, and a click on it opens the updates.
+fn notification(summary: String, body: String, action: &str) -> IncomingNotification {
+    IncomingNotification {
+        app_name: "Shelllist Updates".into(),
+        app_icon: "shelllist-updates".into(),
+        summary,
+        body,
+        actions: vec![NotificationAction {
+            key: "default".into(),
+            label: action.into(),
+        }],
+        hints: NotificationHints {
+            desktop_entry: "shelllist-updates".into(),
+            urgency: 1,
+            category: "system.update".into(),
+            suppress_sound: true,
+            ..Default::default()
+        },
+        expire_timeout: -1,
     }
 }
 
@@ -184,18 +186,24 @@ impl Delivery {
         let mut events = Vec::new();
         // Process chronologically; a later recovery can retire an earlier issue.
         for entry in catalog.entries.iter().rev().filter(|e| {
-            e.outcome != "running" && e.record.notification_owner == NotificationOwner::Desktop
+            e.run.outcome != Outcome::Running
+                && e.run.record.notification_owner == NotificationOwner::Desktop
         }) {
-            if self.seen.contains(&entry.record.job.id) {
+            if self.seen.contains(&entry.job().id) {
                 continue;
             }
             let new_problem = update_incidents(self, entry);
-            let completed = matches!(entry.outcome.as_str(), "activated" | "staged" | "partial")
-                || (entry.is_manual() && matches!(entry.outcome.as_str(), "current" | "completed"));
+            let completed = match entry.run.outcome {
+                Outcome::Activated | Outcome::Staged | Outcome::Partial => true,
+                // Somebody waits for that build, and it does not begin again.
+                Outcome::BatteryLow => true,
+                Outcome::Current | Outcome::Completed => entry.is_manual(),
+                _ => false,
+            };
             if new_problem || (!initial(entry) && completed) {
                 events.push(entry);
             }
-            self.seen.insert(entry.record.job.id.clone());
+            self.seen.insert(entry.job().id.clone());
         }
         self.initialized = true;
         self.manual_initialized = true;
@@ -203,7 +211,7 @@ impl Delivery {
         let retained: BTreeSet<_> = catalog
             .entries
             .iter()
-            .map(|e| e.record.job.id.as_str())
+            .map(|e| e.job().id.as_str())
             .collect();
         self.seen.retain(|id| retained.contains(id.as_str()));
         events.retain(|entry| {
@@ -217,35 +225,44 @@ impl Delivery {
 }
 
 fn outcome_body(entry: &Entry) -> String {
+    let record = &entry.run.record;
     // No raw journal/error body in desktop popups.
-    match entry.outcome.as_str() {
-        _ if entry.is_problem() => "Review the recorded outcome and diagnostics in Updates.".into(),
-        "staged" => {
+    match entry.run.outcome {
+        outcome if outcome.is_problem() => {
+            "Review the recorded outcome and diagnostics in Updates.".into()
+        }
+        Outcome::BatteryLow => STOPPED.into(),
+        Outcome::Staged => {
             "The candidate is staged for the next boot, not activated in this session.".into()
         }
-        "current" if entry.is_manual() => {
+        Outcome::Current if entry.is_manual() => {
             "The rebuild completed without changing the recorded system.".into()
         }
-        "completed" if entry.is_manual() => {
+        Outcome::Completed if entry.is_manual() => {
             "Rebuild command completed. Review the recorded deployment status in Updates.".into()
         }
-        _ if entry.record.lane == "system" => {
+        _ if record.lane == Lane::System => {
             "System activation completed. Review the recorded run for details.".into()
         }
         _ => format!(
             "{} component(s) changed. Review the run for details.",
-            entry.record.components.iter().filter(|c| c.changed).count()
+            record.components.iter().filter(|c| c.changed).count()
         ),
     }
 }
 
+/// What the job itself is called among the incidents.
+fn job_incident(entry: &Entry) -> String {
+    format!("{}:{}", entry.run.record.lane, entry.job().operation)
+}
+
 fn incident_pairs(entry: &Entry) -> Vec<(String, String)> {
-    if entry.outcome == "interrupted" && entry.record.job.exit_code == Some(130) {
+    let job = entry.job();
+    if entry.run.outcome == Outcome::Interrupted && job.exit_code == Some(130) {
         return Vec::new();
     }
-    let mut pairs: Vec<_> = entry
-        .record
-        .components
+    let components = &entry.run.record.components;
+    let mut pairs: Vec<_> = components
         .iter()
         .filter(|c| c.phase != "held")
         .filter_map(|c| {
@@ -255,33 +272,22 @@ fn incident_pairs(entry: &Entry) -> Vec<(String, String)> {
         })
         .collect();
     if pairs.is_empty()
-        && !entry.record.components.iter().any(|c| c.phase == "held")
-        && entry.is_problem()
+        && !components.iter().any(|c| c.phase == "held")
+        && entry.run.outcome.is_problem()
     {
-        pairs.push((
-            format!("{}:{}", entry.record.lane, entry.record.job.operation),
-            entry
-                .record
-                .job
-                .error
-                .as_deref()
-                .unwrap_or(&entry.outcome)
-                .lines()
-                .next()
-                .unwrap_or("unknown")
-                .chars()
-                .take(256)
-                .collect(),
-        ));
+        let why = job.error.as_deref().unwrap_or(entry.run.outcome.as_str());
+        let why = why.lines().next().unwrap_or("unknown");
+        pairs.push((job_incident(entry), why.chars().take(256).collect()));
     }
     pairs
 }
+
 fn update_incidents(state: &mut Delivery, entry: &Entry) -> bool {
     let pairs = incident_pairs(entry);
     let fresh = pairs
         .iter()
         .any(|(key, value)| state.incidents.get(key) != Some(value));
-    for component in &entry.record.components {
+    for component in &entry.run.record.components {
         if component.phase == "held"
             || (component.incident.is_none()
                 && ["current", "activated"].contains(&component.phase.as_str()))
@@ -291,14 +297,15 @@ fn update_incidents(state: &mut Delivery, entry: &Entry) -> bool {
     }
     if pairs.is_empty()
         && matches!(
-            entry.outcome.as_str(),
-            "current" | "activated" | "staged" | "ready" | "approved"
+            entry.run.outcome,
+            Outcome::Current
+                | Outcome::Activated
+                | Outcome::Staged
+                | Outcome::Ready
+                | Outcome::Approved
         )
     {
-        state.incidents.remove(&format!(
-            "{}:{}",
-            entry.record.lane, entry.record.job.operation
-        ));
+        state.incidents.remove(&job_incident(entry));
     }
     state.incidents.extend(pairs);
     fresh
@@ -307,133 +314,85 @@ fn update_incidents(state: &mut Delivery, entry: &Entry) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{
-        Delivery, Entry, NotificationService, Publisher, incident_pairs, update_incidents,
+        super::{HistoryMonitor, catalog::test_entry, history, manual, manual_tests},
+        *,
     };
-    use crate::notification::tests::NotificationEngine;
+    use crate::{Config, notification::tests::Shown, state::StateStore};
+    use shelllist_update_store::public::Ledger;
+    use std::path::Path;
 
-    /// A persistent engine, and fresh first-scan publishers delivering to it.
-    async fn persistent(
-        root: &std::path::Path,
-    ) -> (std::sync::Arc<NotificationEngine>, impl Fn() -> Publisher) {
-        let engine = NotificationEngine::persistent(root.join("notifications.db"))
-            .await
-            .unwrap();
-        let service = NotificationService::native(engine.clone());
-        let path = root.join("delivery.json");
-        let publisher = move || Publisher {
-            service: service.clone(),
-            path: path.clone(),
-            first_scan: true,
-        };
-        (engine, publisher)
+    fn publisher(shown: &Shown, root: &Path) -> Publisher {
+        Publisher::new(shown.service(), root.join("delivery.db"))
     }
+    fn monitor(root: &Path) -> HistoryMonitor {
+        HistoryMonitor {
+            publisher: Some(publisher(&Shown::default(), root)),
+            ..HistoryMonitor::default()
+        }
+    }
+    fn config(root: &Path) -> Config {
+        Config {
+            state_dir: root.join("absent-worker"),
+            rebuild_dir: Some(root.into()),
+            ..crate::tests::config(root)
+        }
+    }
+    fn store_told(root: &Path, rows: &[(String, String)]) {
+        let store = Store::open(&root.join("delivery.db"), true, false).unwrap();
+        store.replace("delivery", rows).unwrap();
+    }
+
     #[tokio::test]
     #[ignore = "manual resource audit; run alone with --ignored --nocapture"]
     async fn profile_update_idle_history() {
-        use super::super::{
-            HistoryMonitor, manual,
-            manual_tests::{publish, report},
-        };
         let root = tempfile::tempdir().unwrap();
-        let rows: Vec<_> = (0..1000).map(|i| report(root.path(), i, 0, true)).collect();
-        publish(root.path(), &rows);
+        let rows = (0..1000).map(|i| manual_tests::report(root.path(), i, 0, true));
+        manual_tests::publish(root.path(), &rows.collect::<Vec<_>>());
         manual::import_history(root.path()).unwrap();
-        let mut monitor = HistoryMonitor {
-            last_revision: None,
-            delivered_revision: None,
-            publisher: Some(Publisher {
-                service: NotificationService::swaync(),
-                path: root.path().join("delivery.json"),
-                first_scan: true,
-            }),
-        };
-        let store = crate::state::StateStore::default();
-        monitor
-            .refresh(
-                &store,
-                root.path().join("missing"),
-                Some(root.path().into()),
-            )
-            .await
-            .unwrap();
+        let (mut monitor, config) = (monitor(root.path()), config(root.path()));
+        let store = StateStore::default();
+        monitor.refresh(&store, &config).await.unwrap();
         let start = std::time::Instant::now();
         for _ in 0..25 {
-            monitor
-                .refresh(
-                    &store,
-                    root.path().join("missing"),
-                    Some(root.path().into()),
-                )
-                .await
-                .unwrap();
+            monitor.refresh(&store, &config).await.unwrap();
         }
         println!(
             "25 unchanged 1000-run refreshes: {:.3} ms",
             start.elapsed().as_secs_f64() * 1000.0
         );
     }
-    async fn reconcile_manual(publisher: &mut Publisher, root: &std::path::Path) {
-        publisher
-            .reconcile(&super::super::history::load_catalog(
-                &root.join("absent-worker"),
-                Some(root),
-            ))
-            .await
-            .unwrap();
+
+    async fn reconcile_manual(publisher: &mut Publisher, root: &Path) {
+        let catalog = history::load_catalog(&Ledger::of(&root.join("absent-worker")), Some(root));
+        publisher.reconcile(&catalog).await.unwrap();
     }
 
     #[tokio::test]
     async fn delivery_failure_does_not_hide_invalidation_and_unchanged_catalogs_retry() {
-        use super::super::HistoryMonitor;
         let root = tempfile::tempdir().unwrap();
-        let path = root.path().join("delivery.json");
-        std::fs::write(&path, "broken").unwrap();
-        let mut monitor = HistoryMonitor {
-            last_revision: None,
-            delivered_revision: None,
-            publisher: Some(Publisher {
-                service: NotificationService::swaync(),
-                path: path.clone(),
-                first_scan: true,
-            }),
-        };
-        let store = crate::state::StateStore::default();
-        let mut events = store.subscribe();
-        let refresh = async |monitor: &mut HistoryMonitor| {
-            let worker = root.path().join("absent-worker");
-            monitor
-                .refresh(&store, worker, Some(root.path().into()))
-                .await
-        };
+        let (mut monitor, config) = (monitor(root.path()), config(root.path()));
+        let store = StateStore::default();
+        store.publish(Default::default());
+        let mut states = store.subscribe();
+        store_told(root.path(), &[("session".into(), "broken".into())]);
         for changed in [true, false] {
-            assert!(refresh(&mut monitor).await.is_err());
-            assert_eq!(events.try_recv().is_ok(), changed);
+            assert!(monitor.refresh(&store, &config).await.is_err());
+            assert_eq!(states.has_changed().unwrap(), changed);
+            states.mark_unchanged();
         }
-        // A migrated empty namespace must not revive even malformed legacy state.
-        shelllist_update_store::Store::open(
-            &path.with_file_name("update-session-turso-v1.db"),
-            true,
-            false,
-        )
-        .unwrap()
-        .replace("delivery", &[])
-        .unwrap();
-        refresh(&mut monitor).await.unwrap();
-        assert!(
-            path.exists(),
-            "unchanged catalog still retries cursor persistence"
-        );
-        assert!(events.try_recv().is_err());
+        store_told(root.path(), &[]);
+        monitor.refresh(&store, &config).await.unwrap();
+        assert!(!states.has_changed().unwrap());
         // A successful revision does not reopen delivery storage on every poll.
-        std::fs::write(path.with_file_name("update-session-turso-v1.db"), b"broken").unwrap();
-        refresh(&mut monitor).await.unwrap();
-        super::super::manual_tests::publish(
+        store_told(root.path(), &[("session".into(), "broken".into())]);
+        monitor.refresh(&store, &config).await.unwrap();
+        manual_tests::publish(
             root.path(),
-            &[super::super::manual_tests::report(root.path(), 1, 0, true)],
+            &[manual_tests::report(root.path(), 1, 0, true)],
         );
-        assert!(refresh(&mut monitor).await.is_err());
+        assert!(monitor.refresh(&store, &config).await.is_err());
         assert!(
-            events.try_recv().is_ok(),
+            states.has_changed().unwrap(),
             "changed history still invalidates before a delivery error"
         );
     }
@@ -443,20 +402,20 @@ mod tests {
         use super::super::manual_tests::{publish, report};
         let directory = tempfile::tempdir().unwrap();
         let root = directory.path();
-        let (engine, new_publisher) = persistent(root).await;
-        let mut publisher = new_publisher();
-        // Upgrade from the worker-only coordinator: its initialized bit must not
-        // turn an old manual ledger into a new notification backlog.
-        std::fs::write(
-            root.join("delivery.json"),
-            r#"{"initialized":true,"seen":[],"incidents":{}}"#,
-        )
-        .unwrap();
+        let shown = Shown::default();
+        let mut told = publisher(&shown, root);
+        // Someone who was told of the worker's runs only: that must not turn an old manual
+        // ledger into a new notification backlog.
+        let worker_only = Delivery {
+            initialized: true,
+            ..Delivery::default()
+        };
+        told.save(worker_only, &Delivery::default()).await.unwrap();
         let mut reports = vec![report(root, 0, 1, false), report(root, 1, 0, true)];
         publish(root, &reports);
-        reconcile_manual(&mut publisher, root).await;
+        reconcile_manual(&mut told, root).await;
         assert!(
-            engine.active().await.is_empty(),
+            shown.all().is_empty(),
             "old successful rebuilds import silently"
         );
         for (index, code, changed, summary) in [
@@ -466,43 +425,104 @@ mod tests {
         ] {
             reports.push(report(root, index, code, changed));
             publish(root, &reports);
-            reconcile_manual(&mut publisher, root).await;
-            let active = engine.active().await;
+            reconcile_manual(&mut told, root).await;
+            let active = shown.all();
             assert_eq!(active.len(), index as usize - 1);
             assert!(active.iter().any(|n| n.summary.contains(summary)));
-            // Every outcome remains idempotent across a coordinator restart.
-            publisher = new_publisher();
-            reconcile_manual(&mut publisher, root).await;
-            assert_eq!(engine.active().await.len(), active.len());
+            // Every outcome remains idempotent across a restart of this daemon.
+            told = publisher(&shown, root);
+            reconcile_manual(&mut told, root).await;
+            assert_eq!(shown.all().len(), active.len());
         }
+    }
+
+    #[tokio::test]
+    async fn a_build_by_itself_that_a_low_battery_stops_is_told_once_each_time() {
+        let directory = tempfile::tempdir().unwrap();
+        let shown = Shown::default();
+        let build = |state, since| BackgroundBuild {
+            state,
+            since,
+            ..update_api::examples::background_build()
+        };
+        let stopped = |since| build(BuildState::BatteryLow, since);
+        let begun = build(BuildState::Begun, 2);
+        for (build, told) in [
+            (None, 0),
+            (Some(stopped(1)), 1),
+            (Some(stopped(1)), 1),
+            (Some(begun), 1),
+            (Some(stopped(3)), 2),
+        ] {
+            // Each time another one, as after a start.
+            let mut publisher = publisher(&shown, directory.path());
+            publisher.warn(build.as_ref()).await.unwrap();
+            assert_eq!(shown.all().len(), told);
+        }
+        assert!(shown.all()[0].body.contains("Nothing was installed"));
+    }
+
+    /// Between an installation and the restart the runs are not there. They are not new ones
+    /// when they come back, and a battery that was low is told.
+    #[tokio::test]
+    async fn what_is_back_after_the_restart_is_not_told_again() {
+        let directory = tempfile::tempdir().unwrap();
+        let shown = Shown::default();
+        let run = || {
+            let mut stopped = entry("system", None);
+            stopped.run.outcome = Outcome::BatteryLow;
+            stopped.run.record.notification_owner = NotificationOwner::Desktop;
+            stopped
+        };
+        let whole = |entries| Catalog {
+            available: true,
+            entries,
+            ..Catalog::default()
+        };
+        let mut told = publisher(&shown, directory.path());
+        told.reconcile(&whole(vec![])).await.unwrap();
+        told.reconcile(&whole(vec![run()])).await.unwrap();
+        let first = shown.all();
+        assert_eq!(first.len(), 1);
+        assert!(first[0].body.contains("The battery is low"), "{first:?}");
+        let installed = Catalog {
+            awaits_restart: true,
+            ..whole(vec![])
+        };
+        told.reconcile(&installed).await.unwrap();
+        told = publisher(&shown, directory.path());
+        told.reconcile(&whole(vec![run()])).await.unwrap();
+        assert_eq!(shown.all().len(), 1);
     }
 
     #[tokio::test]
     async fn a_pending_set_is_announced_once_including_across_restarts() {
         use super::super::pending::tests::set;
         let directory = tempfile::tempdir().unwrap();
-        let (engine, publisher) = persistent(directory.path()).await;
+        let shown = Shown::default();
+        let publisher = || publisher(&shown, directory.path());
         let six = set(&[("sops-nix", 128), ("NixOS", 112)]);
         let mut first = publisher();
         for _ in 0..2 {
             first.announce(&six).await.unwrap();
         }
-        let active = engine.active().await;
+        let active = shown.all();
         assert_eq!(active.len(), 1);
         assert_eq!(active[0].summary, "2 updates pending");
         assert!(active[0].body.contains("sops-nix, 128 days"));
+        assert_eq!(active[0].actions[0].key, "default");
         // A restarted session remembers the set it already announced.
         publisher().announce(&six).await.unwrap();
-        assert_eq!(engine.active().await.len(), 1);
+        assert_eq!(shown.all().len(), 1);
         // Nothing pending is silent; a set that returns or changes is new.
         publisher().announce(&set(&[])).await.unwrap();
-        assert_eq!(engine.active().await.len(), 1);
+        assert_eq!(shown.all().len(), 1);
         publisher().announce(&set(&[("NixOS", 113)])).await.unwrap();
-        assert_eq!(engine.active().await.len(), 2);
+        assert_eq!(shown.all().len(), 2);
     }
 
     fn entry(name: &str, incident: Option<&str>) -> Entry {
-        super::super::catalog::test_entry("run-1", 1, name, incident)
+        test_entry("run-1", 1, name, incident)
     }
     #[test]
     fn failures_are_per_incident_and_unrelated_success_does_not_clear_them() {
@@ -526,10 +546,10 @@ mod tests {
     #[test]
     fn deliberate_hold_and_control_c_are_not_failure_popups() {
         let mut held = entry("pi", Some("pi:hold:1"));
-        held.record.components[0].phase = "held".into();
+        held.run.record.components[0].phase = "held".into();
         assert!(!update_incidents(&mut Delivery::default(), &held));
-        held.outcome = "interrupted".into();
-        held.record.job.exit_code = Some(130);
+        held.run.outcome = Outcome::Interrupted;
+        held.run.record.job.exit_code = Some(130);
         assert!(incident_pairs(&held).is_empty());
     }
 }

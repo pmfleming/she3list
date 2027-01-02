@@ -1,14 +1,17 @@
-//! Notification payload and generic delivery port. Update policy lives in updates::desktop.
-use anyhow::Result;
-use serde::{Deserialize, Serialize};
-use std::{future::Future, path::PathBuf, pin::Pin, sync::Arc};
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+//! A notification on its way to whoever shows it. What is worth one is decided in
+//! `updates::desktop`.
+use std::{future::Future, pin::Pin, sync::Arc, time::Duration};
+
+use anyhow::{Context, Result};
+use serde::Serialize;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct NotificationAction {
     pub key: String,
     pub label: String,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct NotificationHints {
     pub urgency: u8,
     pub category: String,
@@ -22,7 +25,7 @@ pub struct NotificationHints {
     pub image_data_present: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct IncomingNotification {
     pub app_name: String,
     pub app_icon: String,
@@ -33,88 +36,80 @@ pub struct IncomingNotification {
     pub expire_timeout: i32,
 }
 
-type DeliveryFuture = Pin<Box<dyn Future<Output = Result<()>> + Send>>;
-type Deliver = dyn Fn(String, String, IncomingNotification) -> DeliveryFuture + Send + Sync;
-pub struct NotificationService {
-    durable: bool,
-    deliver: Arc<Deliver>,
-}
+type Delivery = Pin<Box<dyn Future<Output = Result<()>> + Send>>;
+type Deliver = dyn Fn(String, String, IncomingNotification) -> Delivery + Send + Sync;
+
+/// Takes a notification with the key that makes it the same one, and with the run that a
+/// click on it shows.
+#[derive(Clone)]
+pub struct NotificationService(Arc<Deliver>);
+
 impl NotificationService {
     pub fn new(
-        durable: bool,
-        deliver: impl Fn(String, String, IncomingNotification) -> DeliveryFuture + Send + Sync + 'static,
-    ) -> Arc<Self> {
-        Arc::new(Self {
-            durable,
-            deliver: Arc::new(deliver),
-        })
+        deliver: impl Fn(String, String, IncomingNotification) -> Delivery + Send + Sync + 'static,
+    ) -> Self {
+        Self(Arc::new(deliver))
     }
-    pub fn durable_updates(&self) -> bool {
-        self.durable
+
+    /// The daemon of the bar, which remembers the keys that it has shown.
+    pub fn desktop() -> Self {
+        Self::new(|key, run, notification| Box::pin(to_the_bar(key, run, notification)))
     }
-    pub async fn notify_update_once(
+
+    pub async fn notify_once(
         &self,
         key: String,
         run: String,
-        incoming: IncomingNotification,
+        notification: IncomingNotification,
     ) -> Result<()> {
-        (self.deliver)(key, run, incoming).await
-    }
-    #[cfg(test)]
-    pub fn swaync() -> Arc<Self> {
-        Self::new(false, |_, _, _| Box::pin(async { Ok(()) }))
-    }
-    #[cfg(test)]
-    pub fn native(engine: Arc<tests::NotificationEngine>) -> Arc<Self> {
-        Self::new(true, move |key, _, incoming| {
-            let engine = engine.clone();
-            Box::pin(async move { engine.deliver(key, incoming).await })
-        })
+        (self.0)(key, run, notification).await
     }
 }
-pub fn legacy_database_path() -> PathBuf {
-    if let Some(path) = std::env::var_os("BAR_DAEMON_NOTIFICATION_DATABASE") {
-        return path.into();
-    }
-    let state = std::env::var_os("XDG_STATE_HOME")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| {
-            PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".local/state")
-        });
-    state.join("bar-daemon/notifications.sqlite3")
+
+async fn to_the_bar(key: String, run: String, notification: IncomingNotification) -> Result<()> {
+    let notification = serde_json::to_string(&notification)?;
+    let deliver = async {
+        let connection = zbus::Connection::session().await?;
+        let proxy = zbus::Proxy::new(
+            &connection,
+            "org.laufan.BarNotificationDaemon",
+            "/org/laufan/BarDaemon",
+            "org.laufan.BarNotificationInternal1",
+        )
+        .await?;
+        let params = (key, run, notification);
+        proxy
+            .call::<_, _, ()>("NotifyUpdateOnce", &params)
+            .await
+            .context("The bar does not take the notification")
+    };
+    tokio::time::timeout(Duration::from_secs(3), deliver)
+        .await
+        .context("Notification delivery timed out")?
 }
+
 #[cfg(test)]
 pub(crate) mod tests {
-    use super::{Arc, IncomingNotification, PathBuf, Result};
-    use std::collections::BTreeMap;
-    pub struct NotificationEngine {
-        path: PathBuf,
-        delivered: tokio::sync::Mutex<BTreeMap<String, IncomingNotification>>,
-    }
-    impl NotificationEngine {
-        pub async fn persistent(path: PathBuf) -> Result<Arc<Self>> {
-            let delivered = match std::fs::read(&path) {
-                Ok(bytes) => serde_json::from_slice(&bytes)?,
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => BTreeMap::new(),
-                Err(e) => return Err(e.into()),
-            };
-            Ok(Arc::new(Self {
-                path,
-                delivered: tokio::sync::Mutex::new(delivered),
-            }))
+    use super::{IncomingNotification, NotificationService};
+    use std::{
+        collections::BTreeMap,
+        sync::{Arc, Mutex},
+    };
+
+    /// Shows each key once, as the bar does, also after this daemon was started again.
+    #[derive(Clone, Default)]
+    pub struct Shown(Arc<Mutex<BTreeMap<String, IncomingNotification>>>);
+
+    impl Shown {
+        pub fn service(&self) -> NotificationService {
+            let shown = Arc::clone(&self.0);
+            NotificationService::new(move |key, _, notification| {
+                shown.lock().unwrap().entry(key).or_insert(notification);
+                Box::pin(async { Ok(()) })
+            })
         }
-        pub async fn deliver(&self, key: String, incoming: IncomingNotification) -> Result<()> {
-            let mut delivered = self.delivered.lock().await;
-            delivered.entry(key).or_insert(incoming);
-            shelllist_daemon_core::write_bytes_atomic(
-                &self.path,
-                &serde_json::to_vec(&*delivered)?,
-                shelllist_daemon_core::AtomicFilePolicy::PRIVATE,
-            )?;
-            Ok(())
-        }
-        pub async fn active(&self) -> Vec<IncomingNotification> {
-            self.delivered.lock().await.values().cloned().collect()
+        pub fn all(&self) -> Vec<IncomingNotification> {
+            self.0.lock().unwrap().values().cloned().collect()
         }
     }
 }

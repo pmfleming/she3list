@@ -1,74 +1,26 @@
-//! Public job projection shared by the finite worker and read-only shell.
-use crate::InvalidRecord;
-use serde::{Deserialize, Serialize};
+//! The last run of each lane, and when an old warning is over.
+use crate::{InvalidRecord, JobState, JobStatus, Phase, Stored};
 
 pub const JOB_SCHEMA_VERSION: u32 = 1;
 pub const JOB_MAX_BYTES: usize = 16 * 1024;
 
-macro_rules! wire_enum {
-    ($name:ident { $($variant:ident => $wire:literal),+ $(,)? }) => {
-        #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
-        pub enum $name { $(#[serde(rename = $wire)] $variant),+ }
-        impl $name { pub const fn as_str(self) -> &'static str { match self { $(Self::$variant => $wire),+ } } }
-    };
-}
-wire_enum!(Phase {
-    Starting => "starting", Checking => "checking", Building => "building",
-    Verifying => "verifying", Staging => "staging", Staged => "staged",
-    Recovering => "recovering", Approved => "approved", Blocked => "blocked",
-    Queued => "queued", Ready => "ready", Current => "current",
-    Activated => "activated", Available => "available", Skipped => "skipped", Stale => "stale",
-});
-wire_enum!(JobState {
-    Running => "running", Completed => "completed", Interrupted => "interrupted", Failed => "failed",
-});
-
-/// Display-only reconciliation. A successful update supersedes a stale warning
-/// only when both terminal timestamps are known and it is at least as recent.
-/// Readers keep the original records on disk; this never authorizes an update.
-pub fn stale_superseded_at(
-    update_status: &str,
-    update_phase: &str,
-    update_finished_at: Option<u64>,
-    stale_phase: &str,
-    stale_finished_at: Option<u64>,
-) -> Option<u64> {
-    let (fresh, stale) = (update_finished_at?, stale_finished_at?);
-    (update_status == JobState::Completed.as_str()
-        && matches!(update_phase, "activated" | "current")
-        && stale_phase == Phase::Stale.as_str()
-        && fresh >= stale)
+/// When the update ended that made an old warning pointless: it did what it should, and it
+/// ended no earlier than the check that warned. The records stay as they are.
+#[must_use]
+pub fn stale_superseded_at(update: &JobStatus, stale: &JobStatus) -> Option<u64> {
+    let (fresh, warned) = (update.finished_at?, stale.finished_at?);
+    (update.status == JobState::Completed
+        && matches!(update.phase, Phase::Activated | Phase::Current)
+        && stale.phase == Phase::Stale
+        && fresh >= warned)
         .then_some(fresh)
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct JobStatus {
-    pub schema_version: u32,
-    pub id: String,
-    pub operation: String,
-    pub status: JobState,
-    pub phase: Phase,
-    pub started_at: u64,
-    pub updated_at: u64,
-    pub finished_at: Option<u64>,
-    pub exit_code: Option<i32>,
-    pub pid: u32,
-    pub boot_id: String,
-    pub process_start: String,
-    pub error: Option<String>,
-}
-impl JobStatus {
-    const WIRE: crate::WireFormat<Self> = crate::WireFormat {
-        limit: JOB_MAX_BYTES,
-        oversized: "Worker status exceeds size limit",
-        malformed: "Malformed worker status",
-        encoding: "Cannot encode worker status",
-        validate: Self::validate,
-    };
-    pub fn decode(bytes: &[u8]) -> Result<Self, InvalidRecord> {
-        Self::WIRE.decode(bytes)
-    }
-    pub fn validate(&self) -> Result<(), InvalidRecord> {
+impl Stored for JobStatus {
+    const WHAT: &'static str = "worker status";
+    const MAX_BYTES: usize = JOB_MAX_BYTES;
+
+    fn validate(&self) -> Result<(), InvalidRecord> {
         if self.schema_version != JOB_SCHEMA_VERSION {
             return Err(InvalidRecord(
                 "Unsupported update-worker status version".into(),
@@ -76,44 +28,40 @@ impl JobStatus {
         }
         Ok(())
     }
-    pub fn encode(&self) -> Result<Vec<u8>, InvalidRecord> {
-        Self::WIRE.encode(self)
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::stale_superseded_at;
+    use crate::{JobState::*, Phase::*};
+    use update_api::examples;
 
     #[test]
     fn only_a_known_success_at_least_as_recent_supersedes_stale() {
-        for phase in ["current", "activated"] {
-            assert_eq!(
-                stale_superseded_at("completed", phase, Some(10), "stale", Some(10)),
-                Some(10)
-            );
-            assert_eq!(
-                stale_superseded_at("completed", phase, Some(11), "stale", Some(10)),
-                Some(11)
-            );
-            assert_eq!(
-                stale_superseded_at("completed", phase, Some(9), "stale", Some(10)),
-                None
-            );
+        let job = |status, phase, finished_at| {
+            let mut job = examples::job();
+            (job.status, job.phase, job.finished_at) = (status, phase, finished_at);
+            job
+        };
+        let warned = job(Completed, Stale, Some(10));
+        for phase in [Current, Activated] {
+            for (ended, over) in [(10, Some(10)), (11, Some(11)), (9, None)] {
+                let update = job(Completed, phase, Some(ended));
+                assert_eq!(stale_superseded_at(&update, &warned), over);
+            }
         }
         for (status, phase, fresh, stale_phase, stale) in [
-            ("running", "current", Some(11), "stale", Some(10)),
-            ("failed", "current", Some(11), "stale", Some(10)),
-            ("interrupted", "current", Some(11), "stale", Some(10)),
-            ("completed", "available", Some(11), "stale", Some(10)),
-            ("completed", "current", None, "stale", Some(10)),
-            ("completed", "current", Some(11), "stale", None),
-            ("completed", "current", Some(11), "blocked", Some(10)),
+            (Running, Current, Some(11), Stale, Some(10)),
+            (Failed, Current, Some(11), Stale, Some(10)),
+            (Interrupted, Current, Some(11), Stale, Some(10)),
+            (Completed, Available, Some(11), Stale, Some(10)),
+            (Completed, Current, None, Stale, Some(10)),
+            (Completed, Current, Some(11), Stale, None),
+            (Completed, Current, Some(11), Blocked, Some(10)),
         ] {
-            assert_eq!(
-                stale_superseded_at(status, phase, fresh, stale_phase, stale),
-                None
-            );
+            let update = job(status, phase, fresh);
+            let warned = job(Completed, stale_phase, stale);
+            assert_eq!(stale_superseded_at(&update, &warned), None);
         }
     }
 }

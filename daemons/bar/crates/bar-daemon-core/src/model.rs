@@ -48,7 +48,6 @@ pub(crate) struct BarSnapshot {
     pub osd_hardware: OsdHardwareState,
     pub notifications: NotificationState,
     pub notification_active: NotificationActiveState,
-    pub updates: UpdateState,
     pub timezone: TimezoneState,
 }
 
@@ -69,8 +68,6 @@ pub(crate) struct CompositorState {
     pub animations_enabled: Option<bool>,
     pub error: Option<String>,
 }
-
-pub(crate) use shelllist_update_status::api::UpdateState;
 
 pub(crate) use bar_api::status::{
     audio::AudioState, brightness::BrightnessState, osd_hardware::OsdHardwareState,

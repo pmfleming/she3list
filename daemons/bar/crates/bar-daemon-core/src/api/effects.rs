@@ -9,7 +9,6 @@ use crate::{
         session_controls::{self, WorkspaceRequest},
     },
     state::StateStore,
-    updates,
 };
 use bar_api::{
     NoParams,
@@ -64,9 +63,6 @@ impl DesktopEffects {
         }
     }
 
-    pub(super) async fn updates_refresh(&self) -> Value {
-        session_controls::updates(updates::refresh_default(&self.state).await)
-    }
     async fn power_profile(
         &self,
         result: anyhow::Result<PowerProfileState>,

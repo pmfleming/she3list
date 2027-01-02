@@ -31,7 +31,6 @@ const ACTIVE_INTERVAL: Duration = Duration::from_secs(60);
 /// unchanged store) until a rate-limited reinstall succeeds.
 const UNWATCHED_POLL: Duration = Duration::from_secs(2);
 const COALESCE_WINDOW: Duration = Duration::from_millis(75);
-const WORKER_DIRECTORIES: [&str; 3] = ["delayed", "history", "jobs"];
 
 #[derive(Debug, PartialEq, Eq)]
 struct Target {
@@ -89,12 +88,6 @@ struct EventPolicy {
 impl EventPolicy {
     fn directory_changed(&self, path: &Path) -> bool {
         self.directory.starts_with(path)
-            || (!self.rebuilds_only
-                && path.parent() == Some(self.directory.as_path())
-                && path
-                    .file_name()
-                    .and_then(|n| n.to_str())
-                    .is_some_and(|n| WORKER_DIRECTORIES.contains(&n)))
     }
 
     fn published(&self, path: &Path) -> bool {
@@ -111,10 +104,6 @@ impl EventPolicy {
                 ) || name.ends_with(".run.json")
             }
             (false, Some(""), Some("updates-turso-v1.db" | "updates-turso-v1.db-wal")) => true,
-            (false, Some("jobs" | "history"), Some(_)) => {
-                path.extension().is_some_and(|ext| ext == "json")
-            }
-            (false, Some("delayed"), Some("readiness.json")) => true,
             _ => false,
         }
     }
@@ -223,20 +212,8 @@ impl Watch {
     }
 
     fn install(&self, directory: &Path, next: &Target) -> anyhow::Result<RecommendedWatcher> {
-        // Only published observations can change this view. Never traverse build
-        // checkouts/caches, or let their size disable observation watches.
-        let mut paths = vec![next.path.clone()];
-        if !self.rebuilds_only && next.path == directory {
-            for name in WORKER_DIRECTORIES {
-                let path = directory.join(name);
-                match std::fs::symlink_metadata(&path) {
-                    Ok(meta) if meta.is_dir() => paths.push(path),
-                    Ok(_) => {} // Do not follow descendant symlinks.
-                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-                    Err(error) => return Err(error.into()),
-                }
-            }
-        }
+        // The folder itself and nothing in it: what is published is there, and builds and
+        // caches beside it may be as large as they like.
         let policy = EventPolicy {
             directory: directory.to_owned(),
             rebuilds_only: self.rebuilds_only,
@@ -247,10 +224,8 @@ impl Watch {
             move |event| policy.signal(&tx, &rebuild, event),
             notify::Config::default().with_follow_symlinks(false),
         )?;
-        for path in paths.iter() {
-            watcher.watch(path, RecursiveMode::NonRecursive)?;
-        }
-        tracing::debug!(watch_count = paths.len(), "update watcher installed");
+        watcher.watch(&next.path, RecursiveMode::NonRecursive)?;
+        tracing::debug!(path = %next.path.display(), "update watcher installed");
         Ok(watcher)
     }
 

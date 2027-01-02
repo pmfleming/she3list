@@ -1,5 +1,5 @@
-//! Read the existing, user-owned `rebuild-report.py` ledger. Never executes a
-//! rebuild, changes its outcome, or writes into the privileged worker state.
+//! What the rebuild scripts of this person write down, which are in `daemons/update/scripts`.
+//! Their records are JSON. Nothing here rebuilds, changes an outcome or writes where root does.
 use super::{
     catalog::{Catalog, Entry},
     files,
@@ -7,8 +7,8 @@ use super::{
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use shelllist_update_status::{
-    ComponentResult, HISTORY_LIMIT, HISTORY_MAX_BYTES, JobState, JobStatus, NotificationOwner,
-    Phase, RunRecord, valid_run_id,
+    ComponentResult, HISTORY_LIMIT, HISTORY_MAX_BYTES, JobState, JobStatus, Lane,
+    NotificationOwner, Outcome, Phase, RunRecord, valid_run_id,
 };
 use std::{
     collections::BTreeMap,
@@ -16,19 +16,8 @@ use std::{
     os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
 };
+use update_api::history::HistoryEntry;
 
-pub(super) fn directory() -> Option<PathBuf> {
-    std::env::var_os("BAR_DAEMON_REBUILD_STATE_DIR")
-        .map(PathBuf::from)
-        .or_else(|| {
-            std::env::var_os("XDG_STATE_HOME")
-                .map(PathBuf::from)
-                .or_else(|| {
-                    std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/state"))
-                })
-                .map(|state| state.join("nixos-rebuild"))
-        })
-}
 fn trusted_directory(directory: &Path) -> Result<bool> {
     let metadata = match std::fs::symlink_metadata(directory) {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
@@ -194,12 +183,17 @@ impl Deployment {
         }
     }
 
-    fn completed(self) -> (&'static str, &'static str) {
+    fn completed(self) -> (Outcome, &'static str) {
         match self {
-            Self::Changed | Self::FirstRecorded => ("activated", "System rebuilt successfully"),
-            Self::Unchanged => ("current", "Manual rebuild completed — system unchanged"),
+            Self::Changed | Self::FirstRecorded => {
+                (Outcome::Activated, "System rebuilt successfully")
+            }
+            Self::Unchanged => (
+                Outcome::Current,
+                "Manual rebuild completed — system unchanged",
+            ),
             Self::Unrecorded => (
-                "completed",
+                Outcome::Completed,
                 "Manual rebuild completed — activation not recorded",
             ),
         }
@@ -238,16 +232,16 @@ fn entry(directory: &Path, report: Report) -> Result<Entry> {
     }
     let (outcome, title) = match status {
         JobState::Running if super::jobs::is_running(&job) => {
-            ("running", "Manual rebuild in progress")
+            (Outcome::Running, "Manual rebuild in progress")
         }
         JobState::Running | JobState::Interrupted => (
-            "interrupted",
+            Outcome::Interrupted,
             "Manual rebuild interrupted — completion unknown",
         ),
         JobState::Failed if report.deployed == Some(true) => {
-            ("partial", "System rebuilt; follow-up failed")
+            (Outcome::Partial, "System rebuilt; follow-up failed")
         }
-        JobState::Failed => ("failed", "Manual rebuild failed"),
+        JobState::Failed => (Outcome::Failed, "Manual rebuild failed"),
         _ => deployment.completed(),
     };
     let components = vec![ComponentResult {
@@ -260,18 +254,20 @@ fn entry(directory: &Path, report: Report) -> Result<Entry> {
         incident: None,
     }];
     Ok(Entry {
-        record: RunRecord {
-            schema_version: 1,
-            lane: "system".into(),
-            notification_owner: NotificationOwner::Desktop,
-            job,
-            components,
+        run: HistoryEntry {
+            record: RunRecord {
+                schema_version: 1,
+                lane: Lane::System,
+                notification_owner: NotificationOwner::Desktop,
+                job,
+                components,
+            },
+            outcome,
+            title: title.into(),
+            failed_stage: report.failed_stage,
+            deployed: report.deployed,
+            issues: Vec::new(),
         },
-        outcome: outcome.into(),
-        title: title.into(),
-        failed_stage: report.failed_stage,
-        deployed: report.deployed,
-        issues: Vec::new(),
         manual_log: Some(log),
     })
 }
@@ -308,7 +304,7 @@ pub(super) fn load(directory: &Path) -> Result<Catalog> {
         let entry = entry(directory, report)?;
         if entry.retained_since(cutoff) {
             // Terminal publication precedes marker removal. Never regress to running.
-            records.entry(entry.record.job.id.clone()).or_insert(entry);
+            records.entry(entry.job().id.clone()).or_insert(entry);
         }
         Ok(())
     };
@@ -369,7 +365,7 @@ pub fn import_history(directory: &Path) -> Result<()> {
         let report = Report::completed(line)?;
         let payload = serde_json::to_string(&report)?;
         let record = entry(directory, report)?;
-        rows.push((record.record.job.id, payload));
+        rows.push((record.job().id.clone(), payload));
     }
     shelllist_update_store::Store::open(&directory.join("manual-turso-v1.db"), true, false)?
         .replace("manual", &rows)

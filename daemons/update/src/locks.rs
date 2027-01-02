@@ -7,28 +7,14 @@
 //! and never block a build; declarations that match nothing are listed too.
 use crate::{config::Config, fs, policy::Policy, upstream, vendor::ToolState};
 use anyhow::{Context, Result, ensure};
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use serde_json::Value;
 use std::path::{Path, PathBuf};
+pub use update_api::generations::{Declaration, Effect, Lock};
 
 pub const REGISTRY: &str = "update-locks.json";
 const MAX_FILES: usize = 2000;
 const MAX_FILE_BYTES: u64 = 1024 * 1024;
-
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
-pub struct Declaration {
-    /// The input, package or tool name the lock applies to.
-    pub what: String,
-    /// Optional kind, when one name has more than one lock.
-    #[serde(default)]
-    pub kind: Option<String>,
-    pub why: String,
-    #[serde(default)]
-    pub added: Option<String>,
-    #[serde(default)]
-    pub review_by: Option<String>,
-}
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -69,39 +55,16 @@ pub fn registry(directory: &Path) -> Result<Vec<Declaration>> {
     Ok(registry.locks)
 }
 
-#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
-pub struct Lock {
-    pub name: String,
-    /// `pinned-commit`, `local-patch`, `override`, `custom-build`, `package-pin`
-    /// or `tool-hold`; `declared` for a registry entry that matched nothing.
-    pub kind: String,
-    pub detail: String,
-    pub file: Option<String>,
-    pub line: Option<usize>,
-    /// Since the pinned commit, hold or similar fixed point, when known.
-    pub since: Option<u64>,
-    pub declaration: Option<Declaration>,
-    /// What the lock did to the last Update, when it blocked it.
-    pub effect: Option<Effect>,
-}
-
-#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
-pub struct Effect {
-    pub summary: String,
-    pub detail: String,
-}
-impl Lock {
-    fn new(name: &str, kind: &str, detail: String) -> Self {
-        Self {
-            name: name.into(),
-            kind: kind.into(),
-            detail,
-            file: None,
-            line: None,
-            since: None,
-            declaration: None,
-            effect: None,
-        }
+fn lock(name: &str, kind: &str, detail: String) -> Lock {
+    Lock {
+        name: name.into(),
+        kind: kind.into(),
+        detail,
+        file: None,
+        line: None,
+        since: None,
+        declaration: None,
+        effect: None,
     }
 }
 
@@ -120,8 +83,8 @@ fn capped(text: &str, max: usize) -> &str {
     &text[..text.floor_char_boundary(max)]
 }
 
-fn line(source: &str, at: usize) -> usize {
-    source[..at].matches('\n').count() + 1
+fn line(source: &str, at: usize) -> u32 {
+    u32::try_from(source[..at].matches('\n').count() + 1).unwrap_or(u32::MAX)
 }
 
 fn commented(source: &str, at: usize) -> bool {
@@ -146,7 +109,7 @@ pub fn scan_source(file: &str, source: &str) -> Vec<Lock> {
         found.push(Lock {
             file: Some(file.into()),
             line: Some(line(source, at)),
-            ..Lock::new(name, kind, detail.into())
+            ..lock(name, kind, detail.into())
         });
     }
     for (at, _) in source.match_indices("callPackage (") {
@@ -173,7 +136,7 @@ pub fn scan_source(file: &str, source: &str) -> Vec<Lock> {
         found.push(Lock {
             file: Some(file.into()),
             line: Some(line(source, at)),
-            ..Lock::new(name, "custom-build", format!("Recipe from {}", set.trim()))
+            ..lock(name, "custom-build", format!("Recipe from {}", set.trim()))
         });
     }
     found
@@ -234,7 +197,7 @@ pub fn join(mut locks: Vec<Lock>, declarations: Vec<Declaration>) -> Vec<Lock> {
     for declaration in unused {
         locks.push(Lock {
             declaration: Some(declaration.clone()),
-            ..Lock::new(
+            ..lock(
                 &declaration.what,
                 "declared",
                 "Declared, but not found in the configuration".into(),
@@ -246,8 +209,8 @@ pub fn join(mut locks: Vec<Lock>, declarations: Vec<Declaration>) -> Vec<Lock> {
 
 pub fn report(config: &Config, policies: &[Policy], tools: &[ToolState]) -> Result<Vec<Lock>> {
     let mut locks = Vec::new();
-    let lock: Value = upstream::live_lock(config)?;
-    for input in upstream::root_inputs(&lock, &config.manual_inputs)?
+    let live: Value = upstream::live_lock(config)?;
+    for input in upstream::root_inputs(&live, &config.manual_inputs)?
         .into_iter()
         .filter(upstream::RootInput::pinned)
     {
@@ -255,7 +218,7 @@ pub fn report(config: &Config, policies: &[Policy], tools: &[ToolState]) -> Resu
         locks.push(Lock {
             file: Some("flake.nix".into()),
             since: input.locked["lastModified"].as_u64(),
-            ..Lock::new(
+            ..lock(
                 &input.name,
                 "pinned-commit",
                 format!("{}, fixed in flake.nix", capped(revision, 7)),
@@ -265,7 +228,7 @@ pub fn report(config: &Config, policies: &[Policy], tools: &[ToolState]) -> Resu
     locks.extend(scan_tree(&config.flake_directory)?);
     for policy in policies {
         if let Some(pin) = &policy.pin {
-            locks.push(Lock::new(
+            locks.push(lock(
                 &policy.package,
                 "package-pin",
                 format!("Pinned release {pin} from {}", policy.source),
@@ -276,7 +239,7 @@ pub fn report(config: &Config, policies: &[Policy], tools: &[ToolState]) -> Resu
         if let Some(hold) = &tool.hold {
             locks.push(Lock {
                 since: Some(hold.since),
-                ..Lock::new(tool.tool.name(), "tool-hold", hold.reason.clone())
+                ..lock(tool.tool.name(), "tool-hold", hold.reason.clone())
             });
         }
     }

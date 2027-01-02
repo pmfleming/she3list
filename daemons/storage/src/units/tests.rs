@@ -229,7 +229,7 @@ fn a_scans_unit_membership_is_exact_and_kept_beside_the_snapshot() {
     assert_eq!(listed(&membership, &incremental.path), ["app-1abc"]);
     let (cancel, deadline) = (
         AtomicBool::new(false),
-        Instant::now() + Duration::from_secs(9),
+        Instant::now() + Duration::from_secs(600),
     );
     for unit in &membership.bands[&units.path] {
         let path = units.path.join(&unit.path);

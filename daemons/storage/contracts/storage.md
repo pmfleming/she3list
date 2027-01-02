@@ -539,7 +539,17 @@ Completed log batches require a producer-owned directory containing only `.log`,
 `.jsonl`, `.storage.lock` and `.storage-completed`. The producer must hold the
 lock while writing and atomically publish that last file after completion: two lines,
 `1` for this form and the time in seconds since 1970. Cleanup preserves the marker
-and lock. Unmarked historical logs, reports and review checkouts are measured, never inferred to be disposable.
+and lock. The marker of older versions, `.storage-completed.json`, completes nothing any more,
+and a folder that has it is not cleaned, also when the new one is beside it. A note of the
+inventory names in one line the folders where nothing else is in the way: inside a workspace, not
+the workspace itself, with the lock and at least one log, and with nothing besides but the two
+markers. A new marker that is there has to be a good one, so that it is enough to take the old one
+away. Where there is none, the old one has to be a good one,
+`{"schema_version":1,"completed_at":UNIX_SECONDS}`, and the new one is to take its place. The time
+in a good one is neither 0 nor still to come. Of every other folder that has the old marker the
+note says nothing. It names the first 8 and says how many more there are; `storage-daemon scan`
+prints it.
+Unmarked historical logs, reports and review checkouts are measured, never inferred to be disposable.
 In particular quality-runs is broken out as preserved evidence: historical
 summaries, source patches and frozen review reports are not completion markers.
 Generated Cargo outputs inside such trees can still qualify independently.

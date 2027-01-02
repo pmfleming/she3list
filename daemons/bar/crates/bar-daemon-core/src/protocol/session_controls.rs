@@ -1,6 +1,5 @@
-//! Media, brightness, workspace and update-refresh v1 contracts. Effects remain in their domains.
+//! Media, brightness and workspace v1 contracts. Effects remain in their domains.
 use super::Refusal;
-use crate::model::UpdateState;
 use bar_api::{
     power::profile::PowerProfileState,
     status::{
@@ -19,27 +18,22 @@ pub(crate) struct WorkspaceRequest {
 }
 #[derive(Serialize)]
 #[serde(untagged)]
-enum Reply<'a> {
+enum Reply {
     Workspace {
         operation: &'static str,
         workspace_id: i64,
         on_current_monitor: bool,
     },
-    Updates {
-        updates: &'a UpdateState,
-    },
 }
 #[derive(Clone, Copy)]
 pub(crate) enum ErrorCode {
     Workspace,
-    Updates,
 }
 impl ErrorCode {
     pub(crate) fn reply(self, message: impl Into<String>) -> Value {
         super::error(
             match self {
                 Self::Workspace => "workspace-focus-failed",
-                Self::Updates => "update-refresh-failed",
             },
             message,
         )
@@ -104,11 +98,5 @@ pub(crate) fn workspace(request: &WorkspaceRequest, result: anyhow::Result<()>) 
             on_current_monitor: request.on_current_monitor,
         }),
         Err(error) => ErrorCode::Workspace.reply(error.to_string()),
-    }
-}
-pub(crate) fn updates(result: anyhow::Result<UpdateState>) -> Value {
-    match result {
-        Ok(state) => super::serialized_success(Reply::Updates { updates: &state }),
-        Err(error) => ErrorCode::Updates.reply(error.to_string()),
     }
 }

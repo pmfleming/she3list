@@ -132,7 +132,8 @@
 //!   [`FrameLimits::unsent_bytes`], a request or an answer half of what there is for all. So a
 //!   large one does not have to wait until nothing else is there.
 //!   What says which part of a stream is watched may be 64 KiB, because it is kept with the watch.
-//!   [`FrameListener::serve`] gives an error at once for a daemon that declares more.
+//!   [`FrameListener::serve`] and [`serve_connection`] give an error at once for a daemon that
+//!   declares more.
 //! - The journal has a warning once each time the watches or the bytes of all callers are used
 //!   up, and not again before half of them was free.
 //! - The sum of all this is in `framework/contracts/socket-connection.md`.
@@ -597,8 +598,6 @@ impl FrameListener {
         limits: FrameLimits,
         stop: impl Future<Output = ()>,
     ) -> Result<()> {
-        limits.validate()?;
-        limits.have_room_for(S::LARGEST)?;
         let JsonlListener {
             listener,
             uid,
@@ -607,13 +606,7 @@ impl FrameListener {
         } = self.0;
         let connections = Room::new(&limits);
         let stopping = watch::channel(false).0;
-        let daemon = Arc::new(Daemon {
-            service,
-            places: Places::new(limits.calls),
-            shares: Shares::new(&limits),
-            abandoned: AbandonedWork::new(limits.abandoned),
-            limits,
-        });
+        let daemon = Arc::new(Daemon::new(service, limits)?);
         let mut tasks = JoinSet::new();
         let take = |stream: UnixStream, tasks: &mut JoinSet<()>| {
             // Before a byte is read, even in a private folder.
@@ -639,6 +632,39 @@ impl FrameListener {
     }
 }
 
+/// Serves one connection that is there already, until its caller has left or `stop` is ready.
+///
+/// For a program that is started for one caller: by a socket unit with `Accept=yes`, or by
+/// the caller itself with one end of a [`UnixStream::pair`]. Everything in [the
+/// module](self) holds but the first rule: **who the caller is has not been looked at**. A
+/// program that is started by a socket unit asks [`UnixStream::peer_cred`] before it calls
+/// this.
+///
+/// Work that goes on after its caller has left is not waited for. A service that has such work
+/// counts it itself, with `enter` of [`serve_tables!`](crate::serve_tables).
+///
+/// What all callers have together is counted in one process, so here it is a second limit of this
+/// one caller. How many such programs there are at once is for who starts them: in a socket unit it
+/// is `MaxConnections=`, and `MemoryMax=` in the unit of the program.
+pub async fn serve_connection<S: FrameService>(
+    stream: UnixStream,
+    service: Arc<S>,
+    limits: FrameLimits,
+    stop: impl Future<Output = ()>,
+) -> Result<()> {
+    let daemon = Arc::new(Daemon::new(service, limits)?);
+    let stopping = watch::channel(false).0;
+    let serving = connection::serve(daemon, stream, stopping.subscribe());
+    tokio::pin!(serving);
+    tokio::select! {
+        () = &mut serving => return Ok(()),
+        () = stop => {}
+    }
+    stopping.send_replace(true);
+    serving.await;
+    Ok(())
+}
+
 /// What all connections of a listener share.
 struct Daemon<S> {
     service: Arc<S>,
@@ -646,6 +672,21 @@ struct Daemon<S> {
     places: Arc<Places>,
     shares: Shares,
     abandoned: Arc<AbandonedWork>,
+}
+
+impl<S: FrameService> Daemon<S> {
+    /// An error when it declares more than there can be room for.
+    fn new(service: Arc<S>, limits: FrameLimits) -> Result<Self> {
+        limits.validate()?;
+        limits.have_room_for(S::LARGEST)?;
+        Ok(Self {
+            service,
+            places: Places::new(limits.calls),
+            shares: Shares::new(&limits),
+            abandoned: AbandonedWork::new(limits.abandoned),
+            limits,
+        })
+    }
 }
 
 #[cfg(test)]

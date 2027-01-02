@@ -81,7 +81,7 @@ zero shared backpressure or bounded notification payload bytes.
 ## Process ownership
 
 Notifications, power, compositor integration and activity run in separate session
-processes. Media/audio/brightness, hardware OSD, theme, updates and search remain
+processes. Media/audio/brightness, hardware OSD, theme and search remain
 in bar-daemon. Each process has a distinct bus name, socket, service lifetime,
 monitor set, publication clocks and subscription registry. See the executable and
 bus-name table in README.md. Owner assembly crates select their service, dispatch

@@ -1,6 +1,7 @@
 use crate::common::Fixture;
 use serde_json::{Value, json};
 use std::{fs, os::unix::fs::PermissionsExt};
+use update_api::overview::{Repository, RepositoryState};
 use update_worker::{
     encoding,
     fs::write_json,
@@ -262,37 +263,43 @@ async fn overall_status_is_read_only_and_reports_baseline_drift_and_legacy_age()
     fs::create_dir_all(f.root().join("state/delayed")).unwrap();
     fs::write(f.root().join("state/delayed/last-check"), "100\n").unwrap();
     let report = update_worker::status::report(&f.config).await.unwrap();
-    assert_eq!(report["system"]["last_successful_check"], 100);
-    assert!(report["system"]["staged_since"].is_null());
-    assert_eq!(report["baseline"]["valid"], true);
-    assert!(report["baseline"]["age_seconds"].is_number());
-    assert_eq!(report["system"]["staged_for_next_boot"], false);
+    assert_eq!(report.system.last_successful_check, Some(100));
+    assert_eq!(report.system.staged_since, None);
+    assert_eq!(report.baseline.valid, Some(true));
+    assert!(report.baseline.approved_at.is_some());
+    assert_eq!(report.system.staged_for_next_boot, Some(false));
     assert_eq!(f.read("state/approval.json"), before);
     let mut old: Value = serde_json::from_slice(&before).unwrap();
     old.as_object_mut().unwrap().remove("approved_at");
     f.write_json("state/approval.json", &old);
     let report = update_worker::status::report(&f.config).await.unwrap();
-    assert!(report["baseline"]["age_seconds"].is_null());
-    assert_eq!(report["baseline"]["valid"], true);
+    assert_eq!(report.baseline.approved_at, None);
+    assert_eq!(report.baseline.valid, Some(true));
     fs::write(f.root().join("flake/source"), "changed").unwrap();
     let report = update_worker::status::report(&f.config).await.unwrap();
-    assert_eq!(report["baseline"]["valid"], false);
-    assert!(
-        report["baseline"]["reasons"]
-            .to_string()
-            .contains("configuration")
-    );
+    assert_eq!(report.baseline.valid, Some(false));
+    let reasons = report.baseline.reasons.join("\n");
+    assert!(reasons.contains("configuration"), "{reasons}");
     fs::write(
         f.root().join("state/transaction.json"),
         "pending private transaction",
     )
     .unwrap();
     let report = update_worker::status::report(&f.config).await.unwrap();
-    assert!(report["system"]["staged_for_next_boot"].is_null());
+    assert!(report.system.pending_transaction);
+    assert_eq!(report.system.staged_for_next_boot, None);
     assert_eq!(
         f.read("state/transaction.json"),
         b"pending private transaction"
     );
+}
+
+async fn repository(f: &Fixture) -> Repository {
+    let report = update_worker::status::report(&f.config).await.unwrap();
+    match report.repository {
+        RepositoryState::Known(repository) => repository,
+        RepositoryState::Unknown { why } => panic!("{why}"),
+    }
 }
 
 #[tokio::test]
@@ -303,28 +310,26 @@ async fn status_compares_cached_configuration_refs_without_fetch_or_index_writes
     f.git(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
     f.git(&["branch", "--set-upstream-to=origin/main"]);
     let index = f.read("flake/.git/index");
-    let read = update_worker::status::report(&f.config).await.unwrap();
-    assert_eq!(read["git"]["available"], true);
-    assert_eq!(read["git"]["ahead"], 0);
-    assert_eq!(read["git"]["behind"], 0);
-    assert_eq!(read["git"]["dirty"], false);
-    assert!(read["git"]["target_observed_at"].is_null());
+    let read = repository(&f).await;
+    assert_eq!(read.ahead, Some(0));
+    assert_eq!(read.behind, Some(0));
+    assert!(!read.dirty);
     assert_eq!(f.read("flake/.git/index"), index);
     f.git(&["checkout", "-qb", "remote-fixture"]);
     fs::write(f.root().join("flake/remote-change"), "remote").unwrap();
     f.commit("remote change");
     f.git(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
     f.git(&["checkout", "-q", "main"]);
-    let read = update_worker::status::report(&f.config).await.unwrap();
-    assert_eq!(read["git"]["ahead"], 0);
-    assert_eq!(read["git"]["behind"], 1);
+    let read = repository(&f).await;
+    assert_eq!(read.ahead, Some(0));
+    assert_eq!(read.behind, Some(1));
     fs::write(f.root().join("flake/local-change"), "local").unwrap();
     f.commit("local change");
     fs::write(f.root().join("flake/source"), "dirty").unwrap();
-    let read = update_worker::status::report(&f.config).await.unwrap();
-    assert_eq!(read["git"]["ahead"], 1);
-    assert_eq!(read["git"]["behind"], 1);
-    assert_eq!(read["git"]["dirty"], true);
+    let read = repository(&f).await;
+    assert_eq!(read.ahead, Some(1));
+    assert_eq!(read.behind, Some(1));
+    assert!(read.dirty);
     assert!(
         f.calls().is_empty(),
         "status must not run an update/build effect"

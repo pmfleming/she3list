@@ -107,6 +107,12 @@ pub fn text(state: &State, inventory: &Inventory) -> String {
     for error in &inventory.errors {
         let _ = writeln!(out, "  {error}");
     }
+    if !inventory.observation_notes.is_empty() {
+        let _ = writeln!(out, "\nTo know:");
+    }
+    for note in &inventory.observation_notes {
+        let _ = writeln!(out, "  {note}");
+    }
     if let Some(error) = &state.error {
         let _ = writeln!(out, "\n{error}");
     }
