@@ -21,7 +21,7 @@ use std::{
     pin::pin,
     sync::{
         Arc, Mutex, MutexGuard,
-        atomic::{AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
     },
     time::Duration,
 };
@@ -129,6 +129,8 @@ pub(crate) struct Keyring {
     window: Mutex<Option<Window>>,
     window_limit: Duration,
     between_looks: Duration,
+    /// There is one, and it did not answer.
+    unanswered: AtomicBool,
     changes: broadcast::Sender<()>,
 }
 
@@ -212,6 +214,7 @@ impl Keyring {
             window: Mutex::default(),
             window_limit: WINDOW_LIMIT,
             between_looks: WAIT,
+            unanswered: AtomicBool::new(false),
             changes,
         }
     }
@@ -258,6 +261,12 @@ impl Keyring {
         let mut events = pin!(events(bus).await?);
         self.look(true).await;
         loop {
+            // It may only be busy, as at a login, and says nothing when it is not any more.
+            let again = if self.unanswered.load(Ordering::Relaxed) {
+                self.between_looks
+            } else {
+                LOOK_AGAIN
+            };
             tokio::select! {
                 event = events.next() => {
                     event.context("the session bus says nothing more")?;
@@ -266,7 +275,7 @@ impl Keyring {
                     // Whoever went away is not called back: that would start it again.
                     self.look(false).await;
                 }
-                () = tokio::time::sleep(LOOK_AGAIN) => {
+                () = tokio::time::sleep(again) => {
                     if self.seen() != Seen::Open {
                         self.look(false).await;
                     }
@@ -288,10 +297,14 @@ impl Keyring {
     }
 
     async fn look_with(&self, line: &mut Line, start: bool) {
-        let found = match within(line.all(start)).await {
+        let found = within(line.all(start)).await;
+        let before = self.unanswered.swap(found.is_err(), Ordering::Relaxed);
+        let found = match found {
             Ok(found) => found,
             Err(error) => {
-                tracing::warn!(error = %format!("{error:#}"), "the keyring does not answer");
+                if !before {
+                    tracing::warn!(error = %format!("{error:#}"), "the keyring does not answer");
+                }
                 line.session = None;
                 Found::Away
             }

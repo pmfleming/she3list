@@ -90,7 +90,7 @@ not in the database. In memory there is a copy for as long as the keyring is ope
 | The keyring is | What the daemon does |
 |---|---|
 | open | It finds its keys there, saves new ones, and deletes the one of a device that is removed. |
-| locked or away | It says so, in `Snapshot::keyring` and in the journal. Everything that needs no key goes on. A device that has a key is not removed. |
+| locked or away | It says so, in `Snapshot::keyring` and in the journal. Everything that needs no key goes on. A device that has a key is not removed. One that is there and does not answer counts as away, and is asked again after a second. |
 
 * **Giving a device a key waits for the keyring**, in the stage `WaitingForKeyring`, for as long
   as the minute after the pairing lasts. Until the keyring is open the device gets nothing: it

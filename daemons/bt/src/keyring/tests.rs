@@ -1,5 +1,5 @@
 use super::{
-    AccountKey, KEY_TYPE, Kept, Keyring,
+    AccountKey, KEY_TYPE, Kept, Keyring, LIMIT,
     made_up::{Owner, Store},
 };
 use crate::{identity::DeviceIdentityRegistry, task::Stopping, test_bus::Bus};
@@ -432,6 +432,24 @@ async fn an_open_keyring_after_the_end_is_too_late() {
     rig.store.kept().slow = Duration::from_millis(600);
     let end = Instant::now() + Duration::from_millis(100);
     assert!(rig.keyring.opened(end, || {}).await.is_err());
+}
+
+/// It is there and busy, as at a login. It does not say when it has time again, and is asked soon.
+#[tokio::test]
+async fn a_keyring_that_did_not_answer_is_asked_again_soon() {
+    let mut rig = Rig::new();
+    rig.store.kept().slow = LIMIT + Duration::from_secs(1);
+    let _service = rig.serve().await;
+    rig.watch().await;
+    let unanswered = async {
+        while !rig.keyring.unanswered.load(Ordering::Relaxed) {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    };
+    tokio::time::timeout(4 * LIMIT, unanswered).await.unwrap();
+    assert_eq!(rig.keyring.seen(), Seen::Away);
+    rig.store.kept().slow = Duration::ZERO;
+    rig.is(Seen::Open).await;
 }
 
 /// Keys are where new ones go. What another collection has is not read and not deleted.
