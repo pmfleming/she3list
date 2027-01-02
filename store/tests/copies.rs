@@ -2568,21 +2568,60 @@ async fn one_an_old_log_that_is_copied_back_is_not_read(copies: Copies, ending: 
     assert_eq!(store.health().last_recovery, None, "{case}");
 }
 
-/// The log that was there at a kill is cut to nothing, or an empty one is copied over it. It
-/// is the same file, and what was in it is missing all the same.
+/// The log that was there at a kill is cut, or a shorter one is copied over it. It is the same
+/// file, and somebody is asked, wherever it was cut. If nothing is left in it, it is missing. If
+/// only its end is, it is not the one that the store has written.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_log_that_was_cut_is_missed() {
-    for copies in [Copies::Snapshots].into_iter().chain(NO_SNAPSHOTS) {
+    for (copies, cut) in [Copies::Snapshots]
+        .into_iter()
+        .chain(NO_SNAPSHOTS)
+        .flat_map(|copies| ["all", "a frame", "a part of one", "a byte"].map(|cut| (copies, cut)))
+    {
+        let case = format!("{copies:?}, {cut}");
         let root = tempfile::tempdir().unwrap();
-        killed(root.path(), copies).await;
-        std::fs::write(log_of(&main_file(root.path())), "").unwrap();
+        let main = main_file(root.path());
+        let store = start(root.path(), alpha(copies));
+        let handle = ready(&store, "alpha").await;
+        for row in ["first", "second"] {
+            add(&handle, "alpha", row).await.unwrap();
+        }
+        end_as_if_killed(store, &main).await;
+        let log = std::fs::File::options()
+            .write(true)
+            .open(log_of(&main))
+            .unwrap();
+        let length = log.metadata().unwrap().len();
+        let less = match cut {
+            "all" => length,
+            "a frame" => 24 + 4096,
+            "a part of one" => 100,
+            _ => 1,
+        };
+        log.set_len(length - less).unwrap();
+
         let store = start(root.path(), alpha(copies));
         looked_at(&store).await;
         let found = store.namespace("alpha").broken();
-        let found = found.unwrap_or_else(|| panic!("{copies:?}: nobody hears of it"));
-        assert_eq!(found.problem, Problem::MissingLog, "{copies:?}");
+        let mut found = found.unwrap_or_else(|| panic!("{case}: nobody hears of it"));
+        let namespace = store.namespace("alpha");
+        if cut != "all" {
+            assert_eq!(found.problem, Problem::ForeignLog, "{case}");
+            let gone_on = namespace.go_on_without_log(found.found_ms).await;
+            let Err(NotDone::StillBroken(next)) = gone_on else {
+                panic!("{case}: {gone_on:?}, and the right one is missing");
+            };
+            found = next;
+        }
+        assert_eq!(found.problem, Problem::MissingLog, "{case}");
         choose(&store, "alpha", Request::TryAgain).await;
-        assert!(store.health().files[0].without_log, "{copies:?}");
+        let health = store.health().files.remove(0);
+        assert!(health.without_log, "{case}");
+        assert_eq!(
+            health.foreign_logs.len(),
+            usize::from(cut != "all"),
+            "{case}"
+        );
     }
 }
 

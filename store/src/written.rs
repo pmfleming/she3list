@@ -24,6 +24,8 @@ use std::{fmt, fs::File, io, os::unix::fs::FileExt, path::Path, str::FromStr, sy
 const HEAD: usize = 24;
 /// What stands before the first frame.
 const BEFORE: u64 = 32;
+/// Where the size of a page stands there.
+const PAGE_SIZE: u64 = 8;
 /// As long as the note always is. Less than the least that a disk writes at once.
 const NOTE: usize = 512;
 
@@ -46,10 +48,19 @@ impl Frame {
         Ok(Some(Self { at, head }))
     }
 
+    /// Whether the log has it at its place, and has it whole. The engine reads nothing from a
+    /// frame that is cut.
     fn is_in(&self, log: &Path) -> io::Result<bool> {
-        let mut head = [0; HEAD];
-        match files::private_file(log, Create::Never)?.read_exact_at(&mut head, self.at) {
-            Ok(()) => Ok(head == self.head),
+        let log = files::private_file(log, Create::Never)?;
+        let (mut page, mut head) = ([0; 4], [0; HEAD]);
+        let found = log
+            .read_exact_at(&mut page, PAGE_SIZE)
+            .and_then(|()| log.read_exact_at(&mut head, self.at));
+        match found {
+            Ok(()) => {
+                let end = self.at + HEAD as u64 + u64::from(u32::from_be_bytes(page));
+                Ok(head == self.head && log.metadata()?.len() >= end)
+            }
             Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => Ok(false),
             Err(error) => Err(error),
         }
@@ -188,15 +199,21 @@ fn no_change_in(log: &Path) -> io::Result<bool> {
 }
 
 fn read(layout: &Layout) -> io::Result<Option<Known>> {
-    let note = &layout.written();
-    let frame = files::read_line(note, "frame")?;
-    let state = match files::read_line::<String>(note, "log")?.as_deref() {
+    let note = files::read_private_record(&layout.written())?;
+    let line = |name| {
+        let mut lines = note.iter();
+        lines
+            .find(|(known, _)| known == name)
+            .map(|(_, value)| value.as_str())
+    };
+    let frame = line("frame").and_then(|frame| frame.parse().ok());
+    let state = match line("log") {
         Some("emptied") => Some(State::Emptied(frame)),
         Some("begun") => Some(State::Begun),
         Some("ends") => frame.map(State::Ends),
         _ => None,
     };
-    let main = files::read_line(note, "database")?;
+    let main = line("database").and_then(|main| main.parse().ok());
     Ok(state.map(|state| Known { state, main }))
 }
 
@@ -360,6 +377,31 @@ mod tests {
         for wrong in ["", "5", "5 00", "x 00", &"5 ".repeat(25)] {
             assert_eq!(wrong.parse::<Frame>(), Err(()), "{wrong}");
         }
+    }
+
+    /// It is read as it is written: not through a link, which anybody can have put there.
+    #[test]
+    fn a_link_in_the_place_of_the_note_is_not_followed() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let layout = Layout {
+            directory: root.path().to_owned(),
+            only: Some("alpha"),
+            copies: store_logic::recovery::Copies::Never,
+            with_contents: false,
+        };
+        files::write_record(&layout.engine(), &[(NOTED, "1".into())])?;
+        let main = "1 1 1 1 1".parse::<Mark>();
+        let main = main.map_err(|_| io::Error::other("no mark"))?;
+        assert_eq!(look(&layout, main)?, Found::Unknown, "there is none");
+        let elsewhere = root.path().join("elsewhere");
+        std::fs::write(&elsewhere, "log=emptied\n")?;
+        std::os::unix::fs::symlink(&elsewhere, layout.written())?;
+        let Err(error) = look(&layout, main) else {
+            panic!("it was read");
+        };
+        let place = layout.written().display().to_string();
+        assert!(error.to_string().contains(&place), "{error}");
+        Ok(())
     }
 
     /// Whatever is in it, the note has its length, so nothing of an older one is left.

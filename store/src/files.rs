@@ -7,7 +7,7 @@ use crate::{
 use std::{
     fmt,
     fs::{self, File, OpenOptions, TryLockError},
-    io::{self, Write as _},
+    io::{self, Read as _, Write as _},
     num::ParseIntError,
     os::unix::fs::{DirBuilderExt, FileExt, MetadataExt, OpenOptionsExt, PermissionsExt},
     path::{Path, PathBuf},
@@ -1104,11 +1104,26 @@ pub(crate) fn read_record(path: &Path) -> io::Result<Vec<(String, String)>> {
         }
         Ok(text) => text,
     };
-    Ok(String::from_utf8_lossy(&text)
+    Ok(lines_of(&text))
+}
+
+/// The same for a record that is written in its place, and read as it is written: as a file of
+/// this user, and not through a link.
+pub(crate) fn read_private_record(path: &Path) -> io::Result<Vec<(String, String)>> {
+    let mut text = Vec::new();
+    match private_file(path, Create::Never) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        file => drop(file?.read_to_end(&mut text)?),
+    }
+    Ok(lines_of(&text))
+}
+
+fn lines_of(text: &[u8]) -> Vec<(String, String)> {
+    String::from_utf8_lossy(text)
         .lines()
         .filter_map(|line| line.split_once('='))
         .map(|(name, value)| (name.to_owned(), value.to_owned()))
-        .collect())
+        .collect()
 }
 
 impl From<io::Error> for EngineError {
