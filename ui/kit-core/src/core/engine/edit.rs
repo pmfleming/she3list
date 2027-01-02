@@ -130,6 +130,14 @@ impl Engine {
         }
     }
 
+    /// The panel draws this field anew while the marker is elsewhere. If it gets another
+    /// value, nothing of an edit that the panel was told to save is in it any more.
+    pub(super) fn forget_replaced(&mut self, place: usize, new: &Field) {
+        if new.mixed || !self.holds(place, &new.control.value()) {
+            self.forget_sent(place);
+        }
+    }
+
     /// Opens a field again that is open. What was typed stays typed, and Escape
     /// gives what the field holds, as before. Only the next digit begins a new
     /// number, as in any field that was just opened.
@@ -145,6 +153,9 @@ impl Engine {
 
     /// An edit that is open in this place gives way to a carried one.
     fn give_way(&mut self, place: usize) {
+        // No panel gets here with an edit that it has not answered: a carried one comes
+        // back only with a new drawing, or after one, and that has ended the other. But
+        // `kit.draft.waited` and its like hold for an engine in any state.
         self.sent = None;
         if !is(self.field, place) {
             return;
@@ -318,9 +329,6 @@ impl Engine {
                 return;
             }
         }
-        if let Some(state) = f.leads_to {
-            self.todo.push(Then::Go(Goto::State(state)));
-        }
         let edit = self.edit.take();
         self.commit_from(place, edit);
     }
@@ -331,7 +339,8 @@ impl Engine {
     }
 
     /// Saves the value of a field, which was typed in this edit if it was typed.
-    /// Nothing is saved if it is wrong, or a mixed one that was not touched.
+    /// Nothing is saved if it is wrong, or a mixed one that was not touched. Only a
+    /// saved edit leads to another state.
     fn commit_from(&mut self, place: usize, edit: Option<Edit>) {
         let Some(f) = self.view.fields.get_mut(place) else {
             return;
@@ -356,6 +365,7 @@ impl Engine {
         let id = f.id;
         let zone = f.zone;
         let acts = f.acts;
+        let edited = edit.is_some();
         let value = f.control.value();
         let owner = self.owner_of(zone);
         if !acts {
@@ -366,6 +376,9 @@ impl Engine {
         if self.in_settings() && is(self.panel.only, id) {
             self.memory.only = shown_kind(&value);
             self.sift(true);
+        }
+        if edited {
+            self.will_lead_on(place);
         }
         self.todo.push(Then::Saved {
             field: id,
@@ -426,6 +439,29 @@ impl Engine {
             f.saving = true;
             f.waits = queued > 0;
         }
+    }
+
+    /// If this field leads to another state, that comes once the panel has seen the save.
+    fn will_lead_on(&mut self, place: usize) {
+        let drawing = self.drawing;
+        if let Some(f) = self.view.fields.get(place) {
+            if let Some(state) = f.leads_to {
+                self.todo.push(Then::LeadsOn {
+                    state,
+                    place,
+                    drawing,
+                });
+            }
+        }
+    }
+
+    /// A field whose value was saved leads to another state. If the panel has opened it
+    /// again, it cannot take the value, and the engine stays there.
+    pub(super) fn leads_on(&mut self, state: StateId, place: usize, drawing: u32) {
+        if drawing == self.drawing && self.edit.is_some() && is(self.field, place) {
+            return;
+        }
+        self.go(Goto::State(state));
     }
 
     /// Tab, after the field before was saved or dropped. It stays at a value that is

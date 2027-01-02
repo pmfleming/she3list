@@ -192,17 +192,21 @@ answer. The README has the types and an example. How it was decided:
   that is there. It is also a later choice than the one before it: a replacement that was
   written down and has not touched the file is over then, also for the next process. One that
   has already removed the file is finished, because nothing is left there to look at.
-- **Four problems, told apart**: `Missing`; `Damaged`, found twice by a complete check;
-  `Unclear`, where the engine fails every time and the file may be perfectly sound; and
+- **Six problems, told apart**: `Missing`; `Damaged`, found twice by a complete check;
+  `Unclear`, where the engine fails every time and the file may be perfectly sound;
+  `ForeignLog`, where the log beside it is not its own and neither was read;
+  `MissingLog`, where a complete check has found it sound and only its log is gone; and
   `OtherEngine`, where another version wrote it and going back may help. All of them offer
-  the same three answers, because in each the person may know better.
-- **The store looks again by itself** if the file has changed, and in an `Unclear` case after
-  pauses that double from `retry` to 32 times that, because each look reads the whole file.
+  the same three answers, because in each the person may know better. To a person a daemon tells
+  `ForeignLog` as `Unclear`: what there is to do is the same, and `detail` says that it is the log.
+- **The store looks again by itself** if the file has changed, and in an `Unclear`, `ForeignLog` or
+  `MissingLog` case after pauses that double from `retry` to 32 times that, because each look
+  reads the whole file.
   It never looks again at a file that was found damaged and has not changed.
 - **Each question has a name**, `found_ms`, and an answer has to give it back. The question
   gets a new name when the file, what is in it, the problem or the snapshot to go back to is
   another one. So nobody replaces a file by answering a question that was about an earlier
-  one. Whether something else was written into the file is judged by its length and time.
+  one, or about something else that was wrong with this one. Whether something else was written into the file is judged by its length and time.
 - **The same holds after a kill.** The report of a replacement (`.recovering`) says which file
   it is about, by the same signs. If another one is there at the next look, the choice is over
   and the question is put again. That includes the new database, once it is in its place: if
@@ -231,7 +235,27 @@ answer. The README has the types and an example. How it was decided:
   process has a question of its own; the first answer replaces the file, and the others
   find it sound and open it.
 - **It is checked once more before it is replaced**, and opened if nothing is wrong. This
-  holds for an empty start as well: to throw away a sound database is not a recovery.
+  holds for an empty start as well: to throw away a sound database is not a recovery. If that
+  look finds something else than what was asked about, the answer is void (`store.recovery.an_answer_is_for_its_problem`), and the new question is
+  put: whoever gives a file up because the engine fails on it has not said so of a sound one
+  whose log is missing. The report of a replacement says what the answer was for, so this holds
+  for the process that finishes it after a kill as well. It compares more than the problem: that
+  the engine fails, and that this process finds damage which no check confirms, are both
+  `Unclear`, and two questions.
+- **To go on without the log is an answer that no person is offered.** `Namespace::go_on_without_log` is
+  for a daemon whose data are worth no question. It sets a foreign log aside and opens the database if
+  that is sound, and it goes on if the own log is missing. It never replaces a database. `TryAgain` is not
+  enough for that: a person who has just taken the log away, or put the right one there, says so with it, and
+  until then both files have to stay as they are.
+- **What the file system refuses is no finding about the database.** If the store cannot take its
+  files into use before the engine has read anything, for example because there is a directory
+  with the name of one of the engine's files, the namespace is `Unavailable` with the reason and
+  goes on as soon as it can. Nobody is asked, no answer is carried out, and nothing begins empty.
+  An error while the engine reads the database stays `Unclear`, because a bad place on the disk
+  looks like that too, and a person may want the snapshot then.
+- **No directory is removed that the store has not made.** The only one it makes beside a database
+  is the one for large contents, and only for a namespace that has the setting. Any other stays
+  where it is, whatever is done to the database.
 - **If a replacement cannot be finished**, because the disk is full for example, the
   question comes back with the reason and is tried again by itself; meanwhile something else
   can be chosen. If nobody was asked in the first place, nobody is asked now: the namespace is
@@ -267,6 +291,87 @@ it checks the file, or while it replaces it. This is what the store does about i
   neither and asks. If the person then chooses anything but to try again, only the log is set
   aside, and the file is checked by itself. A log that the store does not know came with the
   file, and is read.
+- **The same bytes are the same database.** When a person is asked, `.asked` also gets a digest of the whole
+  database (SHA-256, `bytes`). If the file has another time or is another one while the question is open, the
+  store reads it once more. With the same bytes it is the database that it was, and its log is its own: a
+  `touch`, or a copy of the same over it, changed only its time, and cost it its log until 2 January 2027.
+  Under `Copies::Never` that log was even deleted. To read the whole file costs as much as a check of it,
+  and happens only once for a question and when the file looks different. If nobody knows the bytes (a question
+  of an earlier version, or a file that cannot be read), a log is set aside and never deleted for that.
+  One misjudgment stays: if no question was open and somebody puts the same bytes there as a new file, without
+  the log, that is another database for the store. It asks, and where nothing may be kept the answer deletes
+  the log, and with it the changes that were only there. `FileHealth::deleted_log` says so. The test
+  `known_left_over_the_same_bytes_as_a_new_file_cost_the_log_where_nothing_is_kept` holds this as it is, not as
+  it should be. To close it, the log would be deleted only where the bytes are known to be others; then a log
+  that really is foreign stays for up to seven days under `Copies::Never` too. That is for the owner to decide.
+- **A foreign log is kept for seven days.** Decided by the owner on 2 January 2027. It is renamed to
+  `she3list.<namespace>.db.foreign-<time>-wal`, a name that nothing opens, because what is in it may
+  be nowhere else. The store deletes it seven days after that time, by the clock of the computer,
+  at a start, while the database is open and while a question about it is. `FileHealth::foreign_logs`
+  says where each lies and until when, and `set_aside` has the names too. What the engine keeps beside a
+  log (`-shm`, `-tshm`) is made from it and holds nothing else, so that is deleted at once. Nothing else
+  is: if another log has the name of the first one by then, it stays and is looked at by itself.
+- **A clock that jumps deletes no log.** There is only the clock of the computer to say how old a log is, and
+  the times of files are made with the same one. A computer without a battery begins far in the past until
+  the network corrects it. So a log is deleted only if it seems to be between seven and thirty days old. If it
+  seems older, or comes from the future, the clock was wrong then or is now: it gets the present time in its
+  name, and the seven days begin again. So a log may stay longer, if the computer was off for a month. It goes
+  early only if the clock jumps ahead by a few days or weeks, so that the log seems to be of an age that can be
+  true. Against that there would have to be a second clock that goes on while the computer is off.
+  A computer whose clock begins far in the past at every start, and is corrected later each time, never deletes a
+  log that was set aside. At each start the log comes from the future and gets the time of that start; after
+  the correction it seems older than thirty days and gets the right one. So its seven days begin again with
+  every start, and each start costs two renames and two warnings in the journal. Only if it then runs for seven
+  days without a break does the log go. The log cannot be lost by this: to rename it never replaces another
+  file, and whoever is killed meanwhile leaves it under one of the two names.
+- **Who deletes, deletes all of it.** Decided by the owner on the same day. If a person chooses to
+  delete the database, every log that was set aside for it goes in the same act. If the question was
+  about the log itself, that log and the earlier ones are deleted and the database stays if it is sound. A log
+  that came after the question is set aside, because nobody has answered for that. A service that wipes
+  deletes what `set_aside` lists. And with `Copies::Never` nothing that was set aside outlives its
+  database: the logs go when that is deleted, and when another file has taken its place. If the store deletes
+  one that lay beside the new file, it says so in the journal and in `FileHealth::deleted_log`. The store knows
+  whose log it is by the log that it has written beside each database (`before` in `.engine`); one that it has
+  never seen counts as one of the present database, and goes after seven days at the latest.
+  `deleted_log` is told with the next opening that succeeds, not at the deletion. If the new file turns out to
+  be damaged and that is asked about first, only the journal knows of the deleted log until the answer.
+- **A log without which the store has gone on is never read again.** `.engine` keeps which one it was
+  (`given_up`). If it comes back, the database has been written since, and the log would put old pages
+  over new ones, so it is foreign, also if the database looks as if the two had been put back together.
+  If it comes back before the store has opened the database without it, it is simply read.
+  `FileHealth::without_log` says which of the two it was, so nobody has to guess from his answer.
+- **An old log is known by what is in it.** `cp old-wal <database>-wal` writes into the file that
+  is there, so which file it is says nothing. In a file of its own the store therefore notes
+  after every commit, before the change is called stored, what the last frame of the log is and
+  where (`she3list.<namespace>.written`). The sum in its head is made of everything before it, and of
+  two numbers that the engine makes anew each time the log begins again. So a log with that frame
+  was whole when that frame was written, and no older copy has it, neither of this log nor of an earlier
+  one. The frame has to be there to its end: a log that somebody has cut, also inside the last frame, is
+  not the one that was written. What the store does not look at is what comes before that frame. If that is
+  damaged later, the engine stops reading there without a word, as it did before.
+  If the frame is not there, the log is foreign; if the log is empty and should not be, it is missing. The note
+  says when the log is empty, too, and after an orderly end every log with something in it is foreign.
+  "Empty" means that no change is stored in it. The engine writes the beginning of a log, and the pages
+  of a change, before the change is stored, and a kill at that moment leaves them there.
+  It costs one small write for each commit, without waiting for the disk, and three that wait each
+  time the log is emptied. What may be lost of it in a power failure makes it ask for less, so the right
+  log always passes. The note is read as it is written, and not through a link: if one is there, nothing is
+  opened, and the error names it.
+- **What that does not see.** (1) The first commit after the log was emptied: between the moment
+  before it and the moment when its end is noted, the store does not know how the log ends. If the
+  process is killed in these few milliseconds, whatever log is put there then is read. It takes longer
+  if that commit fails and the process goes on, as when a migration cannot be stored: then it is so until
+  the next commit, or until the log is emptied again. (2) A kill
+  between any other commit and its note: a copy that was made in exactly that state lacks at most the
+  one change that nobody was told is stored. (3) After a power failure the last notes may be missing, so a
+  copy from the last seconds before it may pass, without the changes of those seconds; if the first
+  note since the log was emptied is missing as well, so may any. (4) If somebody writes over the
+  database as well, the store takes the two for a pair that was put back together, as before. A new time
+  of the database is enough for that, unless a question was open: only then the store knows its bytes.
+  (5) The shared file: its log is that of several processes, and only its identity is compared.
+  (6) The first start after an earlier version of the store, which has left no note. (7) A log that is
+  damaged before its last frame (above). (8) A note that another program of the same user has deleted or
+  written anew. Such a program can do worse directly.
 - **After an orderly end there is no log.** With a file for each namespace the store empties it
   when it ends, if nobody is reading. So whoever stops the service, puts a backup there in any
   way and starts it again is not asked anything.
@@ -304,9 +409,13 @@ it checks the file, or while it replaces it. This is what the store does about i
 - **A log that is missing is a loss, and a person hears it.** An orderly end writes `emptied` into
   `.engine`, with how the database looked then. If the log that is named there is missing at the next
   start and nobody has written that, changes are lost. The database is checked, and if it is sound the store
-  asks (`Unclear`, and `detail` says that changes are missing), also where damage starts empty by itself.
+  asks (`MissingLog`), also where damage starts empty by itself. This is a problem of its own, so that a
+  daemon whose data are worth no question can go on without the changes by itself, and never takes it for
+  a file that may be damaged. If the check fails or cannot tell, the problem is that, and not the log.
   `last_write_ms` says since when they are missing. To try again opens the database without them; a
-  snapshot may be newer. If another log with something in it lies beside the same database, neither is
+  snapshot may be newer. That is so only for whoever was asked about the log: after another question,
+  for example because the engine failed on the file, to try again is to look, and the look finds that the
+  log is missing and asks. If another log with something in it lies beside the same database, neither is
   touched, and the store asks as it does about the log of another database.
 - **Who joins others on the shared file** has not checked it himself. He compares it with the
   file that the first of them wrote into `she3list.engine`. If it is another one, he does not
@@ -359,13 +468,14 @@ is what each of them promises:
 |---|---|---|---|---|
 | Snapshots | every six hours, the last five | none | none | none |
 | The database is found damaged or missing | a person is asked | starts empty, no question | starts empty, no question | a person is asked |
-| Nobody can tell (`Unclear`, `OtherEngine`), or the new database is damaged too | a person is asked | a person is asked | a person is asked | a person is asked |
+| Nobody can tell (`Unclear`, `OtherEngine`), only the log is missing or is another one (`MissingLog`, `ForeignLog`), or the new database is damaged too | a person is asked | a person is asked | a person is asked | a person is asked |
 | Once he was asked, until he answers | nothing is replaced, also after a restart | the same | the same | the same |
 | What starts empty by itself does with the old file | - | keeps it under another name | deletes it | - |
 | `StartEmpty` | keeps the old file under another name | the same | deletes it | keeps it |
 | `DeleteAndStartEmpty` | refused | refused | refused | deletes the old file, and what this recovery had already moved aside |
 | `RestoreSnapshot` | if there is a good one | only if there is a good one from before | the same | the same |
 | `TryAgain` | looks, and replaces nothing that is there | the same | the same | the same |
+| A log beside it that is not its own | is set aside for seven days | the same | the same, but not longer than the database | is set aside for seven days, or deleted with `DeleteAndStartEmpty` |
 | For | preferences, and all that is not listed on the right | data that can be lost but may be worth a look | data that can be lost: the usage figures of applications | the clipboard's history |
 
 - **`AskEachTime` decides nothing in advance.** No look at the file, no restart, and no
@@ -398,7 +508,7 @@ long ones (`canary_deleted_contents_stay_in_the_file`). Only a new file is rid o
 owner decided on 31 December 2026 that deleting one entry of the clipboard need not go that
 far, and that "Wipe everything" starts a new file. The store has no operation for that yet:
 a new file is made only for a database that cannot be opened. And a damaged database that was
-kept aside still holds the text: whoever wipes has to delete the files in
+kept aside still holds the text, and so does a log that was: whoever wipes has to delete the files in
 `health().set_aside` too. The store never opens them again, so the service may.
 
 **Large contents.** `Registration::with_contents()` gives a namespace a private directory
@@ -527,6 +637,25 @@ take the snapshot. Beside these, `processes.rs` kills two processes that answer 
 time, again and again while the database is being replaced: 108 times in every test run with
 a file for each, 72 times in the shared file. The damaged file and the snapshot are there
 afterwards, byte for byte, and what was chosen is finished without another question.
+
+**What "sound" means.** A worker deletes its old transactions, so that the files stay
+small, and keeps the last 2,000. `store-stress` can look for lost ones only among those: in
+a long run a transaction that was lost early and without any other sign is not reported. A
+torn transaction, one that was never committed, damage and a wrong question are reported
+at any time. With `--keep` greater than what a worker commits nothing is deleted, and every
+confirmed transaction is looked for. Then `present` is `committed` and `unsure_kept`
+together in each line that begins with `judged file`.
+
+**Kills while the log begins again** (2 January 2027). With `--aim log` every second kill is
+aimed at a process that empties its log or stores the first change after that, because there
+the note about the log is ahead of the log. Not every one hits, so the run says what the
+killed processes left: `log=emptied, with pages` is a kill during the emptying,
+`log=begun` one in the first change, `log=emptied, empty` came when the emptying was over,
+and `log=ends` missed. The run before this was merged had `--aim log --keep 100000` for 120
+seconds with a file for each, and `--keep 100000` for 40 seconds in the shared file, so that
+it looked at every transaction. The test
+`processes_killed_while_their_logs_begin_again_lose_nothing` is a short form of it and needs
+a hit at both moments.
 
 ### What they cost
 
@@ -762,6 +891,10 @@ log is emptied.
   changes each, in turns, 1 January 2027). That differs by less than the rounds among themselves, half
   of which lie between 3,500 and 5,500 in a file for one namespace. On an SSD under load there
   were 40 to 260 changes a second, and no difference can be seen (`measure_small_changes` in `tests/writer.rs`).
+- The note of how the log ends ("An old log is known by what is in it") costs more than these looks: with it
+  there were 1,222 small changes a second in a file for one namespace, and 1,551 without it (RAM disk, busy
+  machine, tests without optimisation, medians of 20 rounds of 1,000 changes each, in turns, 2 January 2027).
+  That is about 0.17 ms for a change. On an SSD, where a change waits for the disk, no difference can be seen.
 - Uncommitted pages stay in memory (`cache_spill=OFF`), so a transaction has a byte
   limit, 32 MiB by default.
 
@@ -799,7 +932,8 @@ log is emptied.
 - **Import.** Nothing is carried over from the earlier daemons (decided by the owner on 31
   December 2026). The crate never touches their files.
 - **Deleting rejected files.** They pile up until somebody removes them;
-  `health().set_aside` lists them. The exception is a namespace that may keep nothing.
+  `health().set_aside` lists them. The exceptions are a namespace that may keep nothing, and
+  logs, which go after seven days.
 - **The program that copies every namespace into one file.** Wanted if Turso becomes
   reliable there; not now.
 

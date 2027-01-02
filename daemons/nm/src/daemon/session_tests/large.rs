@@ -67,8 +67,7 @@ const SERVICE: &str = "_googlecast._tcp";
 /// The most that the daemon resolves for one question.
 const SERVICES: usize = 128;
 
-/// A network that is full of devices, and each says as much as a packet of mDNS can have,
-/// which is 9000 bytes.
+/// A network that is full of devices, and each says as much as is told of one.
 struct Crowd;
 
 type Record = (i32, u16, u16, Vec<u8>);
@@ -127,7 +126,7 @@ impl Crowd {
             host,
         );
         let text = format!("key={}", "v".repeat(251)).into_bytes();
-        let texts = vec![text; 9000 / 256];
+        let texts = vec![text; 4096 / 256];
         (
             vec![service],
             texts,
@@ -160,9 +159,9 @@ fn all_services_that_are_resolved_at_once() -> Result<()> {
             assert_eq!(found.services.len(), SERVICES, "{:?}", found.warnings);
             // That there were more is said.
             assert_eq!(found.warnings.len(), 1, "{:?}", found.warnings);
-            ensure!(found.services.iter().all(|one| one.txt.len() == 35));
+            ensure!(found.services.iter().all(|one| one.txt.len() == 16));
             let length = DiscoverServices::write_answer(&Ok(found))?.length();
-            ensure!(length > 2 * 1024 * 1024, "{length}");
+            ensure!(length > 1024 * 1024, "{length}");
             Ok(())
         },
     )

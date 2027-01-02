@@ -59,6 +59,12 @@ impl Session<'_> {
         // A plugin has names of its own for its secrets, and this one is asked each time.
         let data = HashMap::from([("gateway-code-flags", "2"), ("password-flags", "2")]);
         settings.insert("vpn".into(), value_map([("data", data.into())])?);
+        // So have two of those of a company network.
+        let flags = [
+            ("password-flags", 2_u32.into()),
+            ("private-key-password-flags", 2_u32.into()),
+        ];
+        settings.insert("802-1x".into(), value_map(flags)?);
         let hints: Vec<_> = hints.iter().map(ToString::to_string).collect();
         let (agent, bus) = self.agent_and_bus()?;
         Ok(tokio::spawn(async move {
@@ -184,6 +190,94 @@ fn an_answer_reaches_networkmanager_and_nobody_else() -> Result<()> {
                 anyhow::bail!("nothing about the saving");
             };
             assert_eq!((request_id, stored), (prompt.request_id, false));
+            Ok(())
+        },
+    )
+}
+
+/// `password` fills the first value of a prompt. An empty one is none, also when a form sends all
+/// of its fields, and what was taken is given to NetworkManager.
+#[test]
+fn a_password_fills_the_value_that_is_empty() -> Result<()> {
+    session(
+        concat!(module_path!(), "::a_password_fills_the_value_that_is_empty"),
+        taking_agents([]),
+        async |session| {
+            let mut peer = session.peer().await?;
+            session.agent(&mut peer).await?;
+            let mut asked = watch(&mut peer).await?;
+            let empty = || Secret::new(String::new());
+            let answered = session.ask(SECURITY, &["psk"], false)?;
+            let prompt = prompt(&mut asked).await?;
+            let blank = SecretProvideParams {
+                password: Some(empty()),
+                values: BTreeMap::from([("psk".into(), empty())]),
+                ..answer(&prompt, false)
+            };
+            let refused = refuse::<ProvideSecret>(&mut peer, &blank).await?;
+            assert_eq!(refused, Refused::Said(NotDelivered::Incomplete));
+            let form = SecretProvideParams {
+                values: blank.values,
+                ..answer(&prompt, false)
+            };
+            let taken = give::<ProvideSecret>(&mut peer, &form).await?;
+            assert_eq!(taken.status, SecretAnswer::Accepted);
+            assert_eq!(psk(&answered.await??).as_deref(), Some(PASSWORD));
+            Ok(())
+        },
+    )
+}
+
+/// The same with more than one value: the password fills only the first of them, and the others
+/// have to be there.
+#[test]
+fn a_password_fills_only_the_first_of_the_values_that_are_empty() -> Result<()> {
+    session(
+        concat!(
+            module_path!(),
+            "::a_password_fills_only_the_first_of_the_values_that_are_empty"
+        ),
+        taking_agents([]),
+        async |session| {
+            let mut peer = session.peer().await?;
+            session.agent(&mut peer).await?;
+            let mut asked = watch(&mut peer).await?;
+            for (setting, first, second) in [
+                ("802-1x", "password", "private-key-password"),
+                ("vpn", "gateway-code", "password"),
+            ] {
+                let answered = session.ask(setting, &[first, second], false)?;
+                let open = prompt(&mut asked).await?;
+                assert_eq!(open.secret_keys, [first, second]);
+                assert_eq!(open.primary_secret_key.as_deref(), Some(first));
+                let form = |one: &str, other: &str| SecretProvideParams {
+                    values: BTreeMap::from([
+                        (first.to_owned(), Secret::new(one.to_owned())),
+                        (second.to_owned(), Secret::new(other.to_owned())),
+                    ]),
+                    ..answer(&open, false)
+                };
+                let refused = refuse::<ProvideSecret>(&mut peer, &form("", "")).await?;
+                assert_eq!(refused, Refused::Said(NotDelivered::Incomplete));
+                let second_value = "synthetic-second";
+                let taken = give::<ProvideSecret>(&mut peer, &form("", second_value)).await?;
+                assert_eq!(taken.status, SecretAnswer::Accepted);
+                let given = answered.await??;
+                let given = |name: &str| {
+                    let setting = &given[setting];
+                    if setting.contains_key("secrets") {
+                        let all = crate::variant::value_string_map(&setting["secrets"])?;
+                        return all.get(name).map(|it| (*it).to_owned());
+                    }
+                    crate::variant::setting::<&str>(setting, name).map(str::to_owned)
+                };
+                assert_eq!(given(first).as_deref(), Some(PASSWORD), "{setting}");
+                assert_eq!(given(second).as_deref(), Some(second_value), "{setting}");
+                let delivered = SecretEvent::Delivered {
+                    request_id: open.request_id.clone(),
+                };
+                assert_eq!(asked.state().await?, delivered);
+            }
             Ok(())
         },
     )

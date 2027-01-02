@@ -35,7 +35,7 @@ rec {
         (root + "/Cargo.lock")
         (manifests "api")
         (manifests "framework")
-        (fileset.difference (manifests "daemons") vendor)
+        (manifests "daemons")
         (manifests "store")
         (manifests "ui")
         (manifests "lenses/tv/crates")

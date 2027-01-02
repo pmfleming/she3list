@@ -6,8 +6,8 @@ supplies immutable configuration, executable paths, packaging inputs and CA trus
 
 ## Development storage
 
-Cleanup is owned by the independent Rust storage-daemon. Use `shelllist storage`
-for inventory and manual cleanup; automatic cleanup defaults to shutdown.
+Cleanup is owned by the independent Rust storage-daemon. Automatic cleanup is off until it
+is switched on there.
 See [development storage](../BUILD-CACHE.md). The update worker retains ownership
 of vendor installations, generations and rollback roots.
 

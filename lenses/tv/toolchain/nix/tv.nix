@@ -1,8 +1,8 @@
 # The lens's own command, built from this repository, so that the checks and CI
 # can run without a Rust toolchain of their own.
 #
-# It is a member of the workspace at the root, whose lock file and Turso patch it
-# needs. The other members are left out, so that editing them builds nothing here.
+# It is a member of the workspace at the root, whose lock file it needs. The other
+# members are left out, so that editing them builds nothing here.
 {
   lib,
   formats,

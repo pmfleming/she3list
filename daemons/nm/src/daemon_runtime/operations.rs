@@ -98,6 +98,8 @@ struct Entry {
     target_ssid: Option<Arc<[u8]>>,
     cancellation: Arc<AtomicBool>,
     timed_out: bool,
+    /// Its NetworkManager has gone, and nobody had cancelled it before.
+    lost: bool,
     /// When its work was over and it had let go of everything.
     ended: Option<Instant>,
 }
@@ -105,6 +107,11 @@ struct Entry {
 impl Entry {
     fn is_of(&self, owner: &str) -> bool {
         self.owner.as_deref() == Some(owner)
+    }
+
+    /// Asks it to end, because what it was asked of has gone.
+    fn lose(&mut self) {
+        self.lost |= !self.cancellation.swap(true, Ordering::AcqRel);
     }
 
     fn cancel(&self) -> Cancelled {
@@ -160,6 +167,7 @@ impl Operations {
             target_ssid: target_ssid.map(Arc::from),
             cancellation: Arc::clone(&operation.cancellation),
             timed_out: false,
+            lost: false,
             ended: None,
         };
         let mut table = self.table();
@@ -202,7 +210,8 @@ impl Operations {
             elapsed_ms: crate::deadline::duration_ms(entry.began.elapsed()),
             revision,
             last,
-            cancellation_requested: entry.cancellation.load(Ordering::Acquire),
+            // One that is lost has the same flag, and nobody asked for that.
+            cancellation_requested: entry.cancellation.load(Ordering::Acquire) && !entry.lost,
             timed_out: entry.timed_out,
         }
     }
@@ -233,14 +242,15 @@ impl Operations {
             .collect()
     }
 
-    /// A connect has had its time. That asks it to end, and does not say that it has.
+    /// A connect has had its time. That asks it to end, and does not say that it has. When it
+    /// was asked to end before, or has lost its NetworkManager, that was first and is told.
     pub(super) fn expire(&self, id: &str) -> Option<Cancelled> {
         let mut table = self.table();
         let entry = table.get_mut(id)?;
         if entry.ended.is_some() || entry.told.is_over() {
             return None;
         }
-        entry.timed_out = true;
+        entry.timed_out |= !entry.cancellation.swap(true, Ordering::AcqRel);
         Some(entry.cancel())
     }
 
@@ -264,9 +274,10 @@ impl Operations {
 
     /// Ends all that began with another NetworkManager than the one that is there now.
     pub(super) fn cancel_unless_with(&self, nm_owner: Option<&str>) {
-        for entry in self.table().values().filter(|entry| entry.ended.is_none()) {
+        let mut table = self.table();
+        for entry in table.values_mut().filter(|entry| entry.ended.is_none()) {
             if Some(entry.nm.destination()) != nm_owner {
-                entry.cancel();
+                entry.lose();
                 entry.nm.wake_waiters();
             }
         }
@@ -349,6 +360,13 @@ impl<S> Operation<S> {
         &self.cancellation
     }
 
+    /// The NetworkManager that it began with has gone before its work began.
+    pub(super) fn lose(&self) {
+        if let Some(entry) = self.operations.table().get_mut(&self.id) {
+            entry.lose();
+        }
+    }
+
     #[cfg(test)]
     pub(crate) fn shared_cancellation(&self) -> Arc<AtomicBool> {
         Arc::clone(&self.cancellation)
@@ -405,13 +423,29 @@ impl Operation<ConnectProgress> {
     /// Its end and a cancellation have one order. When the cancellation was first, a success
     /// that was just found out is none: its link is about to be disconnected, and it may not
     /// open a sign-in page. A failure is none either: what was being ended found nothing more.
-    /// The same holds when NetworkManager is another one by now.
+    /// The same holds when NetworkManager is another one by now, and then nobody cancelled it:
+    /// it is lost. Of the two, the one that was first is told.
     ///
     /// The last revision is for an end. A connect that would need it for anything else has
     /// failed, and is ended: it is never counted from the beginning again, and it never
     /// succeeds without having told so.
     pub(crate) fn step(&self, step: ConnectStep) -> Option<ConnectProgress> {
-        let over = step.is_over();
+        let is_cancelled = matches!(step, ConnectStep::Cancelled { .. });
+        self.tell_step(step.is_over(), is_cancelled, || step)
+    }
+
+    /// The same for one that has failed. `failed` is asked only if that is what is told: it can
+    /// write a ticket into the log, and somebody has to have it.
+    pub(crate) fn fail(&self, failed: impl FnOnce() -> ConnectFailed) -> Option<ConnectProgress> {
+        self.tell_step(true, false, || ConnectStep::Failed(Box::new(failed())))
+    }
+
+    fn tell_step(
+        &self,
+        over: bool,
+        is_cancelled: bool,
+        step: impl FnOnce() -> ConnectStep,
+    ) -> Option<ConnectProgress> {
         // Asks the bus, so not while the table is locked: a cancellation must not wait for it.
         let nm = over.then(|| Some(Arc::clone(&self.operations.table().get(&self.id)?.nm)));
         let lost = nm
@@ -419,13 +453,16 @@ impl Operation<ConnectProgress> {
             .is_some_and(|nm| nm.ensure_current_owner().is_err());
         let table = self.operations.table();
         let entry = table.get(&self.id)?;
-        let ended_first = over && (lost || self.cancellation.load(Ordering::Acquire));
-        let step = if ended_first || matches!(step, ConnectStep::Cancelled { .. }) {
-            ConnectStep::Cancelled {
-                timed_out: entry.timed_out,
-            }
+        let cancelled = self.cancellation.load(Ordering::Acquire) && !entry.lost;
+        let was_first = if !over {
+            None
+        } else if lost && !cancelled || entry.lost {
+            Some(ConnectStep::Lost)
+        } else if cancelled || is_cancelled {
+            let timed_out = entry.timed_out;
+            Some(ConnectStep::Cancelled { timed_out })
         } else {
-            step
+            None
         };
         let mut told = None;
         self.tell.send_if_modified(|now| {
@@ -437,7 +474,7 @@ impl Operation<ConnectProgress> {
                 self.cancellation.store(true, Ordering::Release);
                 told_too_much()
             } else {
-                step
+                was_first.unwrap_or_else(step)
             };
             told = Some(now.clone());
             true

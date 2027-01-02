@@ -51,7 +51,7 @@ impl Nm {
         let active_paths: Vec<OwnedObjectPath> = self
             .root_proxy()
             .get_property("ActiveConnections")
-            .unwrap_or_default();
+            .context("read the active connections")?;
         active_paths
             .iter()
             .filter_map(|path| self.active_connection_summary(path).transpose())
@@ -173,9 +173,14 @@ impl Nm {
         )?;
         let path = object_path(&active.path)?;
         tracing::info!(active = %active.path, id = %active.id, "deactivating NetworkManager connection");
-        self.root_proxy()
-            .call::<_, _, ()>("DeactivateConnection", &(path,))
+        let ended = self
+            .deactivate(&path)
             .with_context(|| format!("DeactivateConnection for {}", active.id))?;
+        if !ended {
+            // The same as when it is asked a moment later.
+            let message = format!("{} had ended already", active.id);
+            return Err(DomainError::not_found(ErrorOperation::Disconnect, message).into());
+        }
         Ok(NetworkDeactivateResult {
             status: DeactivateStatus::Deactivated,
             message: format!("Deactivated {}", active.id),

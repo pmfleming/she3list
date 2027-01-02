@@ -60,6 +60,16 @@ published/stored as cancelled without portal proof; if completion wins, late
 cancellation cannot queue an activation abort. That a terminal state did not arrive
 does not replace the retained outcome with a transport error.
 
+A connect whose NetworkManager goes away or begins anew ends with `Lost`, and not with
+`Cancelled`: nobody cancelled it. A cancellation, the time limit and the loss of NetworkManager
+each ask it to end, and the first of them that the daemon notices gives it its end. So a connect
+that was cancelled, or ran out of time, before NetworkManager went away stays `Cancelled`, and
+`timed_out` is set only when the time limit was the first. While a lost connect lets go,
+`cancellation_requested` and `timed_out` are both false. A wrong
+password that was found by then is remembered when the connect failed or was cancelled, and the
+same password is not tried again at once. Nothing is remembered of a lost connect: a password is
+taken for wrong by how the link ended, and with NetworkManager gone that proves nothing.
+
 Clients can recover after a quiet interval using `operation.status`.
 Only an owned terminal result releases their pending connection state. Unknown
 or failed status reads are not success. Existing transport failure

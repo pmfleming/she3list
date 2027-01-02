@@ -20,7 +20,11 @@ use shelllist_daemon_core::{
     socket::{Refused, Unknown},
 };
 use shelllist_daemon_tokio::frames::refusal;
-use std::{future::Future, path::Path, time::Duration};
+use std::{
+    future::Future,
+    path::{Path, PathBuf},
+    time::Duration,
+};
 use store::{Waiting, Why};
 use tempfile::TempDir;
 
@@ -67,7 +71,7 @@ impl Daemon {
         ));
         let history = Arc::clone(&service.databases.history);
         let unasked = tokio::spawn(super::until_shutdown(
-            history.begin_empty_unasked(),
+            history.answer_unasked(),
             service.stop.subscribe(),
         ));
         let mut tasks = service.background_tasks.lock().unwrap();
@@ -110,7 +114,12 @@ impl Daemon {
     }
 
     async fn record(&self) {
-        let now = now_milliseconds() / 15_000 * 15_000;
+        self.record_ago(0).await;
+    }
+
+    /// A point of so many minutes ago.
+    async fn record_ago(&self, minutes: u64) {
+        let now = now_milliseconds() / 15_000 * 15_000 - minutes * 60_000;
         let mut history = self.service.history.lock().await;
         let usage = ResourceUsage::default();
         let samples = [(EDITOR, &usage)];
@@ -245,7 +254,7 @@ async fn preferences_that_arrive_after_the_first_query_reach_whoever_listens() {
     assert!(without.retrying && without.question.is_none());
     daemon.runs_without_preferences().await;
     daemon.runs_without_a_history().await;
-    let before = daemon.service.revisions().await;
+    let before = *states.borrow_and_update();
     daemon.faults.clear();
     let ready = daemon.until(State::Ready).await;
     assert_eq!(ready, Persistence::ready(None));
@@ -258,6 +267,25 @@ async fn preferences_that_arrive_after_the_first_query_reach_whoever_listens() {
     assert!(daemon.points().await.unwrap() >= 1);
     daemon.set_category("text").await.unwrap();
     assert_eq!(daemon.category().await, "text");
+    daemon.stop().await;
+}
+
+/// A watcher that looks after the second change must not find the number that it knows: what
+/// it has read may be from between the two. And a change that changes nothing is none.
+#[tokio::test]
+async fn a_change_that_is_taken_back_is_told_all_the_same() {
+    let daemon = Daemon::start().await;
+    daemon.set_category("media").await.unwrap();
+    let told = daemon.service.subscribe_state();
+    let before = *told.borrow();
+    daemon.set_category("text").await.unwrap();
+    daemon.set_category("media").await.unwrap();
+    let now = *told.borrow();
+    assert!(now.applications() > before.applications(), "{now:?}");
+    assert!(now.software() > before.software(), "{now:?}");
+    assert_eq!(now.windows(), before.windows());
+    daemon.set_category("media").await.unwrap();
+    assert_eq!(*told.borrow(), now);
     daemon.stop().await;
 }
 
@@ -300,9 +328,9 @@ async fn asks_at_start(problem: Problem) {
     );
     assert!(!question.detail.is_empty() && !broken.detail.is_empty());
     daemon.runs_without_preferences().await;
-    // The history is in a file of its own.
+    // The history is in a file of its own. It has a second point if a minute has begun since.
     daemon.record().await;
-    assert_eq!(daemon.points().await, Ok(1));
+    assert!(matches!(daemon.points().await, Ok(1 | 2)));
     // Nothing has happened to the file.
     let after = std::fs::read(database(daemon.directory.path())).ok();
     assert_eq!(before, after, "nobody chose anything");
@@ -391,9 +419,10 @@ async fn starting_empty_forgets_the_preferences_and_keeps_the_old_file() {
 #[tokio::test]
 async fn trying_again_replaces_nothing_and_takes_a_database_that_was_put_back() {
     let directory = used(true).await;
-    // The last writes may still be in the file beside the database.
+    // The last writes may still be in the file beside the database. That goes first: the store
+    // looks as soon as the database is another one.
     let beside = directory.path().join("she3list.app.db-wal");
-    let sound = [database(directory.path()), beside]
+    let sound = [beside, database(directory.path())]
         .map(|file| (std::fs::read(&file).unwrap_or_default(), file));
     break_file(directory.path(), Problem::Damaged);
     let daemon = Daemon::start_on(directory, Faults::default()).await;
@@ -403,12 +432,17 @@ async fn trying_again_replaces_nothing_and_takes_a_database_that_was_put_back() 
     let still = daemon.until(State::Broken).await.question.unwrap();
     let file = std::fs::read(database(daemon.directory.path())).unwrap();
     assert!(file.starts_with(b"not a database"), "nothing was replaced");
-    // The person puts a copy of their own back and says so.
+    // The person puts a copy of their own back and says so. Each file is whole when it gets its
+    // name, so nobody can see half of one.
     for (data, file) in sound {
-        std::fs::write(file, data).unwrap();
+        let draft = daemon.directory.path().join("draft");
+        std::fs::write(&draft, data).unwrap();
+        std::fs::rename(draft, file).unwrap();
     }
     let reply = daemon.choose(still.id, Choice::TryAgain).await;
-    assert!(reply.is_ok(), "{reply:?}");
+    // The store may have seen that before it heard of it.
+    let seen = reply == Err(Refused::Said(NotChosen::NotBroken));
+    assert!(reply.is_ok() || seen, "{reply:?}");
     daemon.until(State::Ready).await;
     daemon.until_category("browser").await;
     assert_eq!(daemon.points().await, Ok(1));
@@ -464,7 +498,12 @@ async fn a_second_service_is_told_who_owns_the_file_and_takes_it_over() {
     let second = Daemon::start_on(Arc::clone(&first.directory), Faults::default()).await;
     let told = within(async {
         let mut changes = second.service.subscribe_persistence();
-        let owned = |now: &Persistence| now.detail.contains(&std::process::id().to_string());
+        // The history is in a file of its own, which another store opens.
+        let owner = std::process::id().to_string();
+        let owned = |now: &Persistence| {
+            let history = now.parts.first();
+            now.detail.contains(&owner) && history.is_some_and(|it| it.detail.contains(&owner))
+        };
         changes.wait_for(owned).await.unwrap().clone()
     })
     .await;
@@ -726,7 +765,7 @@ async fn a_history_that_cannot_be_opened_is_named_and_refuses_no_preference() {
 }
 
 /// Beyond plain damage the store asks a person, and remembers over a restart that it has.
-/// Nobody is bothered with that about the usage: the daemon answers.
+/// Nobody is bothered with that about the usage: the daemon answers, once the usage is too old.
 #[tokio::test]
 async fn the_daemon_answers_a_question_about_the_history_itself() {
     let directory = used(true).await;
@@ -746,6 +785,7 @@ async fn the_daemon_answers_a_question_about_the_history_itself() {
     let directory = earlier.close().await;
     assert_eq!(files(directory.path(), "apphistory.asked").len(), 1);
     break_history(directory.path());
+    age_history(directory.path(), DAY * 7);
 
     let daemon = Daemon::start_on(directory, Faults::default()).await;
     let mut told = daemon.service.subscribe_persistence();
@@ -766,8 +806,9 @@ async fn the_daemon_answers_a_question_about_the_history_itself() {
     daemon.stop().await;
 }
 
-/// On a disk that damages every file one empty database does not follow the other. The
-/// history is away and the rest works, and it comes back when the disk is sound.
+/// On a disk that damages every file one empty database does not follow the other: the second
+/// one is kept and looked at again and again. The history is away and the rest works, and it
+/// comes back when the disk is sound.
 #[tokio::test]
 async fn a_history_that_is_damaged_every_time_is_not_replaced_all_the_time() {
     let history = Faults::default();
@@ -786,7 +827,7 @@ async fn a_history_that_is_damaged_every_time_is_not_replaced_all_the_time() {
         assert!(told.borrow_and_update().question.is_none());
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
-    assert!((1..=5).contains(&found.len()), "{found:?}");
+    assert_eq!(found.len(), 1, "{found:?}");
     daemon.runs_without_a_history().await;
     daemon.set_category("text").await.unwrap();
     let part = daemon.service.persistence().parts[0].clone();
@@ -798,6 +839,62 @@ async fn a_history_that_is_damaged_every_time_is_not_replaced_all_the_time() {
     daemon.stop().await;
 }
 
+const DAY: Duration = Duration::from_secs(24 * 60 * 60);
+
+/// The history was written last so long ago.
+fn age_history(directory: &Path, age: Duration) {
+    let written = std::time::SystemTime::now() - age;
+    for end in ["db", "db-wal"] {
+        let file = directory.join(format!("she3list.apphistory.{end}"));
+        if let Ok(file) = std::fs::OpenOptions::new().write(true).open(file) {
+            file.set_modified(written).unwrap();
+        }
+    }
+}
+
+/// The engine fails on the file every time, and nobody knows whether anything is wrong with it.
+/// For as long as it may have usage that is still shown it is kept and tried again, and the
+/// daemon says so. When all of that is too old, the history begins empty.
+#[tokio::test]
+async fn a_history_is_given_up_only_when_everything_in_it_is_too_old() {
+    let cases = [
+        (Duration::ZERO, false),
+        (DAY * 7 - Duration::from_secs(600), false),
+        (DAY * 7, true),
+    ];
+    futures::future::join_all(cases.map(|(age, given_up)| async move {
+        let history = Faults::default();
+        let directory = used(true).await;
+        age_history(directory.path(), age);
+        history.always(Fault::CheckPanics);
+        let daemon = Daemon::start_apart(directory, Faults::default(), &history).await;
+        let part = daemon.until_history_is_away("").await;
+        assert!(part.retrying, "{age:?}: {part:?}");
+        longer_than_a_question().await;
+        let storage = Arc::clone(&daemon.service.databases.history);
+        if given_up {
+            within(async {
+                while storage.state().last_recovery.is_none() {
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+            })
+            .await;
+        } else {
+            // Not while the store looks again just now.
+            let part = daemon.until_history_is_away("keeps trying until 20").await;
+            assert_eq!(part.last_recovery, None, "{age:?}: it was given up");
+            assert!(part.retrying, "{age:?}: {part:?}");
+            daemon.runs_without_a_history().await;
+            daemon.set_category("text").await.unwrap();
+        }
+        history.clear();
+        daemon.until(State::Ready).await;
+        assert_eq!(daemon.points().await, Ok(usize::from(!given_up)), "{age:?}");
+        daemon.stop().await;
+    }))
+    .await;
+}
+
 /// It answers for the history only: the preferences wait for the person.
 #[tokio::test]
 async fn the_daemon_never_answers_for_the_preferences() {
@@ -806,7 +903,7 @@ async fn the_daemon_never_answers_for_the_preferences() {
     let daemon = Daemon::start_on(directory, Faults::default()).await;
     let question = daemon.until(State::Broken).await.question.unwrap();
     let storage = Arc::clone(&daemon.service.databases.preferences);
-    within(storage.begin_empty_unasked()).await;
+    within(storage.answer_unasked()).await;
     tokio::time::sleep(Duration::from_millis(500)).await;
     let now = daemon.service.persistence();
     assert_eq!(now.state, State::Broken);
@@ -1099,4 +1196,303 @@ async fn a_change_leaves_the_other_field_as_it_is_stored() {
     let daemon = Daemon::start_on(daemon.stop().await, Faults::default()).await;
     daemon.until_category("browser").await;
     daemon.stop().await;
+}
+
+/// A directory as a killed daemon leaves it, whose log was deleted before the next start: a
+/// point of the history is in its database, and another one was only in the log.
+async fn without_its_log() -> Arc<TempDir> {
+    let directory = with_its_log_away().await;
+    std::fs::remove_file(away(directory.path())).unwrap();
+    directory
+}
+
+/// Where the log of the history is for as long as it is not beside its database.
+fn away(directory: &Path) -> PathBuf {
+    directory.join("away")
+}
+
+fn history_log(directory: &Path) -> PathBuf {
+    directory.join("she3list.apphistory.db-wal")
+}
+
+impl Daemon {
+    /// Leave the files of the history as they are while the daemon uses them.
+    async fn stop_as_if_killed(self) -> Arc<TempDir> {
+        let directory = self.directory.path().to_owned();
+        let killed = ["db", "engine", "written", "db-wal"].map(|end| {
+            let file = directory.join(format!("she3list.apphistory.{end}"));
+            (std::fs::read(&file).unwrap(), file)
+        });
+        assert!(!killed[3].0.is_empty(), "nothing would be missing");
+        let directory = self.stop().await;
+        for (contents, file) in killed {
+            // The same files, as they were before the end put the log into them.
+            std::fs::write(file, contents).unwrap();
+        }
+        directory
+    }
+}
+
+/// The same, and the log is not deleted but moved away.
+async fn with_its_log_away() -> Arc<TempDir> {
+    let daemon = Daemon::start().await;
+    daemon.record_ago(10).await;
+    let daemon = Daemon::start_on(daemon.stop().await, Faults::default()).await;
+    daemon.until(State::Ready).await;
+    daemon.record_ago(5).await;
+    assert_eq!(daemon.points().await, Ok(2), "and it is stored now");
+    let directory = daemon.stop_as_if_killed().await;
+    std::fs::rename(history_log(directory.path()), away(directory.path())).unwrap();
+    directory
+}
+
+impl Daemon {
+    /// Nothing is away and nobody is waited for.
+    async fn until_history_answers(&self) {
+        let storage = &self.service.databases.history;
+        let mut changes = storage.changes().unwrap();
+        let answers = changes.wait_for(|_| storage.ready().is_ok());
+        drop(within(answers).await.unwrap());
+    }
+
+    /// The history goes on without its last changes, and says so. It was never replaced.
+    async fn until_history_went_on(&self) {
+        let mut told = self.service.subscribe_persistence();
+        let went_on = |now: &Persistence| {
+            assert!(now.question.is_none(), "{now:?}");
+            let part = now.parts.first();
+            assert!(part.is_none_or(|it| it.last_recovery.is_none()), "{now:?}");
+            part.is_some_and(|it| it.state == State::Ready && it.detail.contains("are lost"))
+        };
+        within(told.wait_for(went_on)).await.unwrap();
+    }
+}
+
+/// Only the last changes of the usage are gone with the log. The daemon goes on without them
+/// at once, and does not begin empty.
+#[tokio::test]
+async fn a_history_without_its_log_goes_on_without_the_last_changes() {
+    let daemon = Daemon::start_on(without_its_log().await, Faults::default()).await;
+    // Whoever asks in this moment waits for it and is not refused.
+    assert_eq!(daemon.points().await, Ok(1));
+    daemon.until_history_went_on().await;
+    daemon.record().await;
+    assert_eq!(daemon.points().await, Ok(2));
+    // It was said, and there is nothing to ask about at the next start.
+    let daemon = Daemon::start_on(daemon.stop().await, Faults::default()).await;
+    daemon.until(State::Ready).await;
+    assert_eq!(daemon.points().await, Ok(2));
+    assert_eq!(daemon.service.persistence(), Persistence::ready(None));
+    daemon.stop().await;
+}
+
+/// The engine fails on the file first, so that nobody knows that only the log is missing. When
+/// that has passed, the answer is the one for the log, and the wait for the other one is over.
+#[tokio::test]
+async fn a_history_without_its_log_is_kept_when_the_engine_failed_on_it_first() {
+    let history = Faults::default();
+    (0..3).for_each(|_| history.once(Fault::CheckPanics));
+    let directory = without_its_log().await;
+    let daemon = Daemon::start_apart(directory, Faults::default(), &history).await;
+    daemon.until_history_went_on().await;
+    assert_eq!(daemon.points().await, Ok(1));
+    daemon.stop().await;
+}
+
+/// The log comes back when the daemon has gone on without it. It is older than the database by
+/// now and is not read, and what is in it is nowhere else, so it gets another name and stays for
+/// seven days. The daemon says which name and until when, for as long as it is there.
+#[tokio::test]
+async fn a_history_log_that_comes_back_too_late_is_kept_and_named() {
+    for writes in [false, true] {
+        let directory = with_its_log_away().await;
+        let old = std::fs::read(away(directory.path())).unwrap();
+        let daemon = Daemon::start_on(directory, Faults::default()).await;
+        daemon.until_history_went_on().await;
+        if writes {
+            daemon.record().await;
+        }
+        let directory = daemon.stop().await;
+        std::fs::rename(away(directory.path()), history_log(directory.path())).unwrap();
+        let mut daemon = Daemon::start_on(directory, Faults::default()).await;
+        for _ in 0..2 {
+            daemon.until_history_answers().await;
+            assert_eq!(daemon.points().await, Ok(1 + usize::from(writes)));
+            let kept: Vec<_> = files(daemon.directory.path(), "apphistory")
+                .into_iter()
+                .filter(|name| std::fs::read(daemon.directory.path().join(name)).unwrap() == old)
+                .collect();
+            assert_eq!(kept.len(), 1, "{writes}: the old log is gone");
+            daemon.service.settle_persistence().await;
+            let told = daemon.service.persistence();
+            assert_eq!(told.question, None);
+            let part = told.parts.first().expect("something to say");
+            assert_eq!(part.state, State::Ready);
+            assert!(part.detail.contains(&kept[0]), "{part:?}");
+            assert!(part.detail.contains("and then deleted"), "{part:?}");
+            assert_eq!(part.last_recovery, None);
+            daemon = Daemon::start_on(daemon.stop().await, Faults::default()).await;
+        }
+        daemon.stop().await;
+    }
+}
+
+/// The daemon does not wait as it does before it gives a file up: the history is used at once
+/// without that log. So it does if its own log had that name and is gone as well, and if the log
+/// is that of a database that somebody has put another one in the place of. Of that nothing may be
+/// kept, so its log is deleted.
+#[tokio::test]
+async fn a_history_goes_on_at_once_without_a_log_that_is_not_its_own() {
+    for beside in ["an older one", "its own is gone", "another database"] {
+        let mut directory = with_its_log_away().await;
+        let (away, log) = (away(directory.path()), history_log(directory.path()));
+        let old = std::fs::read(&away).unwrap();
+        let rows = if beside == "another database" {
+            let other = used(false).await;
+            break_history(directory.path());
+            let [from, to] =
+                [&other, &directory].map(|it| it.path().join("she3list.apphistory.db"));
+            std::fs::copy(from, to).unwrap();
+            1
+        } else {
+            let daemon = Daemon::start_on(directory, Faults::default()).await;
+            daemon.until_history_went_on().await;
+            daemon.record().await;
+            directory = if beside == "its own is gone" {
+                daemon.stop_as_if_killed().await
+            } else {
+                daemon.stop().await
+            };
+            if beside == "its own is gone" { 1 } else { 2 }
+        };
+        std::fs::rename(&away, &log).unwrap();
+
+        let fixture = Fixture::patient(directory);
+        let unasked = tokio::spawn(Arc::clone(&fixture.storage).answer_unasked());
+        fixture.ready().await;
+        let points = "SELECT timestamp_ms FROM apphistory__resource_points";
+        assert_eq!(fixture.sql(points).await.len(), rows, "{beside}");
+        let state = fixture.storage.state();
+        assert_eq!(state.last_recovery, None, "{beside}");
+        let held: Vec<_> = files(fixture.directory.path(), "apphistory")
+            .into_iter()
+            .filter(|name| std::fs::read(fixture.directory.path().join(name)).unwrap() == old)
+            .collect();
+        if beside == "another database" {
+            assert_eq!(held, [""; 0], "{beside}");
+            assert!(state.detail.contains("is deleted"), "{beside}: {state:?}");
+        } else {
+            assert_eq!(held.len(), 1, "{beside}: {held:?}");
+            assert!(state.detail.contains(&held[0]), "{beside}: {state:?}");
+        }
+        unasked.abort();
+    }
+}
+
+/// The history is damaged, and the log of the one before is still beside it. The daemon answers
+/// that question at once, and only then the store finds the damage. By itself it would begin an
+/// empty history, but somebody has answered, so it asks. The daemon gives the answer that it
+/// has for damage: nothing in such a file can be shown, so there is nothing to wait for. Also if
+/// it ended in between.
+#[tokio::test]
+async fn a_damaged_history_begins_empty_also_if_an_old_log_is_found_first() {
+    for restarts in [false, true] {
+        let directory = with_its_log_away().await;
+        break_history(directory.path());
+        std::fs::rename(away(directory.path()), history_log(directory.path())).unwrap();
+        let mut fixture = Fixture::patient(directory);
+        if restarts {
+            let namespace = fixture.namespace().clone();
+            within(async {
+                while namespace.broken().is_none() {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await;
+            let found = namespace.broken().unwrap();
+            assert_eq!(found.problem, store::Problem::ForeignLog);
+            assert!(namespace.go_on_without_log(found.found_ms).await.is_err());
+            let found = namespace.broken().unwrap();
+            assert_eq!(found.problem, store::Problem::Damaged);
+            fixture.storage.shutdown(LONG).await;
+            fixture = Fixture::with(Arc::clone(&fixture.directory), Faults::default());
+        }
+        let unasked = tokio::spawn(Arc::clone(&fixture.storage).answer_unasked());
+        fixture.ready().await;
+        let points = "SELECT timestamp_ms FROM apphistory__resource_points";
+        assert_eq!(fixture.sql(points).await.len(), 0, "{restarts}");
+        let recovery = fixture.storage.state().last_recovery;
+        assert_eq!(recovery.expect("it was replaced").kept, [""; 0]);
+        unasked.abort();
+    }
+}
+
+/// The engine fails on the file until the daemon gives it up, and the store looks at it only
+/// once more before it would delete it. By then the engine works, and only the log is missing.
+/// That is another question, and it has another answer.
+#[tokio::test]
+async fn a_history_is_not_given_up_if_the_last_look_finds_only_its_log_missing() {
+    let directory = without_its_log().await;
+    age_history(directory.path(), DAY * 7);
+    let history = Faults::default();
+    (0..3).for_each(|_| history.once(Fault::CheckPanics));
+    let mut slow = config(directory.path()).with_faults(&history);
+    // No look between the question and the answer.
+    slow.retry = Duration::from_secs(60);
+    let fixture = Fixture::history(slow, directory);
+    let unasked = tokio::spawn(Arc::clone(&fixture.storage).answer_unasked());
+    fixture.ready().await;
+    let rows = "SELECT timestamp_ms FROM apphistory__resource_points";
+    assert_eq!(fixture.sql(rows).await.len(), 1, "a sound history is gone");
+    let state = fixture.storage.state();
+    assert_eq!(state.last_recovery, None);
+    assert!(state.detail.contains("are lost"), "{state:?}");
+    unasked.abort();
+}
+
+/// Somebody has made a directory in the place of a file that the engine makes. The history is
+/// away until it is gone, for however long. It is not given up, and neither is what is in there.
+#[tokio::test]
+async fn a_directory_beside_the_history_costs_nothing() {
+    let directory = used(false).await;
+    let place = directory.path().join("she3list.apphistory.db-tshm");
+    std::fs::create_dir(&place).unwrap();
+    std::fs::write(place.join("letter"), "a letter").unwrap();
+    let daemon = Daemon::start_on(directory, Faults::default()).await;
+    let part = daemon.until_history_is_away("directory").await;
+    assert!(part.retrying, "{part:?}");
+    longer_than_a_question().await;
+    daemon.runs_without_a_history().await;
+    let letter = std::fs::read_to_string(place.join("letter"));
+    assert_eq!(letter.unwrap(), "a letter");
+    std::fs::remove_dir_all(place).unwrap();
+    daemon.until_history_answers().await;
+    assert_eq!(daemon.points().await, Ok(1));
+    assert_eq!(
+        daemon.service.databases.history.state(),
+        Persistence::ready(None)
+    );
+    daemon.stop().await;
+}
+
+/// The log is back just before the daemon goes on without it. So nothing is lost, and nobody is
+/// told that something was.
+#[tokio::test]
+async fn nothing_is_called_lost_if_the_log_came_back_in_time() {
+    let directory = with_its_log_away().await;
+    let mut slow = config(directory.path());
+    // The store does not see by itself that the log is back.
+    slow.retry = Duration::from_secs(60);
+    let fixture = Fixture::history(slow, Arc::clone(&directory));
+    let mut changes = fixture.storage.changes().unwrap();
+    within(changes.wait_for(|_| fixture.storage.is_asked_about()))
+        .await
+        .unwrap();
+    std::fs::rename(away(directory.path()), history_log(directory.path())).unwrap();
+    let unasked = tokio::spawn(Arc::clone(&fixture.storage).answer_unasked());
+    fixture.ready().await;
+    let rows = "SELECT timestamp_ms FROM apphistory__resource_points";
+    assert_eq!(fixture.sql(rows).await.len(), 2);
+    assert_eq!(fixture.storage.state(), Persistence::ready(None));
+    unasked.abort();
 }

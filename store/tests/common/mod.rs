@@ -88,20 +88,33 @@ pub fn fold(path: &Path) {
 }
 
 /// End a store and leave its database as it is after a kill: with the log that an
-/// orderly end would have emptied, and without the note that it was. Both are still the
-/// same files.
+/// orderly end would have emptied, and without the notes that it was. All are still the
+/// same files, and were written last when the store wrote them.
 pub async fn end_as_if_killed(store: Store, main: &Path) {
-    let engine = main.with_extension("engine");
+    let log = std::fs::metadata(format!("{}-wal", main.display())).unwrap();
+    assert!(log.len() > 0, "there is something in the log");
+    end_as_if_killed_idle(store, main).await;
+}
+
+/// The same, also if nothing was written since the database was opened.
+pub async fn end_as_if_killed_idle(store: Store, main: &Path) {
     let files = [
         main.to_owned(),
         format!("{}-wal", main.display()).into(),
-        engine,
+        main.with_extension("engine"),
+        main.with_extension("written"),
     ];
-    let left = files.each_ref().map(|path| std::fs::read(path).unwrap());
-    assert!(!left[1].is_empty(), "there is something in the log");
+    let left = files.each_ref().map(|path| {
+        let written = std::fs::metadata(path).ok()?.modified().ok()?;
+        Some((std::fs::read(path).unwrap(), written))
+    });
     assert!(store.shutdown(SOON).await);
-    for (path, contents) in files.iter().zip(left) {
-        std::fs::write(path, contents).unwrap();
+    for (path, left) in files.iter().zip(left) {
+        if let Some((contents, written)) = left {
+            std::fs::write(path, contents).unwrap();
+            let file = std::fs::File::options().write(true).open(path).unwrap();
+            file.set_modified(written).unwrap();
+        }
     }
 }
 
@@ -174,6 +187,16 @@ pub async fn choose(store: &Store, name: &str, request: Request) -> Ready {
 pub async fn add(ready: &Ready, name: &str, body: &str) -> Result<(), store::WriteError> {
     let statement = sql!(format!("INSERT INTO {name}__notes(body) VALUES (?1)"), body);
     ready.write(vec![statement]).await.map(drop)
+}
+
+/// Store many rows in several transactions. On a busy computer a single one with all of them
+/// may take longer than a transaction is allowed to (1 s).
+pub async fn add_many(ready: &Ready, name: &str, bodies: impl Iterator<Item = String>) {
+    let insert = format!("INSERT INTO {name}__notes(body) VALUES (?1)");
+    let rows: Vec<_> = bodies.map(|body| sql!(insert.clone(), body)).collect();
+    for part in rows.chunks(50) {
+        ready.write(part.to_vec()).await.expect("store rows");
+    }
 }
 
 pub async fn bodies(ready: &Ready, name: &str) -> Vec<String> {

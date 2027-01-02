@@ -4,13 +4,15 @@ use std::sync::{
 };
 use std::time::Duration;
 
+use nm_api::model::DiscoverySnapshot;
 use tokio::time::Instant;
 use zbus::Proxy;
 
 use super::super::{
-    AF_INET, AddressFamily, DISCOVERY_TIMEOUT, DNS_CLASS_IN, DNS_TYPE_PTR, MAX_DISCOVERY_INSTANCES,
-    MDNS_IPV4, RESOLVED_INTERFACE, RESOLVED_PATH, ResolveRecordReply, ResolveServiceReply,
-    ServiceQuery, browse_instances, ptr_instance, resolve_instances, resolve_with_proxy,
+    AF_INET, AddressFamily, DISCOVERY_TIMEOUT, DNS_CLASS_IN, DNS_TYPE_PTR, Heard,
+    MAX_DISCOVERY_INSTANCES, MDNS_IPV4, RESOLVED_INTERFACE, RESOLVED_PATH, ResolveRecordReply,
+    ResolveServiceReply, ServiceQuery, browse_instances, ptr_instance, resolve_instances,
+    resolve_with_proxy,
 };
 use crate::error::{ErrorCode, ErrorOperation, ErrorReport};
 use crate::test_support::TestPeer;
@@ -175,6 +177,111 @@ fn browse_limits_unique_targets_and_rejects_truncated_records() -> anyhow::Resul
     Ok(())
 }
 
+/// A device that says more than a device has to say: how many there are, how many places each
+/// gives for its service, and the one-letter strings that it adds to each.
+struct Talker {
+    instances: usize,
+    places: usize,
+    texts: usize,
+}
+
+#[zbus::interface(name = "org.freedesktop.resolve1.Manager")]
+impl Talker {
+    fn resolve_record(
+        &self,
+        _interface: i32,
+        _name: &str,
+        class: u16,
+        kind: u16,
+        flags: u64,
+    ) -> ResolveRecordReply {
+        let record = |number| (3, class, kind, ptr(&format!("Device {number}")));
+        ((0..self.instances).map(record).collect(), flags)
+    }
+
+    fn resolve_service(
+        &self,
+        interface: i32,
+        instance: &str,
+        kind: &str,
+        domain: &str,
+        _family: i32,
+        flags: u64,
+    ) -> ResolveServiceReply {
+        let host = || String::from("talker.local");
+        let address = (interface, AF_INET, vec![192, 0, 2, 1]);
+        let place = (0, 0, 8009, host(), vec![address], host());
+        (
+            vec![place; self.places],
+            vec![b"x".to_vec(); self.texts],
+            instance.into(),
+            kind.into(),
+            domain.into(),
+            flags,
+        )
+    }
+}
+
+fn hear(talker: Talker) -> anyhow::Result<DiscoverySnapshot> {
+    let runtime = tokio::runtime::Runtime::new()?;
+    let _entered = runtime.enter();
+    let peer = TestPeer::new(":1.0", ":1.1");
+    peer.server.object_server().at(RESOLVED_PATH, talker)?;
+    runtime.block_on(async {
+        let client = peer.client.inner();
+        let proxy = Proxy::new(client, ":1.0", RESOLVED_PATH, RESOLVED_INTERFACE).await?;
+        let query = ServiceQuery::new("_googlecast._tcp".into(), None, None, AddressFamily::Any)?;
+        resolve_with_proxy(&proxy, &query, Instant::now() + DISCOVERY_TIMEOUT).await
+    })
+}
+
+/// What one packet says is copied for each place that it names, so a small packet could become
+/// a large answer.
+#[test]
+fn a_device_that_says_too_much_is_cut_short() -> anyhow::Result<()> {
+    crate::test_support::workflows::isolated(
+        concat!(module_path!(), "::a_device_that_says_too_much_is_cut_short"),
+        || {
+            let heard = hear(Talker {
+                instances: 1,
+                places: 225,
+                texts: 4_500,
+            })?;
+            assert_eq!(heard.services.len(), 8);
+            let bytes = heard.services[0]
+                .txt
+                .iter()
+                .map(|one| one.raw_hex.len() / 2 + 1);
+            assert_eq!(bytes.sum::<usize>(), 4096);
+            assert_eq!(heard.warnings.len(), 2, "{:?}", heard.warnings);
+            Ok(())
+        },
+    )
+}
+
+/// Many of them, each within what one may say. Those that were heard first are told.
+#[test]
+fn a_network_that_says_too_much_is_cut_short() -> anyhow::Result<()> {
+    crate::test_support::workflows::isolated(
+        concat!(
+            module_path!(),
+            "::a_network_that_says_too_much_is_cut_short"
+        ),
+        || {
+            let (instances, places) = (40, 8);
+            let heard = hear(Talker {
+                instances,
+                places,
+                texts: 2048,
+            })?;
+            let told = heard.services.len();
+            assert!((places..instances * places).contains(&told), "{told}");
+            assert_eq!(heard.warnings.len(), 1, "{:?}", heard.warnings);
+            Ok(())
+        },
+    )
+}
+
 #[test]
 fn browsing_is_link_scoped_mdns_only_and_reports_resolver_failures_and_deadlines()
 -> anyhow::Result<()> {
@@ -249,16 +356,17 @@ fn run_browsing_test() {
             "reject unexpected links from resolver"
         );
 
-        let mut warnings = Vec::new();
-        let (partial, _) = resolve_instances(
+        let mut heard = Heard::default();
+        resolve_instances(
             &proxy,
             &query,
             vec![(3, "slow".into()), (4, "Living Room".into())],
             0,
-            &mut warnings,
+            &mut heard,
             Instant::now() + Duration::from_millis(100),
         )
         .await;
+        let (partial, warnings) = (heard.services, heard.warnings);
         assert_eq!(
             partial.len(),
             1,

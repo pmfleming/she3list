@@ -150,7 +150,7 @@ impl ApplicationService {
         *read_from = ready.opening();
         if changed {
             // The shell shows defaults until it hears of this.
-            self.publish_state().await;
+            tell(&self.state_changes, |now| &mut now.settings);
         }
         Ok(ready)
     }
@@ -175,6 +175,7 @@ impl ApplicationService {
         let memory = Arc::clone(&self.settings);
         let catalog = Arc::clone(&*self.catalog.read().await);
         let revision = Arc::clone(&self.software_revision);
+        let changes = self.state_changes.clone();
         // In a task of its own: a caller that goes away must not leave a preference on
         // disk that memory does not know.
         tokio::spawn(async move {
@@ -187,11 +188,18 @@ impl ApplicationService {
                     other => not_saved(other),
                 })?;
             let mut held = software.lock().await;
-            if let Some(cache) = held.as_mut() {
-                let snapshot = cache.current(&catalog, &next);
-                revision.store(snapshot.revision, Ordering::Release);
-            }
+            let software_changed = held.as_mut().is_some_and(|cache| {
+                let now = cache.current(&catalog, &next).revision;
+                revision.swap(now, Ordering::AcqRel) != now
+            });
+            let settings_changed = memory.read().await.revision != next.revision;
             *memory.write().await = Arc::new(next);
+            if settings_changed {
+                tell(&changes, |now| &mut now.settings);
+            }
+            if software_changed {
+                tell(&changes, |now| &mut now.catalog);
+            }
             Ok::<_, anyhow::Error>(())
         })
         .await??;
