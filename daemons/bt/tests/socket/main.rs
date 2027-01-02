@@ -82,13 +82,10 @@ impl Story {
 
     /// Returns when the daemon lets somebody in. BlueZ holds these methods.
     async fn starts(held: &[&'static str]) -> Self {
-        Self::starts_on(Bus::new(), held).await
-    }
-
-    async fn starts_on(bus: Bus, held: &[&'static str]) -> Self {
         let files = tempfile::tempdir().unwrap();
         std::fs::set_permissions(files.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
         let home = files.path().canonicalize().unwrap();
+        let bus = Bus::new();
         let radio = Radio {
             connects: Arc::new(Mutex::new(Connects::Well)),
             agent: Arc::default(),

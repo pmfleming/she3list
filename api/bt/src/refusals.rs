@@ -47,8 +47,8 @@ pub enum Trouble {
     KeyLocked,
     /// The daemon knows no public key for this model.
     NoMetadata,
-    /// The keyring is not there, or does not answer. A new key has nowhere to go, and nobody can say
-    /// whether it has one of this device. Nothing was given to the device, and it was not removed.
+    /// There is no keyring: a new key has nowhere to go, and one that it has cannot be deleted.
+    /// Nothing was given to the device, and it was not removed.
     KeyringAway,
     /// The same with a keyring that is locked. Open it, and try again.
     KeyringLocked,

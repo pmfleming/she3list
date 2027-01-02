@@ -26,12 +26,11 @@ const EPHEMERAL_LIMIT: usize = 4096;
 /// What the daemon knows of a device and the keyring.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum KeyNote {
-    /// The keyring has an account key of it, or may have one that it took without a word.
+    /// The keyring has an account key of it.
     HasOne,
     /// It has none: the keyring was open and had none, or the device is new and had no time to
     /// get one.
     HasNone,
-    /// Nothing was noted, as in a file from before there were such notes.
     NotKnown,
 }
 
