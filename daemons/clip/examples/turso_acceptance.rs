@@ -430,15 +430,13 @@ async fn give_keyboard(sandbox: &Sandbox) -> Result<Process> {
     struct Keyboard {
         name: String,
     }
-    let hyprctl = tool("hyprctl")?;
     // It has just the keys that it is to press: those that are sent in this rehearsal. It never
     // presses them itself, because it waits for a day before the first.
     let keys = ["-s", "86400000", "-k", "v", "-k", "Return", "-k", "Escape"];
     let keyboard = sandbox.spawn("keyboard", &tool("wtype")?, &keys, None)?;
     let begun = Instant::now();
     loop {
-        let devices = sandbox.run(&hyprctl, &["-j", "devices"], &[])?;
-        let devices: Devices = serde_json::from_slice(&devices)?;
+        let devices: Devices = hyprland(sandbox, "devices")?;
         if devices.keyboards.iter().any(|it| it.name.contains("wtype")) {
             return Ok(keyboard);
         }
