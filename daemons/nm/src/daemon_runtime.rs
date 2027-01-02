@@ -857,6 +857,76 @@ mod tests {
         )
     }
 
+    /// A person, the time limit and a NetworkManager that goes away can all ask a connect to
+    /// end. The first of them is told, while it lets go and as its end.
+    #[test]
+    fn whoever_asked_first_is_the_end_of_a_connect() -> anyhow::Result<()> {
+        crate::test_support::workflows::isolated(
+            concat!(
+                module_path!(),
+                "::whoever_asked_first_is_the_end_of_a_connect"
+            ),
+            || {
+                type Ask = fn(&DaemonRuntime, &str);
+                let person: Ask = |runtime, id| assert!(runtime.cancel(id, "owner"));
+                let time: Ask = |runtime, id| {
+                    runtime.operations().expire(id);
+                };
+                let gone: Ask = |runtime, _| runtime.operations().cancel_unless_with(None);
+                let cancelled = |timed_out| ConnectStep::Cancelled { timed_out };
+                let fake = FakeNm::new([], false)?;
+                let runtime = DaemonRuntime::start(fake.nm, tokio::runtime::Handle::current())?;
+                let mut wrong = Vec::new();
+                for (first, second, asked, end) in [
+                    (person, time, (true, false), cancelled(false)),
+                    (person, gone, (true, false), cancelled(false)),
+                    (time, person, (true, true), cancelled(true)),
+                    (time, gone, (true, true), cancelled(true)),
+                    (gone, person, (false, false), ConnectStep::Lost),
+                    (gone, time, (false, false), ConnectStep::Lost),
+                ] {
+                    let (release, wait) = mpsc::channel::<()>();
+                    let id = runtime.start_connect(
+                        "owner",
+                        vec![],
+                        connect_begun(),
+                        move |_, operation| {
+                            operation.step(connect_verifying());
+                            let _ = wait.recv_timeout(Duration::from_secs(5));
+                            operation.step(connect_failed());
+                        },
+                    )?;
+                    let status = || runtime.operations().status(&id, "owner");
+                    wait_until(
+                        || matches!(status(), RequestStatus::Running { revision, .. } if revision.get() == 2),
+                    );
+                    first(&runtime, &id);
+                    second(&runtime, &id);
+                    let RequestStatus::Running {
+                        cancellation_requested,
+                        timed_out,
+                        ..
+                    } = status()
+                    else {
+                        panic!("{:?}", status())
+                    };
+                    release.send(())?;
+                    wait_until(|| matches!(status(), RequestStatus::Finished { .. }));
+                    let RequestStatus::Finished { outcome, .. } = status() else {
+                        unreachable!("it was seen just now")
+                    };
+                    let told = ((cancellation_requested, timed_out), outcome.step);
+                    if told != (asked, end.clone()) {
+                        wrong.push(format!("{told:?} instead of {asked:?}, {end:?}"));
+                    }
+                }
+                tokio::runtime::Handle::current().block_on(runtime.shutdown());
+                assert!(wrong.is_empty(), "{wrong:#?}");
+                Ok(())
+            },
+        )
+    }
+
     /// Nobody tells so much. If it came to that, a success that could not be told were none.
     #[test]
     fn a_connect_without_revisions_for_more_has_failed() -> anyhow::Result<()> {
