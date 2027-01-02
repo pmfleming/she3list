@@ -25,7 +25,7 @@ pub fn state() -> State {
             doing: Doing::Cleanup,
             begun_by: BegunBy::Schedule,
         }),
-        error: Some("Cleanup finished, but its history was not saved".into()),
+        error: Some("The cleanup went through, but its record was not saved".into()),
         policy: policy(),
         switched_off: Some("The saved policy cannot be read".into()),
         live: Some(Space {
@@ -48,7 +48,11 @@ pub fn state() -> State {
             waits_for: WaitsFor::Unpinning,
         }],
         leftovers_left_out: 15,
-        no_reserve: Some("Too little room is kept: reserve/3 is not the daemon's".into()),
+        no_reserve: Some(
+            "Too little room is kept for cleaning a full disk: \
+             /home/user/.local/state/she3list-storage/reserve/3 is not the daemon's"
+                .into(),
+        ),
         advisories: vec![Advisory {
             about: About::NixGcRoots(RootsIn::Workspace),
             count: 21,
