@@ -257,7 +257,13 @@ fn a_connect_ends_with_its_connection() -> Result<()> {
             assert_eq!(refused, Refused::Said(Problem::AlreadyConnecting));
             ensure!(session.state().deactivated.is_empty());
             drop(peer);
-            until("the end", || !session.state().deactivated.is_empty()).await?;
+            // The one who ends it is the cancellation or the connect itself, which takes the
+            // profile it made away. Whichever comes first leaves nothing for the other to find.
+            until("the end", || {
+                let state = session.state();
+                !state.deactivated.is_empty() || state.deleted == 1
+            })
+            .await?;
             give::<Connectivity>(&mut other, &()).await?;
             assert_eq!(session.state().activations.len(), 1);
             Ok(())
