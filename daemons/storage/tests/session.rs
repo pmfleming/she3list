@@ -3,6 +3,8 @@
 #[path = "../../../framework/crates/shelllist-daemon-tokio/tests/support/peer.rs"]
 #[expect(dead_code, reason = "this daemon has no stream")]
 mod peer;
+#[path = "support/systemd.rs"]
+mod systemd;
 
 use anyhow::{Context as _, Result, ensure};
 use peer::PATIENCE;
@@ -32,6 +34,8 @@ use storage_api::{
     storage::{Cancel, Clean, History, Inventory, Scan, SetPolicy, State as GetState},
 };
 use storage_daemon::model::{Config, Snapshot, now};
+
+use systemd::{Says, Systemd};
 
 type Peer = peer::Peer<StorageDaemon>;
 
@@ -158,6 +162,10 @@ impl Home {
             .env("PATH", std::env::join_paths(paths).unwrap())
             .env("HOME", &self.config.home)
             .env("XDG_RUNTIME_DIR", self.path("run"))
+            .env(
+                "DBUS_SESSION_BUS_ADDRESS",
+                format!("unix:path={}", self.bus().display()),
+            )
             .env("STORAGE_DAEMON_CONFIG", self.path("config.json"))
             .env_remove("RUST_LOG")
             .stdin(Stdio::null());
@@ -270,6 +278,15 @@ impl Home {
         let log = fs::File::options().create(true).append(true).open(path)?;
         let mut command = self.command(None);
         Ok(Process(command.stdout(Stdio::null()).stderr(log).spawn()?))
+    }
+
+    /// Where the session bus is, if there is one.
+    fn bus(&self) -> PathBuf {
+        self.path("run/bus")
+    }
+
+    async fn systemd(&self, says: Says) -> Result<Systemd> {
+        Systemd::start(&self.bus(), says).await
     }
 
     fn socket(&self) -> PathBuf {
@@ -632,6 +649,7 @@ async fn a_stop_during_a_cleanup_ends_it_and_begins_no_other_one() -> Result<()>
     end(daemon).await?;
     assert_eq!(home.left_of_agent_session()?, left);
     // The next end that may clean finishes it.
+    let _systemd = home.systemd(Says::Job(Some("stop"))).await?;
     let (daemon, mut peer) = home.start().await?;
     peer.call::<SetPolicy>(&armed).await?.unwrap();
     end(daemon).await?;
@@ -910,9 +928,51 @@ async fn a_daemon_that_goes_away_ends_its_work_and_answers_what_it_was_asked() -
     Ok(())
 }
 
+/// A daemon that is switched on for the end of the session, with something to look at then.
+async fn armed(home: &Home) -> Result<Process> {
+    let (daemon, mut peer) = home.start().await?;
+    measured(home, &mut peer).await?;
+    let armed = Policy {
+        shutdown_enabled: true,
+        ..Policy::default()
+    };
+    assert_eq!(peer.call::<SetPolicy>(&armed).await?, Ok(armed));
+    Ok(daemon)
+}
+
+#[tokio::test]
+async fn a_daemon_that_is_stopped_while_the_session_goes_on_does_not_clean() -> Result<()> {
+    // A person stops the unit, or starts it anew; somebody starts the session's own target
+    // anew; it is not known, or it is not said in time.
+    let home = Home::new()?;
+    for says in [
+        Says::Job(None),
+        Says::Job(Some("restart")),
+        Says::Job(Some("start")),
+        Says::Job(Some("")),
+        Says::Unknown,
+        Says::Nothing,
+    ] {
+        let _systemd = home.systemd(says).await?;
+        end(armed(&home).await?).await?;
+        assert_eq!(home.history()?, [], "{says:?}");
+    }
+    // The same daemon does it at the end. Without a bus nobody can say so.
+    let systemd = home.systemd(Says::Job(Some("stop"))).await?;
+    end(armed(&home).await?).await?;
+    assert_eq!(home.history()?.len(), 1);
+    drop(systemd);
+    end(armed(&home).await?).await?;
+    fs::remove_file(home.bus())?;
+    end(armed(&home).await?).await?;
+    assert_eq!(home.history()?.len(), 1);
+    Ok(())
+}
+
 #[tokio::test]
 async fn the_end_of_the_session_cleans_when_it_is_switched_on_and_not_otherwise() -> Result<()> {
     let home = Home::new()?;
+    let _systemd = home.systemd(Says::Job(Some("stop"))).await?;
     let (daemon, mut peer) = home.start().await?;
     peer.call::<Scan>(&()).await?.unwrap();
     settled(&mut peer).await?;

@@ -22,7 +22,10 @@
       ../../api/storage
     ];
     nativeBuildInputs = [ pkgs.makeWrapper ];
-    nativeCheckInputs = [ pkgs.git ];
+    nativeCheckInputs = [
+      pkgs.dbus
+      pkgs.git
+    ];
     postFixup = ''
       wrapProgram $out/bin/storage-daemon --prefix PATH : ${pkgs.lib.makeBinPath [ pkgs.git ]}
     '';

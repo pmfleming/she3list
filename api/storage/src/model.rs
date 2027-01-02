@@ -100,7 +100,8 @@ pub struct Space {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Policy {
-    /// Clean when the session ends.
+    /// Clean when the session ends: the person logs out or turns the machine off. Not when
+    /// only the daemon is stopped or started anew, and not when it cannot tell.
     pub shutdown_enabled: bool,
     /// Clean during the session, when space is low and as housekeeping.
     pub auto_enabled: bool,

@@ -17,6 +17,7 @@ mod caches;
 mod clean;
 mod course;
 mod daemon;
+mod ending;
 pub mod model;
 pub mod report;
 mod scan;

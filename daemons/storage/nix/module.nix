@@ -58,9 +58,8 @@ in
       wantedBy = [ "graphical-session.target" ];
       partOf = [ "graphical-session.target" ];
       after = [ "graphical-session.target" ];
-      # A switch restarts the units of a user that have changed. This one may be
-      # armed: it cleans when it is stopped, and an upgrade is not the end of a
-      # session. The new version begins with the next session.
+      # A switch restarts the units of a user that have changed, and this one may be
+      # in the middle of a cleanup. The new version begins with the next session.
       restartIfChanged = false;
       stopIfChanged = false;
       environment.STORAGE_DAEMON_CONFIG = "/etc/storage-daemon.json";
@@ -76,8 +75,8 @@ in
         RestartSec = 2;
         RestartSteps = 4;
         RestartMaxDelaySec = 30;
-        # When it is stopped it ends its work, and then cleans for up to 45
-        # seconds if the owner has switched that on.
+        # When it is stopped it ends its work. If the session ends, and the owner
+        # has switched that on, it then cleans for up to 45 seconds.
         TimeoutStopSec = "60s";
       };
     };

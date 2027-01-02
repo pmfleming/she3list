@@ -42,7 +42,7 @@ assert daemon.unitConfig.StartLimitIntervalSec == 0;
 assert daemon.serviceConfig.Restart == "on-failure";
 assert daemon.serviceConfig.RestartSteps == 4;
 assert !(daemon.serviceConfig ? BusName);
-# No switch stops it, which would clean when that is switched on.
+# No switch stops it, perhaps in the middle of a cleanup.
 assert !daemon.restartIfChanged && !daemon.stopIfChanged;
 assert nixpkgs.lib.hasInfix "X-RestartIfChanged=false" (
   host.systemd.user.units."storage-daemon.service".text
