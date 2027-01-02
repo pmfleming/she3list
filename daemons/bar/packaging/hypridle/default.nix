@@ -5,5 +5,9 @@ package: package.overrideAttrs (old: {
   postPatch = (old.postPatch or "") + ''
     cp ${./hypridle-ready.hpp} src/helpers/ShelllistReady.hpp
     cp ${./hypridle-control.cpp} src/core/ShelllistIdle.cpp
+    # What it tells systemd, tried without a session.
+    $CXX -std=c++23 -I src/helpers ${./hypridle-ready-test.cpp} -o ready-test
+    ./ready-test
+    rm ready-test notify
   '';
 })

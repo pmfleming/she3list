@@ -16,6 +16,11 @@ cycles. Hypridle 0.1.7 otherwise looks up a default configuration even with an
 explicit config, failing on clean machines. The integration test starts with an
 empty isolated home/config directory and validates the native readiness message.
 
+It also tells systemd after a healthy minute that the next failure counts as the first
+(`RESTART_RESET=1`, see `daemons/README.md`), and keeps the address of systemd from what it
+starts. `hypridle-ready-test.cpp` tries this with a made-up time when the package is built, and
+the integration test waits for the real minute.
+
 Run from the development shell:
 
 ```sh

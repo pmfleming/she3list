@@ -210,6 +210,7 @@ async fn native_control_preserves_cookies_and_base_listeners_and_cancels_activit
     let ready = tokio::net::UnixDatagram::bind(dir.path().join("notify")).unwrap();
     let log_path = dir.path().join("hypridle.log");
     let log = std::fs::File::create(&log_path).unwrap();
+    let started = std::time::Instant::now();
     let mut idle_process = Child(
         std::process::Command::new(executable)
             .arg("--config")
@@ -324,4 +325,14 @@ async fn native_control_preserves_cookies_and_base_listeners_and_cancels_activit
             .filter(|(ms, _)| *ms == 45 * 60000)
             .all(|(_, n)| !n.is_alive())
     );
+
+    // After a minute its next failure counts as the first. It looks every five seconds.
+    let told = tokio::time::timeout(Duration::from_secs(80), ready.recv(&mut buf)).await;
+    let length = told
+        .expect("systemd was told of the healthy minute")
+        .unwrap();
+    assert_eq!(&buf[..length], b"RESTART_RESET=1");
+    assert!(started.elapsed() >= Duration::from_secs(60));
+    let again = tokio::time::timeout(Duration::from_secs(6), ready.recv(&mut buf)).await;
+    assert!(again.is_err(), "told twice");
 }

@@ -7,8 +7,8 @@
  #include "../helpers/Log.hpp"
  #include "../config/ConfigManager.hpp"
  #include "csignal"
-@@ -139,6 +140,20 @@
-     setupDBUS();
+@@ -140,6 +141,20 @@
+     setupShelllistControl();
      if (m_inhibitSleepBehavior != SLEEP_INHIBIT_NONE)
          inhibitSleep();
 +
@@ -28,6 +28,16 @@
      enterEventLoop();
  }
  
+@@ -184,6 +199,9 @@
+             if (m_bTerminate)
+                 break;
+ 
++            if (const int error = shelllistNotifyWell())
++                Debug::log(WARN, "Could not tell systemd of a healthy minute: {}", std::strerror(error));
++
+             if (ret != 0) {
+                 Debug::log(TRACE, "[core] got poll event");
+                 std::lock_guard<std::mutex> lg(m_sEventLoopInternals.loopRequestMutex);
 --- a/src/config/ConfigManager.cpp
 +++ b/src/config/ConfigManager.cpp
 @@ -1,4 +1,5 @@
