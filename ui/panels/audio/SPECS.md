@@ -281,8 +281,10 @@ muted has the level that it keeps, so the first sound after a mute is counted fr
 sets nothing yet: the level stays in the hand, and the line says "Much louder · Enter or click
 again sets 90%". Enter or Tab sets it, and so does a second click on the same wave; a click on another
 wave is a first one again. Escape forgets it, and so does a press on another row or on another part
-of the picture. A button does what it says, and the click waits on. It is a pull, and no
-click, once the pointer has gone 3% or further from where it went down, or away from the waves.
+of the picture. A button does what it says, and the click waits on. But "Louder" and "Quieter"
+change what waits by 5%, as their keys do, and that waits for Enter or Tab alone. It is a pull, and no
+click, once the pointer has gone 3% or further from where it went down, or away from the waves, also
+if it comes back.
 How long the button is down does not count. The line says so from the moment the button goes down, so
 Enter and Tab set the level then too, at once. What the pointer does after the key, moving or letting
 go, asks for nothing.
@@ -291,11 +293,20 @@ go, asks for nothing.
 while the button is down makes of the level what it always does, and what waits then is the key's:
 the line says "Much louder · Enter sets 95%", and when the button goes up it goes on waiting for
 Enter or Tab, as it does when the button went up before the key. That is so after a click, after a
-pull and after a second click, for a jump, and for every level that was typed. If the pointer then
-moves, it has the level again: the line names the level under it, and says what letting go does.
+pull and after a second click, for a jump, and for every level that was typed. Once the pointer then
+changes the level, it has it again: the line names the level under it, and says what letting go does.
+A hand that only trembles changes nothing, and what waits stays the key's. Neither does a move that
+is refused, as while another request is on its way: what waited before goes on waiting.
 
-**Another page while the button is down**, such as the settings, ends the hold, and nothing is set.
-What waited goes on waiting behind it, as if the button had gone up before.
+**Another page while the button is down**, such as the settings or the log, ends the hold, and
+nothing is set. What waited goes on waiting behind it, as if the button had gone up before. The
+hold does not begin again when the page comes back before the button goes up: moving and letting
+go ask for nothing. So it is with every end of a hold. A level that is taken into the hand
+after that is not the pointer's. Another tab leaves the level unchanged, and nothing waits.
+
+**One rule holds all of this.** A level that is more than 30% above what is heard is asked for from
+four places: Enter or Tab, a second click, the end of a pull, and what brings back what was
+there before. The record refuses it to everything else, whatever led there.
 
 **Something else sets the level while the pointer holds it.** The hold ends. The wave goes to
 what is heard, and the line says "Laptop speaker set to 20% elsewhere · take hold again to
@@ -309,7 +320,10 @@ when the hold ends may still be done; it is then told like any other change.
 What the keys have set stays in the hand when something else changes the level. But if that made it
 so much quieter that the level in the hand is now more than 30% above it, that one becomes a jump
 that waits: the bright wave goes to what is heard, a dashed one stays where the hand was, and
-the line says "Much louder · Enter sets 80%". Escape then leaves what the other one has set.
+the line says "Much louder · Enter sets 80%". Escape then leaves what the other one has set. The
+same goes for what was wanted while an earlier request was on its way: if somebody else has made it
+so much quieter by the time of the answer, it is not sent after it. It waits in the hand, or if the
+hand is empty it is given up, and the line says how loud it is.
 
 **Something else mutes it while its level is in the hand.** Going on would let it sound again, for
 moving a level ends its mute. So the hand is empty from then on, and the line says "Laptop speaker

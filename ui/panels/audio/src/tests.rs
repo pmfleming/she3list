@@ -9,6 +9,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use audio_core::gate::Gate;
+use audio_core::hand::By;
 use audio_core::level::LEAP;
 use audio_core::model::{Doing, Goes, Thing};
 use audio_core::seam::{Ask, Goal, Kind, News, Reply, Setting, Want};
@@ -93,11 +94,13 @@ struct Loud {
 struct Grip {
     /// The wave it went down on.
     down: u32,
+    /// The one it is on now, if it is not away from all of them.
+    at: Option<u32>,
     /// It has gone away from there. Near the border of 3% this is so already.
     pulled: bool,
     /// It went down on what an earlier click has left waiting.
     again: bool,
-    /// A key was pressed since it moved last.
+    /// A key was pressed since it changed the level last.
     keyed: bool,
 }
 
@@ -105,6 +108,11 @@ impl Grip {
     /// Does letting go set what waits?
     fn sets(self) -> bool {
         (self.pulled || self.again) && !self.keyed
+    }
+
+    /// Is this the level where it lets go?
+    fn is_at(self, level: u32) -> bool {
+        self.at.is_none_or(|at| level.abs_diff(at) <= 4)
     }
 }
 
@@ -292,9 +300,7 @@ impl Desk {
         self.cx().simulate_mouse_down(at(from), left, none);
         if from != to {
             self.goes_on(at(half));
-            self.cx().simulate_mouse_move(at(half), left, none);
             self.goes_on(at(to));
-            self.cx().simulate_mouse_move(at(to), left, none);
         }
         self.app.run_until_parked();
         self.check("pulling");
@@ -321,22 +327,36 @@ impl Desk {
 
     fn goes_down(&mut self, field: FieldId, at: Point<Pixels>) {
         // The line may say something else by now.
-        let waits = self.look(|it| it.panel().model.hand.filter(|it| it.clicked));
+        let waits = self.look(|it| it.panel().model.hand.filter(|it| it.by == By::Click));
         let waits = waits.and_then(|it| it.typed);
         let under = self.under(at).filter(|_| field == LEVEL);
         self.loud.grip = under.map(|(down, _)| Grip {
             down,
+            at: Some(down),
             pulled: false,
             again: waits.is_some_and(|it| it.abs_diff(down) <= 3),
             keyed: false,
         });
     }
 
+    /// The hand that holds something goes on. What a key has made of the level is the hand's again
+    /// only if the level changes with it.
     fn goes_on(&mut self, at: Point<Pixels>) {
-        let under = self.under(at);
+        let level = |desk: &Self| {
+            desk.look(|it| {
+                let hand = it.panel().model.hand;
+                hand.map(|it| (it.level, it.typed))
+            })
+        };
+        let (under, before) = (self.under(at), level(self));
+        let (left, none) = (MouseButton::Left, Modifiers::default());
+        self.cx().simulate_mouse_move(at, left, none);
+        self.app.run_until_parked();
+        let changed = level(self) != before;
         if let (Some(grip), Some((level, off))) = (&mut self.loud.grip, under) {
+            grip.at = (off <= 30.).then_some(level);
             grip.pulled |= level.abs_diff(grip.down) >= 2 || off > 26.;
-            grip.keyed = false;
+            grip.keyed &= !changed;
         }
     }
 
@@ -352,11 +372,7 @@ impl Desk {
 
     /// The hand that holds something goes on to a place of the window.
     fn drags(&mut self, (x, y): (f32, f32)) -> &mut Self {
-        let (left, none) = (MouseButton::Left, Modifiers::default());
         self.goes_on(point(px(x), px(y)));
-        self.cx()
-            .simulate_mouse_move(point(px(x), px(y)), left, none);
-        self.app.run_until_parked();
         self.check("dragging");
         self
     }
@@ -472,10 +488,13 @@ impl Desk {
     fn check_levels(&mut self, step: &str) {
         let asked: Vec<_> = self.levels.borrow_mut().drain(..).collect();
         let mut loud = std::mem::take(&mut self.loud);
-        let sets = match step {
+        let grip = match step {
+            "letting go" | "dropping" => loud.grip.take().filter(|it| it.sets()),
+            _ => None,
+        };
+        let sets = |level: u32| match step {
             "enter" | "tab" | "shift-tab" => true,
-            "letting go" | "dropping" => loud.grip.take().is_some_and(Grip::sets),
-            _ => false,
+            _ => grip.is_some_and(|it| it.is_at(level)),
         };
         let (last, hand, waits) = self.look(|it| {
             let model = &it.panel().model;
@@ -505,7 +524,7 @@ impl Desk {
             let before = loud.meant.remove(key);
             let least = loud.last.get(key).map(|it| it + LEAP).max(before);
             if let Some(level) = waits.get(key)
-                && (sets || level <= was || Some(*level) <= least)
+                && (sets(*level) || level <= was || Some(*level) <= least)
             {
                 loud.meant.insert(key.clone(), *level);
             }
@@ -1306,33 +1325,215 @@ fn a_key_that_is_held_sets_a_held_click_once() {
     }
 }
 
-/// `audio.level.click`: another page while the button is down. The hold is over, and what
-/// waits is as if the button had gone up before.
+/// `audio.level.click`: the settings or the log while the button is down. The hold is over, and
+/// what waits is as if the button had gone up before.
 #[test]
 fn a_held_click_waits_behind_another_page() {
-    for (there, back) in [("alt-enter", "escape"), ("ctrl-tab", "ctrl-tab ctrl-tab")] {
+    for (there, back) in [("alt-enter", "escape"), ("f1", "f1")] {
         for then in ["enter", "tab", "escape", "click"] {
-            let case = format!("{there} and {then}");
+            for lets_go_there in [true, false] {
+                let case = format!("{there} and {then}, {lets_go_there}");
+                let mut desk = quiet(SPEAKER);
+                let far = desk.wave(90);
+                let up = at(&mut desk, 90);
+                desk.pull(LEVEL, far, far, false).wait(300);
+                desk.keys(there).wait(300);
+                if lets_go_there {
+                    desk.drags((620., 300.)).drops((600., 300.)).wait(300);
+                }
+                desk.keys(back).wait(300);
+                if !lets_go_there {
+                    desk.drops(up).wait(300);
+                }
+                assert_eq!(
+                    (desk.asked(), desk.open_field()),
+                    (vec![], Some(LEVEL)),
+                    "{case}"
+                );
+                match then {
+                    "click" => desk.press(LEVEL, far),
+                    key => desk.keys(key),
+                };
+                desk.wait(300);
+                let asked = if then == "escape" { vec![] } else { vec![90] };
+                assert_eq!(desk.levels(), asked, "{case}");
+            }
+        }
+    }
+}
+
+/// `audio.level.click`: another tab while the button is down. That leaves the level unchanged,
+/// and nothing waits when its page comes back, whether the button has gone up by then or not.
+#[test]
+fn another_tab_gives_a_held_click_up() {
+    for lets_go_there in [true, false] {
+        for then in ["enter", "tab", "escape", "click"] {
+            let case = format!("{then}, {lets_go_there}");
             let mut desk = quiet(SPEAKER);
             let far = desk.wave(90);
+            let up = at(&mut desk, 90);
             desk.pull(LEVEL, far, far, false).wait(300);
-            desk.keys(there).wait(300);
-            assert_eq!(desk.asked(), [], "{case}");
-            desk.drags((620., 300.)).drops((600., 300.)).wait(300);
-            assert_eq!(desk.asked(), [], "{case}");
-            desk.keys(back).wait(300);
-            assert_eq!(desk.asked(), [], "{case}");
-            println!("{case}: {:?} {:?}", desk.open_field(), desk.says());
-            if desk.open_field() != Some(LEVEL) {
-                continue;
+            desk.keys("ctrl-tab").wait(300);
+            assert_eq!(desk.open_field(), None, "{case}");
+            if lets_go_there {
+                desk.drags((620., 300.)).drops((600., 300.)).wait(300);
             }
+            desk.keys("ctrl-tab ctrl-tab").wait(300);
+            if !lets_go_there {
+                desk.drops(up).wait(300);
+            }
+            assert_eq!((desk.asked(), desk.open_field()), (vec![], None), "{case}");
+            // A click is a first one again.
             match then {
                 "click" => desk.press(LEVEL, far),
                 key => desk.keys(key),
             };
             desk.wait(300);
-            let asked = if then == "escape" { vec![] } else { vec![90] };
-            assert_eq!(desk.levels(), asked, "{case}");
+            assert_eq!(desk.asked(), [], "{case}");
+        }
+    }
+}
+
+/// `audio.level.click`, `audio.level.leap`: another page while the button is down, and back
+/// before it goes up. The hold is over. Letting go sets nothing, neither the click nor what a
+/// key has made, and both go on waiting.
+#[test]
+fn letting_go_after_another_page_sets_nothing() {
+    let pages = [
+        ("alt-enter", "escape"),
+        ("alt-enter", "alt-enter"),
+        ("f1", "f1"),
+        ("f1", "escape"),
+    ];
+    for name in [SPEAKER, MIC, "Tidewater"] {
+        for (there, back) in pages {
+            for (down, key, level) in [(90, None, 90), (20, Some("end"), 100)] {
+                let case = format!("{name}: {down}%, {key:?}, {there}, {back}");
+                let mut desk = quiet(name);
+                let place = desk.wave(down);
+                let up = at(&mut desk, down);
+                desk.pull(LEVEL, place, place, false).wait(300);
+                if let Some(key) = key {
+                    desk.keys(key).wait(300);
+                }
+                desk.keys(there).wait(300).keys(back).wait(300);
+                assert_eq!(desk.open_field(), Some(LEVEL), "{case}");
+                desk.drops(up).wait(300);
+                assert_eq!(desk.asked(), [], "{case}");
+                assert_eq!(desk.open_field(), Some(LEVEL), "{case}");
+                // The pointer holds nothing any more, and Enter sets what waits.
+                let near = at(&mut desk, 60);
+                desk.drags(near).drops(near).wait(300);
+                assert_eq!(desk.asked(), [], "{case}");
+                desk.keys("enter").wait(300);
+                assert_eq!(desk.levels(), [level], "{case}");
+            }
+        }
+    }
+}
+
+/// The same after a pull. What the pointer had pulled waits for Enter.
+#[test]
+fn a_pull_ends_with_its_page() {
+    let mut desk = quiet(SPEAKER);
+    let (from, to) = (desk.wave(90), desk.wave(70));
+    let up = at(&mut desk, 70);
+    desk.pull(LEVEL, from, to, false);
+    assert_eq!(desk.says(), "Much louder · let go to set 70%");
+    desk.keys("alt-enter escape").wait(300);
+    assert_eq!(desk.says(), "Much louder · Enter sets 70%");
+    desk.drops(up).wait(300);
+    assert_eq!((desk.asked(), desk.open_field()), (vec![], Some(LEVEL)));
+    desk.keys("enter").wait(300);
+    assert_eq!(desk.levels(), [70]);
+}
+
+/// `audio.level.leap`: the hold is over while the button is still down, for whatever reason. The
+/// level that is taken into the hand after that is not the pointer's, and letting go does not
+/// set it.
+#[test]
+fn letting_go_sets_nothing_of_a_level_that_was_taken_since() {
+    for name in [SPEAKER, MIC, "Tidewater"] {
+        for over in [
+            "enter",
+            "tab",
+            "shift-tab",
+            "escape",
+            "ctrl-tab",
+            "elsewhere",
+        ] {
+            for down in [20, 60] {
+                let case = format!("{name}: {down}%, {over}");
+                let mut desk = quiet(name);
+                let place = desk.wave(down);
+                let up = at(&mut desk, down);
+                desk.pull(LEVEL, place, place, false).wait(300);
+                let key = match name {
+                    SPEAKER => "speaker",
+                    MIC => "mic",
+                    _ => "tidewater",
+                };
+                match over {
+                    "elsewhere" => desk.change(|it| it.of(key).level = Some(10)),
+                    keys => desk.keys(keys),
+                };
+                desk.wait(300);
+                desk.change(|it| it.of(key).level = Some(10)).wait(300);
+                desk.asked();
+                desk.keys("alt-t end").wait(300);
+                // Tab has left another field unchanged, and that is still said.
+                if !matches!(over, "tab" | "shift-tab") {
+                    assert_eq!(desk.says(), "Much louder · Enter sets 100%", "{case}");
+                }
+                desk.drops(up).wait(300);
+                assert_eq!(desk.asked(), [], "{case}");
+                assert_eq!(desk.open_field(), Some(LEVEL), "{case}");
+                desk.keys("enter").wait(300);
+                assert_eq!(desk.levels(), [100], "{case}");
+            }
+        }
+    }
+}
+
+/// `audio.level.leap`: the buttons for a step, by their keys and by a press, while a jump waits.
+/// They change what waits by 5%, and a second click does not set that.
+#[test]
+fn the_buttons_for_a_step_change_a_jump_and_set_none() {
+    for (press, level) in [
+        ("alt-l", 95),
+        ("alt-q", 85),
+        ("louder", 95),
+        ("quieter", 85),
+    ] {
+        for held in [true, false] {
+            let case = format!("{press}, held: {held}");
+            if held && !press.starts_with("alt") {
+                continue;
+            }
+            let mut desk = quiet(SPEAKER);
+            let far = desk.wave(90);
+            desk.pull(LEVEL, far, far, !held).wait(300);
+            match press {
+                "louder" => desk.click(&format!("button-{}", LOUDER.0)),
+                "quieter" => desk.click(&format!("button-{}", QUIETER.0)),
+                keys => desk.keys(keys),
+            };
+            desk.wait(300);
+            let says = format!("Much louder · Enter sets {level}%");
+            assert_eq!(
+                (desk.asked(), desk.says()),
+                (vec![], says.clone()),
+                "{case}"
+            );
+            if held {
+                desk.lets_go(LEVEL, far).wait(300);
+                assert_eq!((desk.asked(), desk.says()), (vec![], says), "{case}");
+            }
+            let there = desk.wave(level);
+            desk.press(LEVEL, there).wait(300);
+            assert_eq!(desk.asked(), [], "{case}");
+            desk.keys("enter").wait(300);
+            assert_eq!(desk.levels(), [level], "{case}");
         }
     }
 }
