@@ -1,0 +1,188 @@
+codes NetworkManagerState	10	asleep
+codes NetworkManagerState	20	disconnected
+codes NetworkManagerState	30	disconnecting
+codes NetworkManagerState	40	connecting
+codes NetworkManagerState	50	connected-local
+codes NetworkManagerState	60	connected-site
+codes NetworkManagerState	70	connected-global
+codes DeviceState	10	unmanaged
+codes DeviceState	20	unavailable
+codes DeviceState	30	disconnected
+codes DeviceState	40	prepare
+codes DeviceState	50	config
+codes DeviceState	60	need-auth
+codes DeviceState	70	ip-config
+codes DeviceState	80	ip-check
+codes DeviceState	90	secondaries
+codes DeviceState	100	activated
+codes DeviceState	110	deactivating
+codes DeviceState	120	failed
+codes ActiveState	1	activating
+codes ActiveState	2	activated
+codes ActiveState	3	deactivating
+codes ActiveState	4	deactivated
+codes VpnState	1	prepare
+codes VpnState	2	need-auth
+codes VpnState	3	connect
+codes VpnState	4	ip-config-get
+codes VpnState	5	activated
+codes VpnState	6	failed
+codes VpnState	7	disconnected
+codes ConnectivityState	1	none
+codes ConnectivityState	2	portal
+codes ConnectivityState	3	limited
+codes ConnectivityState	4	full
+codes DeviceKind	1	ethernet
+codes DeviceKind	2	wifi
+codes DeviceKind	5	bluetooth
+codes DeviceKind	8	modem
+codes DeviceKind	10	bond
+codes DeviceKind	11	vlan
+codes DeviceKind	13	bridge
+codes DeviceKind	14	generic
+codes DeviceKind	15	team
+codes DeviceKind	16	tun
+codes DeviceKind	17	ip-tunnel
+codes DeviceKind	18	macvlan
+codes DeviceKind	19	vxlan
+codes DeviceKind	20	veth
+codes DeviceKind	21	macsec
+codes DeviceKind	22	dummy
+codes DeviceKind	23	ppp
+codes DeviceKind	24	ovs-interface
+codes DeviceKind	25	ovs-port
+codes DeviceKind	26	ovs-bridge
+codes DeviceKind	27	wpan
+codes DeviceKind	28	6lowpan
+codes DeviceKind	29	wireguard
+codes DeviceKind	30	wifi-p2p
+codes DeviceKind	31	vrf
+codes DeviceKind	32	loopback
+codes DeviceKind	33	hsr
+codes DeviceKind	34	ipvlan
+codes DeviceKind	35	geneve
+codes WifiMode	1	adhoc
+codes WifiMode	2	infrastructure
+codes WifiMode	3	access-point
+codes WifiMode	4	mesh
+codes ConnectionKind	802-3-ethernet	ethernet
+codes ConnectionKind	802-11-wireless	wifi
+codes ConnectionKind	bluetooth	bluetooth
+codes ConnectionKind	gsm	cellular
+codes ConnectionKind	cdma	cellular
+codes ConnectionKind	vpn	vpn
+codes ConnectionKind	wireguard	wireguard
+codes ConnectionKind	bond	bond
+codes ConnectionKind	bridge	bridge
+codes ConnectionKind	vlan	vlan
+codes ConnectionKind	team	team
+codes ConnectionKind	tun	tun
+codes ConnectionKind	loopback	loopback
+codes ConnectionKind	unheard-of	other
+reasons DeviceReason	0	none none
+reasons DeviceReason	1	unknown unknown
+reasons DeviceReason	2	now-managed lifecycle
+reasons DeviceReason	3	now-unmanaged lifecycle
+reasons DeviceReason	4	config-failed configuration
+reasons DeviceReason	5	ip-config-unavailable address-assignment
+reasons DeviceReason	6	ip-config-expired address-assignment
+reasons DeviceReason	7	no-secrets authentication
+reasons DeviceReason	8	supplicant-disconnect authentication
+reasons DeviceReason	9	supplicant-config-failed configuration
+reasons DeviceReason	10	supplicant-failed authentication
+reasons DeviceReason	11	supplicant-timeout authentication
+reasons DeviceReason	12	ppp-start-failed service
+reasons DeviceReason	13	ppp-disconnect service
+reasons DeviceReason	14	ppp-failed service
+reasons DeviceReason	15	dhcp-start-failed address-assignment
+reasons DeviceReason	16	dhcp-error address-assignment
+reasons DeviceReason	17	dhcp-failed address-assignment
+reasons DeviceReason	18	shared-start-failed service
+reasons DeviceReason	19	shared-failed service
+reasons DeviceReason	20	autoip-start-failed address-assignment
+reasons DeviceReason	21	autoip-error address-assignment
+reasons DeviceReason	22	autoip-failed address-assignment
+reasons DeviceReason	23	modem-busy service
+reasons DeviceReason	24	modem-no-dial-tone service
+reasons DeviceReason	25	modem-no-carrier carrier
+reasons DeviceReason	26	modem-dial-timeout service
+reasons DeviceReason	27	modem-dial-failed service
+reasons DeviceReason	28	modem-init-failed service
+reasons DeviceReason	29	gsm-apn-failed configuration
+reasons DeviceReason	30	gsm-registration-not-searching service
+reasons DeviceReason	31	gsm-registration-denied authentication
+reasons DeviceReason	32	gsm-registration-timeout service
+reasons DeviceReason	33	gsm-registration-failed service
+reasons DeviceReason	34	gsm-pin-check-failed authentication
+reasons DeviceReason	35	firmware-missing hardware
+reasons DeviceReason	36	removed lifecycle
+reasons DeviceReason	37	sleeping lifecycle
+reasons DeviceReason	38	connection-removed lifecycle
+reasons DeviceReason	39	user-requested user-requested
+reasons DeviceReason	40	carrier carrier
+reasons DeviceReason	41	connection-assumed none
+reasons DeviceReason	42	supplicant-available none
+reasons DeviceReason	43	modem-not-found hardware
+reasons DeviceReason	44	bluetooth-failed service
+reasons DeviceReason	45	gsm-sim-not-inserted hardware
+reasons DeviceReason	46	gsm-sim-pin-required authentication
+reasons DeviceReason	47	gsm-sim-puk-required authentication
+reasons DeviceReason	48	gsm-sim-wrong authentication
+reasons DeviceReason	49	infiniband-mode configuration
+reasons DeviceReason	50	dependency-failed dependency
+reasons DeviceReason	51	br2684-failed service
+reasons DeviceReason	52	modem-manager-unavailable service
+reasons DeviceReason	53	ssid-not-found configuration
+reasons DeviceReason	54	secondary-connection-failed dependency
+reasons DeviceReason	55	dcb-fcoe-failed service
+reasons DeviceReason	56	teamd-control-failed service
+reasons DeviceReason	57	modem-failed hardware
+reasons DeviceReason	58	modem-available none
+reasons DeviceReason	59	sim-pin-incorrect authentication
+reasons DeviceReason	60	new-activation lifecycle
+reasons DeviceReason	61	parent-changed dependency
+reasons DeviceReason	62	parent-managed-changed dependency
+reasons DeviceReason	63	ovsdb-failed service
+reasons DeviceReason	64	ip-address-duplicate address-assignment
+reasons DeviceReason	65	ip-method-unsupported configuration
+reasons DeviceReason	66	sriov-configuration-failed configuration
+reasons DeviceReason	67	peer-not-found dependency
+reasons DeviceReason	68	device-handler-failed service
+reasons DeviceReason	69	unmanaged-by-default lifecycle
+reasons DeviceReason	70	unmanaged-external-down lifecycle
+reasons DeviceReason	71	unmanaged-link-not-init lifecycle
+reasons DeviceReason	72	unmanaged-quitting lifecycle
+reasons DeviceReason	73	unmanaged-sleeping lifecycle
+reasons DeviceReason	74	unmanaged-user-conf lifecycle
+reasons DeviceReason	75	unmanaged-user-explicit lifecycle
+reasons DeviceReason	76	unmanaged-user-settings lifecycle
+reasons DeviceReason	77	unmanaged-user-udev lifecycle
+reasons DeviceReason	78	networking-off lifecycle
+reasons DeviceReason	79	modem-no-operator-code service
+reasons ActiveReason	0	unknown unknown
+reasons ActiveReason	1	none none
+reasons ActiveReason	2	user-disconnected user-requested
+reasons ActiveReason	3	device-disconnected dependency
+reasons ActiveReason	4	service-stopped service
+reasons ActiveReason	5	ip-config-invalid address-assignment
+reasons ActiveReason	6	connect-timeout service
+reasons ActiveReason	7	service-start-timeout service
+reasons ActiveReason	8	service-start-failed service
+reasons ActiveReason	9	no-secrets authentication
+reasons ActiveReason	10	login-failed authentication
+reasons ActiveReason	11	connection-removed lifecycle
+reasons ActiveReason	12	dependency-failed dependency
+reasons ActiveReason	13	device-realize-failed hardware
+reasons ActiveReason	14	device-removed lifecycle
+reasons VpnReason	0	unknown unknown
+reasons VpnReason	1	none none
+reasons VpnReason	2	user-disconnected user-requested
+reasons VpnReason	3	device-disconnected dependency
+reasons VpnReason	4	service-stopped service
+reasons VpnReason	5	ip-config-invalid address-assignment
+reasons VpnReason	6	connect-timeout service
+reasons VpnReason	7	service-start-timeout service
+reasons VpnReason	8	service-start-failed service
+reasons VpnReason	9	no-secrets authentication
+reasons VpnReason	10	login-failed authentication
+reasons VpnReason	11	connection-removed lifecycle

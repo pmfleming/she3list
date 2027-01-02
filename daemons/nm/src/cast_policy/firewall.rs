@@ -169,15 +169,14 @@ mod tests {
             .spawn()
             .context("start isolated firewall test")?;
         use std::io::Write;
-        child.stdin.take().unwrap().write_all(
-            serde_json::to_string(&[
-                rules(&wifi, &BTreeSet::new())?,
-                rules(&wifi, &BTreeSet::from(["cast0".into()]))?,
-                rules(&wifi, &BTreeSet::from(["cast1".into()]))?,
-                rules(&BTreeSet::new(), &BTreeSet::new())?,
-            ])?
-            .as_bytes(),
-        )?;
+        let batches = [
+            rules(&wifi, &BTreeSet::new())?,
+            rules(&wifi, &BTreeSet::from(["cast0".into()]))?,
+            rules(&wifi, &BTreeSet::from(["cast1".into()]))?,
+            rules(&BTreeSet::new(), &BTreeSet::new())?,
+        ];
+        let batches = batches.join("\0");
+        child.stdin.take().unwrap().write_all(batches.as_bytes())?;
         let deadline = std::time::Instant::now() + Duration::from_secs(60);
         loop {
             if let Some(status) = child.try_wait()? {

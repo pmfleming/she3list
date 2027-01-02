@@ -14,7 +14,9 @@ mod profile_listing_tests;
 pub(crate) mod profile_secrets;
 mod retention;
 
-use crate::error::{DomainError, ErrorCode, ErrorOperation, ErrorSource};
+use crate::error::{
+    DomainError, ErrorCode, ErrorOperation, ErrorSource, FieldName, Problem, Rule, field_name,
+};
 use crate::model::{
     AccessPoint, NetworkEntry, ProfileIpSettings, ProfilePrivacy, SavedWifiConnection,
     SecurityClass, TargetIpAddress, TargetIpRoute, TargetIpSettings, WifiConnectTarget, WifiDevice,
@@ -181,10 +183,6 @@ impl Nm {
             .setting_name
             .and_then(|setting_name| self.connection_secrets(&path, setting_name).ok());
         let values = profile_secret_values(&settings, secrets.as_ref(), &spec);
-        let password = spec
-            .primary_secret_key
-            .and_then(|key| values.get(key))
-            .cloned();
         Ok(WifiProfileSecret {
             path: path.to_string(),
             available: !values.is_empty(),
@@ -193,7 +191,6 @@ impl Nm {
             secret_keys: spec.secret_keys.iter().map(ToString::to_string).collect(),
             primary_secret_key: spec.primary_secret_key.map(str::to_string),
             values,
-            password,
         })
     }
 
@@ -251,7 +248,7 @@ impl Nm {
         let mut edit = self.begin_credential_edit(&path)?;
         if casting.is_some() && saved_wifi_connection_from_settings(&path, &edit.settings).is_none()
         {
-            return Err(DomainError::validation(
+            return Err(DomainError::not_found(
                 ErrorOperation::ProfileOperation,
                 "Cast discovery requires a saved Wi-Fi profile",
             )
@@ -267,8 +264,7 @@ impl Nm {
                     ErrorOperation::ProfileOperation,
                     ErrorSource::NetworkManager,
                     format!("Profile saved, but live Cast discovery update failed; retry the toggle or reconnect to apply: {error:#}"),
-                ).with_detail("profile_saved", true)
-                    .with_detail("live_applied", false)
+                ).said(Problem::SavedNotApplied)
                     .with_cause(error)
             })?;
         }
@@ -324,7 +320,11 @@ impl Nm {
         // Fence a settings change while resolving its credential.
         let version = profile_version(&settings);
         if profile_version(&self.connection_settings(&path)?) != version {
-            anyhow::bail!("Wi-Fi profile changed while preparing sharing; request it again");
+            return Err(DomainError::conflict(
+                ErrorOperation::ProfileOperation,
+                "Wi-Fi profile changed while preparing sharing; request it again",
+            )
+            .into());
         }
         payload.version = Some(version);
         Ok(payload)
@@ -921,9 +921,10 @@ fn metered_code(value: &str) -> Result<u32> {
         "no" | "off" | "false" => Ok(2),
         _ => Err(DomainError::validation(
             ErrorOperation::ProfileOperation,
+            field_name!("settings.metered"),
+            Rule::Form,
             "metered must be auto, yes, or no",
         )
-        .with_detail("field", "metered")
         .with_detail("value", value)
         .into()),
     }
@@ -1037,9 +1038,10 @@ fn validate_profile_update(update: &WifiProfileUpdate) -> Result<()> {
     ) {
         return Err(DomainError::validation(
             ErrorOperation::ProfileOperation,
+            field_name!("settings.mac_address_policy"),
+            Rule::Form,
             "MAC address policy must be default, stable, random, or permanent",
         )
-        .with_detail("field", "mac_address_policy")
         .into());
     }
     metered_code(&update.metered)?;
@@ -1065,22 +1067,43 @@ fn validate_ip_settings(section: &str, settings: &TargetIpSettings, ipv6: bool) 
         .try_for_each(|dns| validate_ip_value(section, "dns", dns, ipv6))
 }
 
+/// The name of a parameter of `ipv4` or `ipv6`.
+fn ip_field(section: &str, name: &str) -> FieldName {
+    match (section, name) {
+        ("ipv4", "method") => field_name!("settings.ipv4.method"),
+        ("ipv4", "addresses") => field_name!("settings.ipv4.addresses"),
+        ("ipv4", "prefix") => field_name!("settings.ipv4.addresses.prefix"),
+        ("ipv4", "address") => field_name!("settings.ipv4.addresses.address"),
+        ("ipv4", "gateway") => field_name!("settings.ipv4.gateway"),
+        ("ipv4", "dns") => field_name!("settings.ipv4.dns"),
+        ("ipv6", "method") => field_name!("settings.ipv6.method"),
+        ("ipv6", "addresses") => field_name!("settings.ipv6.addresses"),
+        ("ipv6", "prefix") => field_name!("settings.ipv6.addresses.prefix"),
+        ("ipv6", "address") => field_name!("settings.ipv6.addresses.address"),
+        ("ipv6", "gateway") => field_name!("settings.ipv6.gateway"),
+        ("ipv6", "dns") => field_name!("settings.ipv6.dns"),
+        _ => field_name!("settings"),
+    }
+}
+
 fn validate_ip_method(section: &str, settings: &TargetIpSettings) -> Result<()> {
     let method = settings.method.as_deref().unwrap_or("auto");
     if !matches!(method, "auto" | "manual" | "disabled") {
         return Err(DomainError::validation(
             ErrorOperation::ProfileOperation,
+            ip_field(section, "method"),
+            Rule::Form,
             format!("{section} method must be auto, manual, or disabled"),
         )
-        .with_detail("field", format!("{section}.method"))
         .into());
     }
     if method == "manual" && settings.addresses.is_empty() {
         return Err(DomainError::validation(
             ErrorOperation::ProfileOperation,
+            ip_field(section, "addresses"),
+            Rule::Missing,
             format!("{section} manual configuration requires an address"),
         )
-        .with_detail("field", format!("{section}.addresses"))
         .into());
     }
     Ok(())
@@ -1092,9 +1115,13 @@ fn validate_ip_address(section: &str, address: &TargetIpAddress, ipv6: bool) -> 
     if address.prefix > max_prefix {
         return Err(DomainError::validation(
             ErrorOperation::ProfileOperation,
+            ip_field(section, "prefix"),
+            Rule::Range {
+                least: 0,
+                most: max_prefix.into(),
+            },
             format!("{section} prefix must be between 0 and {max_prefix}"),
         )
-        .with_detail("field", format!("{section}.prefix"))
         .into());
     }
     Ok(())
@@ -1104,17 +1131,19 @@ fn validate_ip_value(section: &str, field: &str, value: &str, ipv6: bool) -> Res
     let parsed: std::net::IpAddr = value.parse().map_err(|error| {
         DomainError::validation(
             ErrorOperation::ProfileOperation,
+            ip_field(section, field),
+            Rule::Form,
             format!("invalid {section} {field}: {value}"),
         )
-        .with_detail("field", format!("{section}.{field}"))
         .with_cause(anyhow::Error::new(error))
     })?;
     if parsed.is_ipv6() != ipv6 {
         return Err(DomainError::validation(
             ErrorOperation::ProfileOperation,
+            ip_field(section, field),
+            Rule::Form,
             format!("{section} {field} has the wrong address family"),
         )
-        .with_detail("field", format!("{section}.{field}"))
         .into());
     }
     Ok(())

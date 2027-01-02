@@ -9,6 +9,7 @@ use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
+use shelllist_daemon_core::socket::Secret;
 use zbus::{OwnedObjectPath, OwnedVariant};
 
 use super::inventory::device_state_name;
@@ -16,7 +17,7 @@ use super::{
     ACTIVE_CONNECTION_IFACE, ConnectionSettings, DEVICE_IFACE,
     NM_ACTIVE_CONNECTION_STATE_ACTIVATED, Nm, WIFI_IFACE, owned_value,
 };
-use crate::error::{DomainError, ErrorOperation, check_cancellation};
+use crate::error::{DomainError, ErrorOperation, Problem, Rule, check_cancellation, field_name};
 use crate::random::{random_passphrase, random_uuid_v4};
 use crate::variant::{insert_optional_value, setting, value_list, value_map};
 
@@ -33,7 +34,7 @@ const ACTIVATION_POLL: Duration = Duration::from_millis(200);
 /// Validated hotspot start request; secrets stay in memory and are never logged.
 pub(crate) struct HotspotRequest {
     pub(crate) ssid: Option<String>,
-    pub(crate) passphrase: Option<String>,
+    pub(crate) passphrase: Option<Secret<String>>,
     pub(crate) security: HotspotSecurity,
     pub(crate) band: WifiBand,
     pub(crate) channel: Option<u32>,
@@ -44,7 +45,7 @@ pub(crate) struct HotspotRequest {
 struct ResolvedHotspot {
     ssid: String,
     ssid_bytes: Vec<u8>,
-    passphrase: String,
+    passphrase: Secret<String>,
     generated_passphrase: bool,
     generated_ssid: bool,
     device: HotspotDevice,
@@ -91,8 +92,9 @@ impl Nm {
     ) -> Result<HotspotStartResult> {
         let _transaction = self.begin_profile_transaction();
         if let Some(active) = self.hotspot_status()?.ssid {
-            return Err(DomainError::validation(
+            return Err(DomainError::impossible(
                 ErrorOperation::HotspotOperation,
+                Problem::NoHotspot(HotspotUnavailableReason::DeviceBusy),
                 format!("a hotspot is already running for {active}"),
             )
             .into());
@@ -219,11 +221,11 @@ impl Nm {
     fn resolve_hotspot(&self, request: &HotspotRequest) -> Result<ResolvedHotspot> {
         let capabilities = self.hotspot_capabilities()?;
         if let Some(reason) = capabilities.unsupported_reason {
-            return Err(DomainError::validation(
+            return Err(DomainError::impossible(
                 ErrorOperation::HotspotOperation,
+                Problem::NoHotspot(reason),
                 capabilities.message,
             )
-            .with_detail("unsupported_reason", serde_json::json!(reason))
             .into());
         }
         let device = select_hotspot_device(capabilities.devices, request.device.as_deref())?;
@@ -234,18 +236,24 @@ impl Nm {
         };
         let ssid_bytes = ssid.as_bytes().to_vec();
         validate_ssid_bytes(&ssid_bytes).map_err(|error| {
-            DomainError::validation(ErrorOperation::HotspotOperation, &error)
-                .with_detail("field", "ssid")
-                .with_cause(error)
+            DomainError::validation(
+                ErrorOperation::HotspotOperation,
+                field_name!("ssid"),
+                crate::model::SSID_LENGTH,
+                error,
+            )
         })?;
         let generated_passphrase = request.passphrase.is_none();
         let passphrase = match &request.passphrase {
             Some(passphrase) => {
+                let passphrase = passphrase.reveal_secret();
                 validate_passphrase(passphrase, request.security)?;
-                passphrase.clone()
+                Secret::new(passphrase.clone())
             }
-            None => random_passphrase(GENERATED_PASSPHRASE_LEN)
-                .context("generate hotspot passphrase")?,
+            None => Secret::new(
+                random_passphrase(GENERATED_PASSPHRASE_LEN)
+                    .context("generate hotspot passphrase")?,
+            ),
         };
         let band = resolve_band(request.band, &device)?;
         Ok(ResolvedHotspot {
@@ -339,12 +347,12 @@ impl Nm {
             ssid: resolved.ssid.clone(),
             auth_type: request.security.qr_auth_type().into(),
             hidden: request.hidden,
-            qr_payload: wifi_qr_payload(
+            qr_payload: Secret::new(wifi_qr_payload(
                 request.security.qr_auth_type(),
                 &resolved.ssid,
-                Some(&resolved.passphrase),
+                Some(resolved.passphrase.reveal_secret()),
                 request.hidden,
-            ),
+            )),
         };
         HotspotStartResult {
             status: HotspotStartStatus::Started,
@@ -450,7 +458,7 @@ fn hotspot_connection_settings(
     insert_optional_value(&mut wireless, "channel", resolved.channel)?;
     let security = value_map([
         ("key-mgmt", request.security.key_management().into()),
-        ("psk", resolved.passphrase.as_str().into()),
+        ("psk", resolved.passphrase.reveal_secret().as_str().into()),
         ("proto", vec!["rsn"].into()),
         ("pairwise", vec!["ccmp"].into()),
         ("group", vec!["ccmp"].into()),
@@ -534,13 +542,10 @@ fn select_hotspot_device(
             .with_detail("device", requested)
         })?;
     if !device.ap_capable {
-        return Err(DomainError::validation(
+        return Err(DomainError::impossible(
             ErrorOperation::HotspotOperation,
+            Problem::NoHotspot(HotspotUnavailableReason::ApModeUnsupported),
             format!("{} does not support access-point mode", device.interface),
-        )
-        .with_detail(
-            "unsupported_reason",
-            serde_json::json!(HotspotUnavailableReason::ApModeUnsupported),
         )
         .into());
     }
@@ -554,15 +559,17 @@ fn resolve_band(requested: WifiBand, device: &HotspotDevice) -> Result<WifiBand>
     if device.bands.contains(&requested) {
         return Ok(requested);
     }
-    Err(DomainError::validation(
+    Err(DomainError::impossible(
         ErrorOperation::HotspotOperation,
+        Problem::NoSuchBand {
+            requested,
+            available: device.bands.clone(),
+        },
         format!(
             "{} cannot host a hotspot on the requested band",
             device.interface
         ),
     )
-    .with_detail("requested_band", serde_json::json!(requested))
-    .with_detail("available_bands", serde_json::json!(device.bands))
     .into())
 }
 
@@ -572,9 +579,13 @@ fn validate_passphrase(passphrase: &str, security: HotspotSecurity) -> Result<()
     if length < minimum || length > 63 {
         return Err(DomainError::validation(
             ErrorOperation::HotspotOperation,
+            field_name!("passphrase"),
+            Rule::Length {
+                least: minimum as u32,
+                most: 63,
+            },
             format!("hotspot passphrase must be {minimum}-63 characters"),
         )
-        .with_detail("field", "passphrase")
         .into());
     }
     Ok(())
@@ -615,5 +626,5 @@ fn wifi_mode_name(mode: u32) -> WifiMode {
 #[cfg(test)]
 #[test]
 fn the_words_for_the_modes_are_the_frozen_ones() {
-    crate::test_support::same_codes("codes WifiMode", wifi_mode_name);
+    crate::test_support::same_codes("codes WifiMode", |it| wifi_mode_name(it).to_string());
 }

@@ -2,6 +2,7 @@
 {
   self,
   pkgs,
+  testCaller,
   nmPackage ? self.packages.${pkgs.stdenv.hostPlatform.system}.networkmanagerStable,
 }:
 pkgs.testers.runNixOSTest {
@@ -18,6 +19,7 @@ pkgs.testers.runNixOSTest {
     boot.kernelModules = [ "mac80211_hwsim" ];
     environment.systemPackages = [
       self.packages.${pkgs.stdenv.hostPlatform.system}.default
+      testCaller
       pkgs.hostapd
       pkgs.openssl
       pkgs.iw
@@ -46,9 +48,22 @@ pkgs.testers.runNixOSTest {
     systemd.services.enterprise-test-ap = {
       serviceConfig.ExecStart = "${pkgs.hostapd}/bin/hostapd /etc/nm-test/hostapd.conf";
     };
+    systemd.services.enterprise-test-daemon = {
+      after = [ "NetworkManager.service" ];
+      environment = {
+        XDG_RUNTIME_DIR = "/run/nm-enterprise-test";
+        USER = "root";
+        LOGNAME = "root";
+      };
+      serviceConfig = {
+        ExecStart = "${self.packages.${pkgs.stdenv.hostPlatform.system}.default}/bin/nm-daemon daemon";
+        RuntimeDirectory = "nm-enterprise-test";
+        RuntimeDirectoryMode = "0700";
+      };
+    };
   };
   testScript = ''
-    import json, shlex
+    import shlex
 
     start_all()
     machine.wait_for_unit("NetworkManager.service")
@@ -62,24 +77,11 @@ pkgs.testers.runNixOSTest {
     machine.succeed("systemctl start enterprise-test-ap")
     machine.wait_until_succeeds("nmcli -t -f SSID device wifi list ifname wlan0 --rescan yes | grep -qx EnterpriseTest", timeout=30)
 
-    target = {
-        "ssid": "EnterpriseTest", "ifname": "wlan0", "connection_name": "peap-zero",
-        "private": True, "key_mgmt": "wpa-eap",
-        "enterprise": {
-            "eap": ["peap"], "identity": "test", "password": "test-password",
-            "phase2_auth": "mschapv2", "phase1_peaplabel": "0",
-            "ca_cert": "file:///run/nm-test/ca.pem", "domain_suffix_match": "radius.example",
-        },
-        "profile": {
-            "autoconnect": False,
-            "ipv4": {"method": "manual", "addresses": [{"address": "192.0.2.2", "prefix": 24}]},
-            "ipv6": {"method": "disabled"},
-        },
-    }
-    # Connect-target consumes secrets on stdin, not argv. No host radios involved.
-    machine.succeed("printf %s " + shlex.quote(json.dumps(target)) + " > /run/nm-test/request.json; chmod 600 /run/nm-test/request.json")
-    # The backdoor shell intentionally has no login environment.
-    machine.succeed("USER=root LOGNAME=root nm-daemon --direct wifi connect-target < /run/nm-test/request.json", timeout=90)
+    # Its daemon runs as root, for whom alone the profile then is. No host radios involved.
+    ask = "XDG_RUNTIME_DIR=/run/nm-enterprise-test nm-test-caller "
+    machine.succeed("systemctl start enterprise-test-daemon")
+    machine.wait_until_succeeds(ask + "registered")
+    machine.succeed(ask + "connect enterprise", timeout=90)
     machine.succeed("nmcli -g GENERAL.STATE device show wlan0 | grep -q '^100 '")
     assert machine.succeed("nmcli -g 802-1x.phase1-peaplabel connection show peap-zero").strip() == "0"
     assert "user:root" in machine.succeed("nmcli --escape no -g connection.permissions connection show peap-zero")

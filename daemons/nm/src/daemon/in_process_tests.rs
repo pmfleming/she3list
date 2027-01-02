@@ -1,20 +1,15 @@
 //! The daemon as a library call: no binary and no signal, with the made-up NetworkManager.
-use std::{io::BufRead as _, time::Duration};
+use std::{io::BufRead as _, path::PathBuf, time::Duration};
 
-use anyhow::{Context as _, Result, ensure};
+use anyhow::{Context as _, Result, anyhow, ensure};
 use nm_api::{
-    API, Call, ClientMessage, ServerMessage,
-    methods::{NetworkConnectivity, WifiSaved, WifiStatus},
-    params::{EmptyParams, LogLevel},
-    read_result,
-    replies::StatusReading,
+    NmDaemon,
+    network::Connectivity,
+    params::LogLevel,
+    wifi::{Saved, Status},
 };
-use tokio::{
-    io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
-    net::UnixStream,
-    sync::oneshot,
-    time::sleep,
-};
+use shelllist_daemon_core::api::Daemon as _;
+use tokio::{net::UnixStream, sync::oneshot, time::sleep};
 use tracing_subscriber::layer::SubscriberExt as _;
 
 use crate::{
@@ -25,6 +20,7 @@ use crate::{
     nm::ConnectionSettings,
     test_support::{
         bus::TestBus,
+        peer::Peer,
         workflows::{FakeNm, Outcome, isolated_on_bus, isolated_with_buses},
     },
     variant::value_map,
@@ -45,9 +41,13 @@ fn the_library_runs_and_stops_without_the_binary() -> Result<()> {
     )
 }
 
-async fn start_ask_stop(config: Config) -> Result<()> {
+fn socket(config: &Config) -> Result<PathBuf> {
     let folder = config.runtime_dir.as_ref().context("a runtime folder")?;
-    let socket = folder.join("nm-daemon.sock");
+    Ok(folder.join(format!("{}.sock", NmDaemon::SOCKET)))
+}
+
+async fn start_ask_stop(config: Config) -> Result<()> {
+    let socket = socket(&config)?;
 
     // Twice: the second one needs all that the first one held.
     for _ in 0..2 {
@@ -55,20 +55,24 @@ async fn start_ask_stop(config: Config) -> Result<()> {
         let daemon = tokio::spawn(crate::run(config.clone(), async {
             let _ = stopped.await;
         }));
-        let stream = loop {
-            match UnixStream::connect(&socket).await {
-                Ok(stream) => break stream,
+        let mut peer = loop {
+            match Peer::open(NmDaemon, &socket).await {
+                Ok(peer) => break peer,
                 Err(_) if !daemon.is_finished() => sleep(Duration::from_millis(5)).await,
                 Err(_) => return daemon.await?.context("the daemon ended"),
             }
         };
-        let mut stream = BufReader::new(stream);
-        let status = ask::<WifiStatus>(&mut stream, &EmptyParams {}).await?;
-        let StatusReading::Available { status, .. } = status else {
-            anyhow::bail!("the daemon does not see the NetworkManager: {status:?}");
-        };
+        let status = peer.call::<Status>(&()).await?.map_err(no)?;
+        let status = status
+            .status()
+            .context("the daemon does not see the NetworkManager")?;
         ensure!(status.active, "not connected: {status:?}");
-        ask::<NetworkConnectivity>(&mut stream, &EmptyParams {}).await?;
+        peer.call::<Connectivity>(&()).await?.map_err(no)?;
+
+        // A second one ends at once, and the first one goes on as it was.
+        let second = crate::run(config.clone(), std::future::pending()).await;
+        ensure!(second.is_err(), "two daemons on one socket");
+        peer.call::<Status>(&()).await?.map_err(no)?;
 
         stop.send(()).ok().context("the daemon does not listen")?;
         daemon.await??;
@@ -79,10 +83,13 @@ async fn start_ask_stop(config: Config) -> Result<()> {
     crate::run(config, std::future::ready(())).await
 }
 
+fn no(refused: impl std::fmt::Debug) -> anyhow::Error {
+    anyhow!("{refused:?}")
+}
+
 /// The ways out of a run.
 #[derive(Clone, Copy, Debug)]
 enum End {
-    SessionBus,
     SystemBus,
     Panic,
     Stop,
@@ -94,7 +101,7 @@ fn nothing_of_one_run_is_left_for_the_next() -> Result<()> {
     isolated_with_buses(
         concat!(module_path!(), "::nothing_of_one_run_is_left_for_the_next"),
         || {
-            for end in [End::SessionBus, End::Panic, End::Stop] {
+            for end in [End::Panic, End::Stop] {
                 run_and_end(end).with_context(|| format!("{end:?}"))?;
             }
             Ok(())
@@ -119,7 +126,7 @@ fn the_daemon_ends_when_its_system_bus_is_lost() -> Result<()> {
 
 fn run_and_end(end: End) -> Result<()> {
     let tokio = tokio::runtime::Handle::current();
-    let session = TestBus::at(&std::env::var("DBUS_SESSION_BUS_ADDRESS")?)?;
+    // There is no session bus, and the daemon has no use for one.
     let system = TestBus::at(&std::env::var("DBUS_SYSTEM_BUS_ADDRESS")?)?;
     let _fake = FakeNm::on_bus(&system, [])?;
     let watcher = system.connect()?;
@@ -139,10 +146,6 @@ fn run_and_end(end: End) -> Result<()> {
     ensure!(leftovers::count() == [1; 4], "nothing was left");
 
     let expected = match end {
-        End::SessionBus => {
-            drop(session);
-            Some("the connection to the session bus is lost")
-        }
         End::SystemBus => {
             drop(system);
             Some("the connection to the system bus is lost")
@@ -223,13 +226,9 @@ async fn end_during_a_call(watcher: &zbus::Connection, fake: &FakeNm) -> Result<
     let before = names.list_names().await?.len();
 
     let run = Run::start(Config::from_environment()).await?;
-    let folder = Config::from_environment().runtime_dir;
-    let socket = folder.context("a runtime folder")?.join("nm-daemon.sock");
-    let mut caller = UnixStream::connect(socket).await?;
+    let mut caller = Peer::open(NmDaemon, &socket(&Config::from_environment())?).await?;
     fake.state.lock().unwrap().unanswered = Some(0);
-    let call = ClientMessage::call::<WifiSaved>("1", &EmptyParams {}, None)?;
-    let line = serde_json::to_string(&call)? + "\n";
-    caller.write_all(line.as_bytes()).await?;
+    let _unanswered = caller.ask::<Saved>(&()).await?;
     while waiting() == Some(0) {
         sleep(Duration::from_millis(5)).await;
     }
@@ -245,24 +244,6 @@ async fn end_during_a_call(watcher: &zbus::Connection, fake: &FakeNm) -> Result<
         sleep(Duration::from_millis(20)).await;
     }
     anyhow::bail!("{after} names on the bus, and {before} before the daemon");
-}
-
-async fn ask<C: Call>(stream: &mut BufReader<UnixStream>, params: &C::Params) -> Result<C::Result>
-where
-    C::Params: serde::Serialize,
-    C::Result: serde::de::DeserializeOwned,
-{
-    let request = ClientMessage::call::<C>("1", params, None)?;
-    let line = serde_json::to_string(&request)? + "\n";
-    stream.get_mut().write_all(line.as_bytes()).await?;
-    let mut line = String::new();
-    stream.read_line(&mut line).await?;
-    match ServerMessage::parse(&line)? {
-        ServerMessage::Response {
-            result: Ok(reply), ..
-        } => Ok(read_result::<C>(API, reply.get())?),
-        other => anyhow::bail!("{other:?}"),
-    }
 }
 
 /// `debug logs` asks for as many pages as it needs, and says that the daemon is gone.
@@ -302,11 +283,8 @@ async fn read_the_log(config: Config) -> Result<()> {
     let daemon = tokio::spawn(crate::run(config.clone(), async {
         let _ = stopped.await;
     }));
-    let folder = config.runtime_dir.as_ref().context("a runtime folder")?;
-    while UnixStream::connect(folder.join("nm-daemon.sock"))
-        .await
-        .is_err()
-    {
+    let socket = socket(&config)?;
+    while UnixStream::connect(&socket).await.is_err() {
         ensure!(!daemon.is_finished(), "the daemon ended");
         sleep(Duration::from_millis(5)).await;
     }
@@ -317,7 +295,6 @@ async fn read_the_log(config: Config) -> Result<()> {
         grep: None,
         limit: 1150,
         follow: false,
-        json: false,
     };
     let lines = printed(&config, options.clone()).await?;
     assert_eq!(lines.len(), 1150);
@@ -331,20 +308,17 @@ async fn read_the_log(config: Config) -> Result<()> {
     }
     let one = LogsOptions {
         grep: Some("NUMBER 1200".into()),
-        json: true,
         ..options.clone()
     };
     assert_eq!(
         printed(&config, one).await?,
-        [
-            r#"{"fields":{"ssid":"Example"},"level":3,"message":"number 1200","run_ms":1,"target":"nm_daemon::test","timestamp_ms":1200}"#
-        ]
+        [r#"1970-01-01T00:00:01.200Z  INFO nm_daemon::test: number 1200 ssid="Example""#]
     );
 
     stop.send(()).ok().context("the daemon does not listen")?;
     daemon.await??;
     let error = printed(&config, options).await.unwrap_err();
-    ensure!(crate::output::is_reported_error(&error), "{error:#}");
+    ensure!(error.to_string().contains("is not running"), "{error:#}");
     Ok(())
 }
 
@@ -392,8 +366,7 @@ impl Run {
             crate::logging::store_layer(config.log_database(), config.default_log_file())?;
         let subscriber = tracing::Dispatch::new(tracing_subscriber::registry().with(layer));
         config.logs = Some(log.logs());
-        let socket = config.runtime_dir.as_ref().context("a runtime folder")?;
-        let socket = socket.join("nm-daemon.sock");
+        let socket = socket(&config)?;
         let (stop, stopped) = oneshot::channel::<()>();
         let daemon = tokio::spawn(crate::run(config, async {
             let _ = stopped.await;
@@ -447,7 +420,6 @@ async fn follow_a_restart(config: Config) -> Result<()> {
                 grep: Some("WANTED".into()),
                 limit: 500,
                 follow: true,
-                json: false,
             };
             let mut notes = Vec::new();
             crate::logs_command::print(&config, &options, &mut output, &mut notes)?;

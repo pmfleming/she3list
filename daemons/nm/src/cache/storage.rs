@@ -361,6 +361,12 @@ mod tests {
     use super::Repository;
     use crate::cache::CacheRead;
 
+    type Record = std::collections::BTreeMap<String, bool>;
+
+    fn record(ok: bool) -> Record {
+        [("ok".to_owned(), ok)].into()
+    }
+
     #[test]
     fn identical_records_are_not_rewritten() {
         use std::os::unix::fs::MetadataExt;
@@ -369,21 +375,15 @@ mod tests {
             root: directory.path.clone(),
         };
         let inode = || fs::metadata(repository.path("value.json")).unwrap().ino();
-        repository
-            .write_json("value.json", &serde_json::json!({"ok": true}))
-            .unwrap();
+        repository.write_json("value.json", &record(true)).unwrap();
         let written = inode();
-        repository
-            .write_json("value.json", &serde_json::json!({"ok": true}))
-            .unwrap();
+        repository.write_json("value.json", &record(true)).unwrap();
         assert_eq!(inode(), written);
-        repository
-            .write_json("value.json", &serde_json::json!({"ok": false}))
-            .unwrap();
+        repository.write_json("value.json", &record(false)).unwrap();
         assert_ne!(inode(), written);
         assert!(matches!(
-            repository.read_json::<serde_json::Value>("value.json").unwrap(),
-            CacheRead::Available(value) if value["ok"] == false
+            repository.read_json::<Record>("value.json").unwrap(),
+            CacheRead::Available(value) if value == record(false)
         ));
     }
 
@@ -394,35 +394,25 @@ mod tests {
             root: directory.path.clone(),
         };
         assert!(matches!(
-            repository
-                .read_json::<serde_json::Value>("value.json")
-                .unwrap(),
+            repository.read_json::<Record>("value.json").unwrap(),
             CacheRead::Missing
         ));
         fs::create_dir_all(&directory.path).unwrap();
         fs::write(repository.path("value.json"), "not json").unwrap();
         assert!(matches!(
-            repository
-                .read_json::<serde_json::Value>("value.json")
-                .unwrap(),
+            repository.read_json::<Record>("value.json").unwrap(),
             CacheRead::Corrupt { .. }
         ));
         fs::write(repository.path("value.json"), "{\"ok\":true}").unwrap();
         assert!(matches!(
-            repository
-                .read_json::<serde_json::Value>("value.json")
-                .unwrap(),
+            repository.read_json::<Record>("value.json").unwrap(),
             CacheRead::Available(_)
         ));
         #[cfg(unix)]
         {
             std::os::unix::fs::symlink(repository.path("value.json"), repository.path("link.json"))
                 .unwrap();
-            assert!(
-                repository
-                    .read_json::<serde_json::Value>("link.json")
-                    .is_err()
-            );
+            assert!(repository.read_json::<Record>("link.json").is_err());
         }
     }
 

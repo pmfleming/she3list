@@ -21,7 +21,7 @@ use super::{
     ACTIVE_CONNECTION_IFACE, DEVICE_IFACE, HealthSubject, Nm,
     inventory::active_connection_state_name,
 };
-use crate::error::{DomainError, ErrorOperation, check_cancellation};
+use crate::error::{DomainError, ErrorOperation, Rule, check_cancellation, field_name};
 use crate::variant::{setting, setting_string, value_string_map};
 
 const VPN_CONNECTION_IFACE: &str = "org.freedesktop.NetworkManager.VPN.Connection";
@@ -92,16 +92,24 @@ impl Nm {
     }
 
     pub(crate) fn deactivate_vpn(&self, selector: &VpnSelector) -> Result<VpnDisconnectResult> {
-        let active = self.vpn_status()?.active.into_iter().find(|active| {
-            match (&selector.uuid, &selector.path) {
-                (Some(uuid), _) => &active.uuid == uuid,
-                (None, Some(path)) => {
-                    &active.path == path || active.profile_path.as_ref() == Some(path)
-                }
-                (None, None) => true,
+        let mut matching = self.vpn_status()?.active;
+        matching.retain(|active| match (&selector.uuid, &selector.path) {
+            (Some(uuid), _) => &active.uuid == uuid,
+            (None, Some(path)) => {
+                &active.path == path || active.profile_path.as_ref() == Some(path)
             }
+            (None, None) => true,
         });
-        let Some(active) = active else {
+        if selector.uuid.is_none() && selector.path.is_none() && matching.len() > 1 {
+            return Err(DomainError::validation(
+                ErrorOperation::VpnOperation,
+                field_name!("uuid"),
+                Rule::Missing,
+                "More than one VPN is active. Say which one to disconnect",
+            )
+            .into());
+        }
+        let Some(active) = matching.into_iter().next() else {
             return Ok(VpnDisconnectResult {
                 status: DisconnectStatus::Noop,
                 message: "No matching VPN connection is active".to_string(),
@@ -344,10 +352,11 @@ fn vpn_activation_error(id: &str, reason: TypedReason, state_name: &str) -> anyh
         crate::error::ErrorSource::NetworkManager,
         format!("{id} failed to connect"),
     )
-    .with_detail("reason", reason.name)
-    .with_detail("reason_category", serde_json::json!(reason.category))
+    .with_detail("reason", &reason.name)
+    .with_detail("reason_category", reason.category.as_str())
     .with_detail("reason_code", reason.code)
     .with_detail("vpn_state", state_name)
+    .with_reason(reason)
     .into()
 }
 
@@ -478,14 +487,14 @@ mod tests {
 
         // NM_VPN_CONNECTION_STATE_REASON_NO_SECRETS
         let missing_secrets = vpn_failure(&status(Some(6), 1, 9)).expect("failure");
-        let report = ErrorReport::from_error(&missing_secrets, ErrorOperation::Unknown);
+        let report = ErrorReport::from_error(&missing_secrets, ErrorOperation::Initialize);
         assert_eq!(report.code, ErrorCode::SecretRequired);
-        assert_eq!(report.details["reason"], "no-secrets");
-        assert_eq!(report.details["reason_category"], "authentication");
+        assert_eq!(report.detail("reason"), Some("no-secrets"));
+        assert_eq!(report.detail("reason_category"), Some("authentication"));
 
         let login_failed = vpn_failure(&status(Some(6), 1, 10)).expect("failure");
         assert_eq!(
-            ErrorReport::from_error(&login_failed, ErrorOperation::Unknown).code,
+            ErrorReport::from_error(&login_failed, ErrorOperation::Initialize).code,
             ErrorCode::WrongPassword
         );
 

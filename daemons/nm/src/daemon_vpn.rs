@@ -1,142 +1,96 @@
 use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
 use anyhow::Result;
-use nm_api::events::{Phase, VpnEvent};
-use nm_api::methods::Method;
+use nm_api::events::VpnProgress;
 use nm_api::params::{VpnConnectParams, VpnSelectParams};
-use nm_api::registry::Stream;
 use nm_api::replies::Started;
-use shelllist_daemon_tokio::EventEmitter as SignalEmitter;
 
 use crate::application::Application;
-use crate::daemon_event::{Endings, OperationEvents, started};
-use crate::daemon_runtime::{DaemonRuntime, TaskKind};
-use crate::error::{DomainError, ErrorOperation};
-use crate::model::{SelectionKind, VpnDisconnectResult, VpnSelector};
+use crate::daemon_methods::nonempty;
+use crate::daemon_runtime::{DaemonRuntime, End, Operation};
+use crate::error::{DomainError, ErrorOperation, Rule, field_name};
+use crate::model::{SelectionKind, VpnSelector};
 
 const DEFAULT_TIMEOUT_SECS: u64 = 45;
 const MAX_TIMEOUT_SECS: u64 = 300;
 
-const ENDINGS: Endings<VpnEvent> = Endings {
-    operation: ErrorOperation::VpnOperation,
-    failed: VpnEvent::Failed,
-    cancelled: VpnEvent::Cancelled,
-    cancellation_message: "VPN activation was cancelled",
-};
-
-fn selector(uuid: Option<String>, path: Option<String>) -> VpnSelector {
+/// With neither it is the only active VPN.
+pub(crate) fn selector(params: VpnSelectParams) -> VpnSelector {
     VpnSelector {
-        uuid: nonempty(uuid),
-        path: nonempty(path),
+        uuid: nonempty(params.uuid),
+        path: nonempty(params.path),
     }
 }
 
-fn selector_and_timeout(params: VpnConnectParams) -> Result<(VpnSelector, Duration)> {
-    let selector = selector(params.uuid, params.path);
+pub(crate) fn selector_and_timeout(params: VpnConnectParams) -> Result<(VpnSelector, Duration)> {
+    let (uuid, path) = (params.uuid, params.path);
+    let selector = selector(VpnSelectParams { uuid, path });
     SelectionKind::Vpn.validate(selector.uuid.as_deref(), selector.path.as_deref())?;
     let timeout = params.timeout.unwrap_or(DEFAULT_TIMEOUT_SECS);
     if timeout == 0 || timeout > MAX_TIMEOUT_SECS {
         return Err(DomainError::validation(
             ErrorOperation::VpnOperation,
-            format!("timeout must be between 1 and {MAX_TIMEOUT_SECS} seconds"),
+            field_name!("timeout"),
+            Rule::Range {
+                least: 1,
+                most: MAX_TIMEOUT_SECS.cast_signed(),
+            },
+            format!("the timeout must be between 1 and {MAX_TIMEOUT_SECS} seconds"),
         )
-        .with_detail("timeout", timeout)
         .into());
     }
     Ok((selector, Duration::from_secs(timeout)))
 }
 
-fn nonempty(value: Option<String>) -> Option<String> {
-    value.filter(|value| !value.trim().is_empty())
-}
-
-pub(crate) fn disconnect(
-    runtime: &Arc<DaemonRuntime>,
-    params: VpnSelectParams,
-) -> Result<VpnDisconnectResult> {
-    let selector = selector(params.uuid, params.path);
-    runtime.call_application(Method::VpnDisconnect, move |application| {
-        application.disconnect_vpn(&selector)
-    })
-}
-
-pub(crate) fn start_connect(
+pub(crate) fn start(
     runtime: &Arc<DaemonRuntime>,
     params: VpnConnectParams,
-    owner: Option<String>,
-    emitter: SignalEmitter<'static>,
+    owner: &str,
 ) -> Result<Started> {
     let (selector, timeout) = selector_and_timeout(params)?;
-    let request_id = runtime.start_cancellable(
-        "vpn",
-        TaskKind::Vpn,
-        owner,
-        None,
-        move |nm, cancellation, request_id| {
-            run_vpn_worker(nm, request_id, &selector, timeout, cancellation, &emitter);
-        },
-    )?;
-    Ok(started(
-        Stream::Vpn,
-        request_id,
-        "VPN activation started; listen for Event('vpn', event_json) signals",
-    ))
+    let first = VpnProgress::Preparing;
+    let request_id = runtime.begin("vpn", owner, first, move |nm, operation| {
+        run(nm, operation, &selector, timeout);
+    })?;
+    Ok(Started { request_id })
 }
 
-fn run_vpn_worker(
+fn run(
     nm: &crate::nm::Nm,
-    request_id: &str,
+    operation: &Operation<VpnProgress>,
     selector: &VpnSelector,
     timeout: Duration,
-    cancellation: &AtomicBool,
-    emitter: &SignalEmitter<'static>,
 ) {
-    let events = OperationEvents::new(emitter, request_id);
-    events.event(VpnEvent::Started {
-        phase: Phase::Preparing,
-        uuid: selector.uuid.clone(),
-        path: selector.path.clone(),
-    });
-    events.event(VpnEvent::Progress {
-        phase: Phase::Activating,
-    });
-
+    operation.tell(VpnProgress::Activating);
     let result = Application::new(nm)
-        .connect_vpn(selector, timeout, Some(cancellation))
+        .connect_vpn(selector, timeout, Some(operation.cancellation()))
         .and_then(|result| nm.ensure_current_owner().map(|()| result));
-    let disconnect = |result: &crate::model::VpnActivationResult| {
-        let _ = Application::new(nm).disconnect_vpn(selector);
-        tracing::info!(%request_id, id = %result.vpn.id, "disconnected VPN that connected after cancellation");
-    };
-    events.finish(
-        result,
-        cancellation,
-        disconnect,
-        |result| VpnEvent::Succeeded {
-            phase: Phase::Complete,
-            result: Box::new(result),
-        },
-        &ENDINGS,
-    );
+    operation.tell(match operation.end(result) {
+        End::Done(result) => VpnProgress::Connected(Box::new(result)),
+        End::TooLate(result) => {
+            let _ = Application::new(nm).disconnect_vpn(selector);
+            tracing::info!(request_id = operation.id(), id = %result.vpn.id, "disconnected VPN that connected after cancellation");
+            VpnProgress::Cancelled
+        }
+        End::Cancelled => VpnProgress::Cancelled,
+        End::Failed(failure) => VpnProgress::Failed(failure),
+    });
 }
 
 #[cfg(test)]
 mod tests {
     use super::selector_and_timeout;
+    use nm_api::events::VpnProgress;
     use nm_api::params::VpnConnectParams;
 
     #[test]
     fn late_cancellation_disconnects_the_vpn_without_deleting_its_profile() -> anyhow::Result<()> {
         use crate::test_support::workflows::{ACTIVE, FakeNm, Outcome, isolated};
         for rejected in [0, 301] {
-            assert!(
-                selector_and_timeout(connect(&format!(r#"{{"uuid":"u","timeout":{rejected}}}"#)))
-                    .is_err()
-            );
+            assert!(selector_and_timeout(connect("u", rejected)).is_err());
         }
-        assert!(selector_and_timeout(connect(r#"{"uuid":"u","timeout":300}"#)).is_ok());
+        assert!(selector_and_timeout(connect("u", 300)).is_ok());
         isolated(
             concat!(
                 module_path!(),
@@ -144,21 +98,10 @@ mod tests {
             ),
             || {
                 let fake = FakeNm::new([Outcome::CancelOnSuccess], true)?;
-                let cancellation = fake.cancellation();
-                let (selector, timeout) =
-                    selector_and_timeout(connect(r#"{"uuid":"test-vpn","timeout":1}"#))?;
-                let event = fake.terminal_event(|emitter| {
-                    super::run_vpn_worker(
-                        &fake.nm,
-                        "late-vpn",
-                        &selector,
-                        timeout,
-                        &cancellation,
-                        &emitter,
-                    )
-                })?;
-                assert_eq!(event["event"], "cancelled", "{event}");
-                assert_eq!(event["request_id"], "late-vpn");
+                let (selector, timeout) = selector_and_timeout(connect("test-vpn", 1))?;
+                let (operation, told) = fake.operation(VpnProgress::Preparing)?;
+                super::run(&fake.nm, &operation, &selector, timeout);
+                assert_eq!(*told.borrow(), VpnProgress::Cancelled);
                 let state = fake.state.lock().unwrap();
                 assert_eq!(state.deactivated, [ACTIVE]);
                 assert_eq!(state.deleted, 0);
@@ -167,7 +110,11 @@ mod tests {
         )
     }
 
-    fn connect(json: &str) -> VpnConnectParams {
-        serde_json::from_str(json).expect("connect params")
+    fn connect(uuid: &str, timeout: u64) -> VpnConnectParams {
+        VpnConnectParams {
+            uuid: Some(uuid.into()),
+            timeout: Some(timeout),
+            ..Default::default()
+        }
     }
 }

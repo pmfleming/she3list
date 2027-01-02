@@ -84,17 +84,20 @@ impl TestBus {
         })
     }
 
-    /// Private, newly-created 0700 directory; also usable by isolated sockets.
-    pub(crate) fn runtime_directory(&self) -> &std::path::Path {
-        &self.directory
-    }
-
     pub(crate) fn address(&self) -> &str {
         self.address.trim()
     }
 
     pub(crate) fn connect(&self) -> Result<Connection> {
-        Ok(Builder::address(self.address()).build()?)
+        let connection = Builder::address(self.address());
+        // A test can call what it serves here at once, see [`super::TestPeer::new`].
+        Ok(connection.serve_at("/", super::TestEndpoint).build()?)
+    }
+
+    /// As the daemon connects, with the agent that NetworkManager calls.
+    pub(crate) fn connect_daemon(&self) -> Result<Connection> {
+        let connection = Builder::address(self.address());
+        Ok(crate::daemon_secret::with_agent(connection).build()?)
     }
 }
 

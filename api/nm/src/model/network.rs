@@ -4,12 +4,14 @@
 use std::borrow::Cow;
 
 use serde::{Deserialize, Serialize};
+use shelllist_daemon_core::socket::Secret;
 
 use super::{
     ActivateStatus, ActiveState, ConnectionKind, ConnectivityState, DeactivateStatus, DeviceKind,
     DeviceState, DisconnectStatus, HotspotStartStatus, HotspotStopStatus, NetworkManagerState,
     RadioStatus, TypedReason, VpnConnectStatus, VpnState, WifiBand, WifiMode,
 };
+use crate::words::words;
 
 #[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
 pub struct NetworkInventory {
@@ -148,22 +150,22 @@ pub struct VpnDisconnectResult {
     pub path: Option<String>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum HotspotUnavailableReason {
-    NoWifiDevice,
-    ApModeUnsupported,
-    WifiDisabled,
-    DeviceBusy,
+words! {
+    HotspotUnavailableReason {
+        NoWifiDevice = "no-wifi-device",
+        ApModeUnsupported = "ap-mode-unsupported",
+        WifiDisabled = "wifi-disabled",
+        DeviceBusy = "device-busy",
+    }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum HotspotSecurity {
-    /// WPA2-Personal; the widest-compatibility secure option.
-    WpaPsk,
-    /// WPA3-Personal.
-    Sae,
+words! {
+    HotspotSecurity {
+        /// WPA2-Personal; the widest-compatibility secure option.
+        WpaPsk = "wpa-psk",
+        /// WPA3-Personal.
+        Sae = "sae",
+    }
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Deserialize)]
@@ -191,7 +193,7 @@ pub struct HotspotDevice {
     pub bands: Vec<WifiBand>,
 }
 
-#[derive(Debug, Clone, Default, Serialize, PartialEq, Deserialize)]
+#[derive(Debug, Default, Serialize, Deserialize)]
 pub struct HotspotStatus {
     pub active: bool,
     pub device_path: Option<String>,
@@ -206,22 +208,21 @@ pub struct HotspotStatus {
     pub active_connection: Option<String>,
     pub state: Option<u32>,
     pub state_name: Option<ActiveState>,
-    /// Present only when the caller started this hotspot in the current daemon
-    /// session; NetworkManager does not hand secrets back for a running profile.
+    /// Only at the end of `hotspot.start`. `hotspot.status` has none: NetworkManager does not
+    /// hand back the secret of a running profile.
     pub share: Option<HotspotShare>,
 }
 
-#[derive(Clone, Serialize, PartialEq, Deserialize)]
-#[serde(remote = "Self")]
+/// What another device scans to join. The code has the passphrase, a **secret**.
+#[derive(Debug, Serialize, Deserialize)]
 pub struct HotspotShare {
     pub ssid: String,
     pub auth_type: Cow<'static, str>,
     pub hidden: bool,
-    pub qr_payload: String,
+    pub qr_payload: Secret<String>,
 }
 
-#[derive(Clone, Serialize, PartialEq, Deserialize)]
-#[serde(remote = "Self")]
+#[derive(Debug, Serialize, Deserialize)]
 pub struct HotspotStartResult {
     pub status: HotspotStartStatus,
     pub message: String,
@@ -229,7 +230,7 @@ pub struct HotspotStartResult {
     pub generated_passphrase: bool,
     /// True when the daemon generated the SSID because none was supplied.
     pub generated_ssid: bool,
-    pub passphrase: String,
+    pub passphrase: Secret<String>,
     pub hotspot: HotspotStatus,
 }
 
@@ -319,9 +320,4 @@ pub struct PrimaryConnectionIdentity {
     pub connection_type: String,
     pub type_name: Option<String>,
     pub device_iface: Option<String>,
-}
-
-crate::quiet::quiet! {
-    HotspotShare {}
-    HotspotStartResult {}
 }

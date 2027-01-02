@@ -4,7 +4,7 @@ use anyhow::Result;
 
 mod lifecycle;
 
-fn saved_profile(flags: u32) -> Result<ConnectionSettings> {
+pub(crate) fn saved_profile(flags: u32) -> Result<ConnectionSettings> {
     Ok(ConnectionSettings::from([
         (
             "connection".into(),

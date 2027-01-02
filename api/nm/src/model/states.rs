@@ -4,7 +4,7 @@ use crate::words::words;
 
 words! {
     /// NetworkManager as a whole.
-    NetworkManagerState or Unknown {
+    NetworkManagerState {
         Asleep = "asleep",
         Disconnected = "disconnected",
         Disconnecting = "disconnecting",
@@ -16,7 +16,7 @@ words! {
     }
 
     /// A device.
-    DeviceState or Unknown {
+    DeviceState {
         Unmanaged = "unmanaged",
         Unavailable = "unavailable",
         Disconnected = "disconnected",
@@ -33,7 +33,7 @@ words! {
     }
 
     /// An active connection.
-    ActiveState or Unknown {
+    ActiveState {
         Activating = "activating",
         Activated = "activated",
         Deactivating = "deactivating",
@@ -42,7 +42,7 @@ words! {
     }
 
     /// A VPN that a plugin runs. WireGuard has none, only an [`ActiveState`].
-    VpnState or Unknown {
+    VpnState {
         Prepare = "prepare",
         NeedAuth = "need-auth",
         Connect = "connect",
@@ -54,7 +54,7 @@ words! {
     }
 
     /// How far the connection reaches.
-    ConnectivityState or Unknown {
+    ConnectivityState {
         None = "none",
         /// A sign-in page stands before the internet.
         Portal = "portal",
@@ -63,7 +63,7 @@ words! {
         Unknown = "unknown",
     }
 
-    DeviceKind or Unknown {
+    DeviceKind {
         Ethernet = "ethernet",
         Wifi = "wifi",
         Bluetooth = "bluetooth",
@@ -96,7 +96,7 @@ words! {
         Unknown = "unknown",
     }
 
-    ConnectionKind or Other {
+    ConnectionKind {
         Ethernet = "ethernet",
         Wifi = "wifi",
         Bluetooth = "bluetooth",
@@ -113,7 +113,7 @@ words! {
     }
 
     /// What a Wi-Fi device is doing.
-    WifiMode or Unknown {
+    WifiMode {
         Adhoc = "adhoc",
         Infrastructure = "infrastructure",
         AccessPoint = "access-point",

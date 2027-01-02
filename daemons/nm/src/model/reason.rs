@@ -169,8 +169,8 @@ impl TypedReasonExt for TypedReason {
 #[test]
 fn the_words_and_reasons_are_the_frozen_ones() {
     use crate::test_support::same_codes;
-    let words = |reason: TypedReason| (reason.name, reason.category);
-    same_codes("codes VpnState", vpn_state_name);
+    let words = |reason: TypedReason| format!("{} {}", reason.name, reason.category);
+    same_codes("codes VpnState", |it| vpn_state_name(it).to_string());
     same_codes("reasons DeviceReason", |code| {
         words(device_state_reason(code))
     });

@@ -4,6 +4,7 @@ use super::{
     connect_target_for_network_key, network_entries_with_profile_matches, security_flags_label,
     security_label, ssid_for_network_key,
 };
+use crate::error::ErrorOperation;
 use crate::model::WifiConnectTargetExt;
 
 #[test]
@@ -110,16 +111,24 @@ fn opaque_network_keys_are_stable_and_resolve_exact_ssid_bytes() {
         "ssid-hex:4578616d706c65|security:open|ifname:776c616e30"
     );
     assert_eq!(
-        ssid_for_network_key(&entry.key).unwrap().as_bytes(),
+        ssid_for_network_key(ErrorOperation::Connect, &entry.key)
+            .unwrap()
+            .as_bytes(),
         b"Example"
     );
     assert_eq!(
-        connect_target_for_network_key(&entry.key, None)
+        connect_target_for_network_key(ErrorOperation::Connect, &entry.key, None)
             .unwrap()
             .ssid_bytes(),
         b"Example"
     );
-    assert!(ssid_for_network_key("/org/freedesktop/NetworkManager/AccessPoint/1").is_err());
+    assert!(
+        ssid_for_network_key(
+            ErrorOperation::Connect,
+            "/org/freedesktop/NetworkManager/AccessPoint/1"
+        )
+        .is_err()
+    );
 }
 
 fn test_ap(flags: u32, wpa_flags: u32, rsn_flags: u32) -> AccessPoint {
