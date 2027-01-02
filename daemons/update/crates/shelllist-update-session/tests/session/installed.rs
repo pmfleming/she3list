@@ -176,8 +176,11 @@ async fn the_session_manager_is_not_asked_while_an_installation_runs_or_was_cut_
 /// What was cut short is more than that the computer waits for its restart.
 #[tokio::test]
 async fn an_installation_that_was_cut_short_is_not_hidden_behind_the_restart() -> Result<()> {
-    let (running, root, _) = beside_root("cut short").await?;
-    root.install();
+    let place = Place::new()?;
+    place.order("cut short")?;
+    Root::listen(&place, true)?;
+    let observations = place.path("observations.sock");
+    let running = Running::start_in(place, |it| it.observations = Some(observations)).await?;
     let mut peer = running.peer().await?;
     assert!(peer.call::<Refresh>(&()).await?.map_err(no)?.awaits_restart);
     let overview = peer.call::<Overview>(&()).await?.map_err(no)?;
