@@ -537,11 +537,25 @@ fn classify_zbus_source(
     error: &Error,
     operation: ErrorOperation,
 ) -> Option<(ErrorCode, ErrorSource)> {
-    let error = find_cause::<zbus::Error>(error)?;
-    if crate::sync_dbus::is_no_runtime(error) {
+    let error = dbus_cause(error)?;
+    if crate::sync_dbus::is_no_runtime(&error) {
         return Some((ErrorCode::InternalError, ErrorSource::Internal));
     }
-    Some((zbus_error_code(error, operation), ErrorSource::Dbus))
+    Some((zbus_error_code(&error, operation), ErrorSource::Dbus))
+}
+
+/// What D-Bus said. Setting a property and asking the bus itself give the narrower of the two
+/// types of errors.
+fn dbus_cause(error: &Error) -> Option<Cow<'_, zbus::Error>> {
+    let wide = find_cause::<zbus::Error>(error).map(Cow::Borrowed);
+    wide.or_else(|| {
+        let narrow = find_cause::<zbus::fdo::Error>(error)?;
+        Some(Cow::Owned(narrow.clone().into()))
+    })
+}
+
+pub(crate) fn is_from_dbus(error: &Error) -> bool {
+    dbus_cause(error).is_some()
 }
 
 fn classify_io_source(error: &Error) -> Option<(ErrorCode, ErrorSource)> {
@@ -562,8 +576,8 @@ where
 }
 
 fn concrete_source_details(error: &Error) -> Details {
-    if let Some(error) = find_cause::<zbus::Error>(error) {
-        return zbus_source_details(error);
+    if let Some(error) = dbus_cause(error) {
+        return zbus_source_details(&error);
     }
     if let Some(error) = find_cause::<io::Error>(error) {
         return io_source_details(error);
@@ -605,6 +619,13 @@ fn zbus_error_code(error: &zbus::Error, operation: ErrorOperation) -> ErrorCode 
     let name = name.as_deref();
     match error {
         _ if name.is_some_and(dbus_name_is_authorization) => ErrorCode::AuthorizationRequired,
+        // Everything that these ask is asked of NetworkManager.
+        _ if name.is_some_and(dbus_name_is_absent_service)
+            && networkmanager_operation(operation) =>
+        {
+            ErrorCode::NetworkmanagerUnavailable
+        }
+        _ if name.is_some_and(dbus_name_is_absent_service) => ErrorCode::NotFound,
         _ if name.is_some_and(dbus_name_is_not_found) => ErrorCode::NotFound,
         // NetworkManager stopped answering: the same transient condition as it
         // being absent, not an operation deadline that a caller may retry into.
@@ -653,12 +674,17 @@ fn dbus_name_is_authorization(name: &str) -> bool {
     )
 }
 
+fn dbus_name_is_absent_service(name: &str) -> bool {
+    matches!(
+        name,
+        "org.freedesktop.DBus.Error.NameHasNoOwner" | "org.freedesktop.DBus.Error.ServiceUnknown"
+    )
+}
+
 fn dbus_name_is_not_found(name: &str) -> bool {
     matches!(
         name,
-        "org.freedesktop.DBus.Error.NameHasNoOwner"
-            | "org.freedesktop.DBus.Error.ServiceUnknown"
-            | "org.freedesktop.DBus.Error.UnknownObject"
+        "org.freedesktop.DBus.Error.UnknownObject"
             | "org.freedesktop.NetworkManager.UnknownConnection"
             | "org.freedesktop.NetworkManager.UnknownDevice"
     )
@@ -765,7 +791,7 @@ mod tests {
             ),
             (
                 Fdo::ServiceUnknown("absent".into()),
-                ErrorCode::NotFound,
+                ErrorCode::NetworkmanagerUnavailable,
                 "org.freedesktop.DBus.Error.ServiceUnknown",
             ),
             (
@@ -774,14 +800,17 @@ mod tests {
                 "org.freedesktop.DBus.Error.UnknownObject",
             ),
         ] {
-            let error = zbus::Error::FDO(Box::new(error));
-            let report = ErrorReport::from_error(
-                &ensure_domain(ErrorOperation::Status, error.into()),
-                ErrorOperation::Initialize,
-            );
-            assert_eq!(report.code, code, "{name}");
-            assert_eq!(report.source, ErrorSource::Dbus);
-            assert_eq!(report.detail("dbus_error_name"), Some(name));
+            // Setting a property gives it bare.
+            let wide = zbus::Error::FDO(Box::new(error.clone()));
+            for error in [anyhow::Error::from(wide), error.into()] {
+                let report = ErrorReport::from_error(
+                    &ensure_domain(ErrorOperation::Status, error),
+                    ErrorOperation::Initialize,
+                );
+                assert_eq!(report.code, code, "{name}");
+                assert_eq!(report.source, ErrorSource::Dbus);
+                assert_eq!(report.detail("dbus_error_name"), Some(name));
+            }
         }
     }
 }

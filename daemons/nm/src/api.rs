@@ -22,7 +22,7 @@ use tokio::sync::broadcast::error::RecvError;
 use crate::application::Application;
 use crate::daemon_runtime::{DaemonRuntime, Progress};
 use crate::daemon_status::network_updates::NetworkUpdates;
-use crate::error::{ErrorOperation, err_chain, find_domain_error, refused};
+use crate::error::{ErrorOperation, err_chain, find_domain_error, is_from_dbus, refused};
 use crate::{
     daemon_band, daemon_connect, daemon_hotspot, daemon_methods, daemon_qr, daemon_scan,
     daemon_secret, daemon_statistics, daemon_vpn, portal,
@@ -123,7 +123,8 @@ fn refused_otherwise<E: Send + Sync + 'static>(
     error: anyhow::Error,
     said: impl FnOnce(Problem) -> Option<E>,
 ) -> Refused<E> {
-    if find_domain_error(&error).is_none() {
+    // What D-Bus says comes as it is; what the method says itself has no place in a domain.
+    if find_domain_error(&error).is_none() && !is_from_dbus(&error) {
         return refusal(error);
     }
     match refused(operation, &error) {
