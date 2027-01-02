@@ -19,7 +19,9 @@ use crate::{
 use std::{
     borrow::Cow,
     collections::{HashSet, VecDeque},
+    ffi::OsString,
     fs::{self, File},
+    os::unix::ffi::OsStringExt as _,
     panic::{AssertUnwindSafe, catch_unwind},
     path::{Path, PathBuf},
     time::{Duration, Instant},
@@ -1150,13 +1152,13 @@ pub(super) fn path_text(path: &Path) -> BackendResult<Cow<'_, str>> {
     let address = address.map_err(|()| invalid_data("Artifact path must be absolute"))?;
     Ok(String::from(address).into())
 }
-/// Inverse of [`path_text`].
+/// Inverse of [`path_text`]. It is not read as an address, in which a `..` would not be left.
 fn path_of(text: String) -> PathBuf {
-    let address = text
-        .starts_with("file:")
-        .then(|| url::Url::parse(&text).ok());
-    let path = address.flatten().and_then(|it| it.to_file_path().ok());
-    path.unwrap_or_else(|| text.into())
+    let Some(written) = text.strip_prefix("file://") else {
+        return text.into();
+    };
+    let path = percent_encoding::percent_decode_str(written).collect();
+    OsString::from_vec(path).into()
 }
 fn valid_echo_metadata(image_identity: &str, source_entry_id: &str, created_at: u64) -> bool {
     image_identity.len() <= 256 && source_entry_id.len() <= 128 && i64::try_from(created_at).is_ok()
@@ -1297,6 +1299,22 @@ fn decode_summary(row: &Row) -> BackendResult<EntrySummary> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_path_is_read_back_as_it_was_stored() {
+        use std::os::unix::ffi::OsStrExt as _;
+        for path in [
+            b"/made up/100% and \"#?.png".as_slice(),
+            b"/made \xff up/100% and \"#?\n.png",
+            b"/made up/../there/\xff.png",
+            b"/made \xff up/../there.png",
+            b"/../%2e%2e/\xff/.../..",
+        ] {
+            let path = Path::new(std::ffi::OsStr::from_bytes(path));
+            let stored = path_text(path).unwrap().into_owned();
+            assert_eq!(path_of(stored), path);
+        }
+    }
 
     fn admitting(path: &Path) -> Database {
         let mut db = Database::open(path).unwrap();
