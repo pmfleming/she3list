@@ -12767,11 +12767,25 @@ theorem core.engine.edit.Engine.leads_on.sp (q : Gh) (self : core.engine.Engine)
     rintro r - ⟨h6, h7, b, m, t', O', rfl⟩
     exact ⟨h6, h7, Or.inl ht⟩
   unfold core.engine.edit.Engine.leads_on
+  have k2 : T True (do
+      if drawing = self.drawing then
+        let b := core.option.Option.is_some self.edit
+        if b then core.plain.is core.cmp.PartialEqUsize core.marker.CopyUsize self.field place else ok false
+      else ok false) (fun _ => True) := by
+    split
+    · dsimp only
+      split
+      · exact T.mono (T.of (core.plain.is.sp _ _ _ _ (by eqs))) (fun _ _ _ => trivial)
+      · exact T.ok trivial
+    · exact T.ok trivial
+  refine T.bind k2 ?_
+  intro opened _ _
   repeat' first
     | exact T.ok k0
     | exact k1
     | split
     | (refine T.bind (T.of (core.plain.is.sp _ _ _ _ (by eqs))) ?_; intro _ _ _)
+    | (refine T.bind (T.of (core.engine.focus.Engine.acts_at.sp _ _)) ?_; intro _ _ _)
     | dsimp only
 
 theorem core.engine.Engine.put_one_back.sp (self : core.engine.Engine) (h1 : TodoOk self.todo) (h2 : TodoOk self.after) :
@@ -21568,7 +21582,7 @@ theorem core.engine.edit.Engine.forget_sent.two {P : Two} {e' e : core.engine.En
 theorem core.engine.edit.Engine.leads_on.two {P : Two} {e' e : core.engine.Engine} (h : Rel P e' e) (state : core.ids.StateId) (place : Std.Usize) (drawing : Std.U32) :
     V (Same.r P) (core.engine.edit.Engine.leads_on e' state place drawing) (core.engine.edit.Engine.leads_on e state place drawing) := by
   cases h
-  unfold core.engine.edit.Engine.leads_on
+  unfold core.engine.edit.Engine.leads_on core.engine.focus.Engine.acts_at
   v_go
 theorem core.engine.edit.Engine.is_refused.two {P : Two} {e' e : core.engine.Engine} (h : Rel P e' e) (place : Std.Usize) :
     V (fun a b => a = b) (core.engine.edit.Engine.is_refused e' place) (core.engine.edit.Engine.is_refused e place) := by

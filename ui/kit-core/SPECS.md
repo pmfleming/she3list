@@ -106,7 +106,7 @@ Decided by the owner on 31 December 2026 and built the same day: the engine chan
 
 ## What the translator makes of the core
 
-The core was shaped to what Charon and Aeneas accept, as measured on this machine. The whole core goes through in one run: 21,724 lines of Lean on 2 January 2027, no errors. On a quiet machine that takes about four minutes.
+The core was shaped to what Charon and Aeneas accept, as measured on this machine. The whole core goes through in one run: 21,728 lines of Lean on 2 January 2027, no errors. On a quiet machine that takes about four minutes.
 
 ```
 charon cargo --preset=aeneas --start-from kit_core::core --dest-file k.llbc -- --no-default-features
