@@ -8,6 +8,7 @@ use std::{
         Arc, Mutex as StdMutex, MutexGuard,
         atomic::{AtomicBool, Ordering},
     },
+    time::Instant,
 };
 
 use clip_api::{
@@ -94,6 +95,9 @@ pub struct SettingsManager {
     state: StdMutex<SettingsState>,
     path: Option<PathBuf>,
     transaction: AsyncMutex<()>,
+    /// Whoever asks is told that the daemon ends. What has its turn already is finished.
+    ending: watch::Sender<bool>,
+    /// Nobody has their turn any more.
     stopping: AtomicBool,
     policy: Arc<dyn PolicyControl>,
     capture: Arc<dyn CaptureControl>,
@@ -132,6 +136,10 @@ impl SettingsState {
             last_dropped: capture.dropped().borrow().clone(),
         }
     }
+}
+
+fn stopping() -> BackendError {
+    BackendError::stopping("Clipboard service is shutting down")
 }
 
 /// What was asked is stored already, so this is no refusal to do it.
@@ -189,6 +197,7 @@ impl SettingsManager {
             state: StdMutex::new(state),
             path,
             transaction: AsyncMutex::new(()),
+            ending: watch::Sender::new(false),
             stopping: AtomicBool::new(false),
             policy,
             capture,
@@ -227,12 +236,32 @@ impl SettingsManager {
         Ok(self.validated_state()?.recording)
     }
 
+    fn goes_on(&self) -> BackendResult<()> {
+        match *self.ending.borrow() {
+            true => Err(stopping()),
+            false => Ok(()),
+        }
+    }
+
+    /// One after the other. Whoever still waits when the daemon ends has changed nothing, and
+    /// is told so at once.
+    async fn turn(&self) -> BackendResult<tokio::sync::MutexGuard<'_, ()>> {
+        let mut ending = self.ending.subscribe();
+        tokio::select! {
+            biased;
+            _ = ending.wait_for(|it| *it) => Err(stopping()),
+            turn = self.transaction.lock() => Ok(turn),
+        }
+    }
+
     /// The largest entry that is taken.
     pub(crate) fn max_entry_bytes(&self) -> BackendResult<u64> {
+        self.goes_on()?;
         Ok(self.validated_state()?.limits.max_entry_bytes)
     }
 
     pub(crate) fn collapse_self_echoes(&self) -> BackendResult<bool> {
+        self.goes_on()?;
         Ok(self.validated_state()?.limits.collapse_self_echoes)
     }
 
@@ -242,7 +271,7 @@ impl SettingsManager {
 
     fn validated_state(&self) -> BackendResult<MutexGuard<'_, SettingsState>> {
         if self.stopping.load(Ordering::Acquire) {
-            return Err(BackendError::stopping("Clipboard service is shutting down"));
+            return Err(stopping());
         }
         self.lock_state("Clipboard settings are unavailable")
     }
@@ -253,7 +282,7 @@ impl SettingsManager {
     }
 
     pub async fn update(&self, update: SettingsUpdate) -> BackendResult<UpdatedSettings> {
-        let _transaction = self.transaction.lock().await;
+        let _transaction = self.turn().await?;
         let recording = self.recording()?;
         // Without a history there is nothing they could be set for.
         let before = self.policy.policy().await?;
@@ -289,7 +318,7 @@ impl SettingsManager {
 
     /// Read what the history has. Recording is not touched: it opens the store when it starts.
     pub(crate) async fn initialize(&self) -> BackendResult<()> {
-        let _transaction = self.transaction.lock().await;
+        let _transaction = self.turn().await?;
         let limits = self.policy.policy().await?;
         let excess = limits.excess(self.policy.held().await?);
         if excess > 0 {
@@ -303,6 +332,7 @@ impl SettingsManager {
     }
 
     pub(crate) async fn limits(&self) -> BackendResult<Limits> {
+        self.goes_on()?;
         self.recording()?;
         let read = async {
             let limits = self.policy.policy().await?;
@@ -354,7 +384,7 @@ impl SettingsManager {
     }
 
     pub(crate) async fn quiesce(&self) -> BackendResult<CaptureGuard<'_>> {
-        let transaction = self.transaction.lock().await;
+        let transaction = self.turn().await?;
         self.quiesce_or_resume().await?;
         Ok(CaptureGuard {
             manager: self,
@@ -379,7 +409,12 @@ impl SettingsManager {
     }
 
     pub async fn set_paused(&self, paused: bool, private: bool) -> BackendResult<Capture> {
-        let _transaction = self.transaction.lock().await;
+        let _transaction = self.turn().await.inspect_err(|_| {
+            // The choice is not saved any more, but what the person wants kept out stays out.
+            if paused {
+                self.capture.cut();
+            }
+        })?;
         self.recording()?;
         let recording = match (paused, private) {
             (false, _) => Recording::On,
@@ -479,13 +514,15 @@ impl SettingsManager {
         result
     }
 
-    pub(crate) async fn stop_capture(&self) -> BackendResult<()> {
+    /// What is being copied has until `last`.
+    pub(crate) async fn stop_capture(&self, last: Instant) -> BackendResult<()> {
+        self.ending.send_replace(true);
         // Serialize with policy/wipe/resume transitions and prevent a request
         // already accepted by a transport from reopening capture at shutdown.
         let _transaction = self.transaction.lock().await;
         self.stopping.store(true, Ordering::Release);
         let _ = self.record_capture(Err(failed("Capture ends with the daemon")));
-        let stopped = self.capture.shutdown().await.map_err(failed);
+        let stopped = self.capture.shutdown(last).await.map_err(failed);
         let closed = self.close_admission().await;
         let stopped = stopped.and(closed);
         self.tell();
@@ -493,12 +530,12 @@ impl SettingsManager {
     }
 
     pub async fn reconcile_capture(&self) -> BackendResult<()> {
-        let _transaction = self.transaction.lock().await;
+        let _transaction = self.turn().await?;
         self.apply_capture(self.recording()?).await
     }
 
     pub async fn refresh_capture(&self) -> BackendResult<()> {
-        let _transaction = self.transaction.lock().await;
+        let _transaction = self.turn().await?;
         let verified = self.verify_capture(self.recording()?.paused()).await;
         let stopped = self
             .lock_state("Capture state is unavailable")?
@@ -547,6 +584,7 @@ mod tests {
     use std::{
         fs,
         sync::{Arc, atomic::Ordering::SeqCst},
+        time::Instant,
     };
 
     use tempfile::tempdir;
@@ -743,11 +781,55 @@ mod tests {
         let (manager, services) = manager(None);
         manager.reconcile_capture().await.unwrap();
         assert!(!services.paused.load(SeqCst));
-        manager.stop_capture().await.unwrap();
+        manager.stop_capture(Instant::now()).await.unwrap();
         assert!(services.paused.load(SeqCst));
         assert!(!services.policy.lock().unwrap().admission);
         assert!(manager.set_paused(false, false).await.is_err());
         assert!(manager.reconcile_capture().await.is_err());
+        assert!(services.paused.load(SeqCst));
+    }
+
+    /// Whoever waits for their turn has changed nothing yet, so nobody has to find out how it
+    /// ended, however long the one before them takes.
+    #[tokio::test]
+    async fn whoever_waits_for_the_settings_is_told_at_once_that_the_daemon_ends() {
+        let (manager, services) = manager(None);
+        manager.reconcile_capture().await.unwrap();
+        let hangs = manager.transaction.lock().await;
+        let stopping = |ended: Result<(), crate::backend::BackendError>| {
+            let error = ended.unwrap_err();
+            assert_eq!(
+                error.kind,
+                crate::backend::BackendErrorKind::Stopping,
+                "{error}"
+            );
+        };
+        let waiting = async {
+            let (paused, updated, wiped, looked) = tokio::join!(
+                manager.set_paused(true, false),
+                manager.update(entries(5)),
+                manager.quiesce(),
+                manager.refresh_capture(),
+            );
+            stopping(paused.map(drop));
+            stopping(updated.map(drop));
+            stopping(wiped.map(drop));
+            stopping(looked);
+            // And whoever comes now.
+            stopping(manager.set_paused(true, false).await.map(drop));
+            stopping(manager.limits().await.map(drop));
+            stopping(manager.max_entry_bytes().map(drop));
+            stopping(manager.collapse_self_echoes().map(drop));
+        };
+        let told = tokio::time::timeout(std::time::Duration::from_secs(1), waiting);
+        tokio::select! {
+            biased;
+            told = told => told.expect("they wait for the one who hangs"),
+            _ = manager.stop_capture(Instant::now()) => panic!("it has not waited for its turn"),
+        }
+        assert!(!services.paused.load(SeqCst));
+        drop(hangs);
+        manager.stop_capture(Instant::now()).await.unwrap();
         assert!(services.paused.load(SeqCst));
     }
 

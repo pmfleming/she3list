@@ -2,6 +2,7 @@
 use std::{
     collections::HashMap,
     fs::File,
+    io::ErrorKind,
     os::fd::AsFd,
     sync::Arc,
     time::{Duration, Instant},
@@ -28,7 +29,7 @@ use super::{
     Generation,
     policy::{MAX_OFFERS, MAX_SEATS, OfferedMimes},
     transfer::{MAX_TRANSFERS, Received, Transfer},
-    worker::{Job, Session},
+    worker::{Job, Session, lost},
 };
 
 enum Offer {
@@ -171,7 +172,7 @@ impl State {
         let Some(pending) = self.offers.remove(&id) else {
             return;
         };
-        if (self.skip_initial && !self.ready) || self.session.is_finishing() {
+        if (self.skip_initial && !self.ready) || self.session.control.is_finishing() {
             return;
         }
         self.start(pending);
@@ -212,14 +213,20 @@ impl State {
 
     fn receive(&mut self) {
         // Move out only the small bounded transfer list; blank fallback may append.
+        let now = Instant::now();
+        let finishes = self.session.control.finishes();
         for mut receiving in std::mem::take(&mut self.transfers) {
             if !self.session.control.gate.accepts(receiving.generation) {
                 continue;
             }
-            match receiving.transfer.receive(Instant::now()) {
+            let given = match finishes {
+                Some(last) if last <= now => Err(ErrorKind::TimedOut.into()),
+                _ => receiving.transfer.receive(now),
+            };
+            match given {
                 Ok(false) => self.transfers.push(receiving),
                 Ok(true) => self.finish(receiving),
-                Err(_) if self.session.is_finishing() => {
+                Err(_) if finishes.is_some() => {
                     lost("its program did not give it in time, or it is too large");
                 }
                 Err(_) => tracing::debug!(
@@ -242,7 +249,7 @@ impl State {
                 };
                 // Full means drop, not wait: a pause always stays responsive. Nothing comes
                 // after the last ones, so they wait.
-                if self.session.is_finishing() {
+                if self.session.control.is_finishing() {
                     if self.session.jobs.send(job).is_err() {
                         lost("the history takes nothing any more");
                     }
@@ -273,12 +280,6 @@ impl State {
     }
 }
 
-/// Said when the daemon ends. Until then whoever copied it sees that it is not there, and can
-/// copy it again.
-fn lost(reason: &str) {
-    tracing::warn!(reason, "What was copied last is not recorded");
-}
-
 const INITIALIZATION_TIMEOUT: Duration = Duration::from_secs(5);
 
 pub(super) fn run(session: Arc<Session>, skip_initial: bool) -> Result<(), String> {
@@ -305,7 +306,7 @@ fn run_on(connection: Connection, session: Arc<Session>, skip_initial: bool) -> 
     };
     connection.display().sync(&qh, Barrier::Registry);
     let followed = follow(&connection, &mut queue, &mut state);
-    if state.session.is_finishing() && !state.transfers.is_empty() {
+    if state.session.control.is_finishing() && !state.transfers.is_empty() {
         lost("the compositor is gone, or the history");
     }
     followed
@@ -330,7 +331,7 @@ fn follow(
             return Err("Wayland capture initialization timed out".into());
         }
         state.receive();
-        if session.is_finishing() && state.transfers.is_empty() {
+        if session.control.is_finishing() && state.transfers.is_empty() {
             break;
         }
         // Sleep until protocol traffic, transfer data, a close signal, or the
@@ -339,6 +340,7 @@ fn follow(
             .transfers
             .iter()
             .map(|receiving| receiving.transfer.deadline())
+            .chain(session.control.finishes())
             .chain((!state.ready).then_some(initialization))
             .min();
         crate::wayland_io::read_events::<_, { MAX_TRANSFERS + 2 }>(

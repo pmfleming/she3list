@@ -228,7 +228,22 @@ Both ends are the same build. Another one is turned away at the opening, before 
 
 When a connection ends, its watches, searches, paste sessions and edits end, its challenge to wipe is void, and its unfinished operations are cancelled: a screenshot that the person is choosing, an editor that is open. What is being written at that moment is written, also when it is the daemon that ends.
 
-The daemon leaves within 26 seconds of being told to end, whatever hangs, and systemd would kill it after 30. It takes no more calls. A question that is still open after 3 seconds is refused as `Stopping`, and a change after 14 as `Late`: nobody knows how it ends. A copy that is being read at that moment is still recorded, within 15 seconds and as long as its program does not pause for 5; nothing is taken after it. If it does not come, the log says that what was copied last is not recorded. After 20 seconds at the latest the history is closed, also under work that still holds it. If anything was cut off, the daemon ends with an error, and the log says what. Nothing that was written is lost, and nothing is there in half: of an edit that the compositor did not take, the new text is in the history and not on the clipboard.
+The daemon leaves within 26 seconds of being told to end, whatever hangs, and systemd would kill it after 30. It takes no more calls. A question that is still open after 3 seconds is refused as `Stopping`, and a change after 14 as `Late`: nobody knows how it ends. A copy that is being read at that moment is still recorded, if all of it comes within 13 seconds and its program does not pause for 5; nothing is taken after it. If it does not come, the log says that what was copied last is not recorded, and the daemon ends without an error. Only if the history then takes more than 2 seconds to write it, 15 in all, does the daemon end with one. After 20 seconds at the latest the history is closed, also under work that still holds it. If anything was cut off, the daemon ends with an error, and the log says what. Nothing that was written is lost, and nothing is there in half: of an edit that the compositor did not take, the new text is in the history and not on the clipboard.
+
+A program that is ended while it gives its copy leaves a half that looks whole: nothing in the clipboard's protocol tells one from the other, and the half is recorded. That can happen at any time, and is likeliest when the session ends, because the daemon and the programs are then told to end at the same moment.
+
+Until the copy is there, and for 3 seconds at most, those who are connected and those who still come are told at once:
+
+| Request | While the daemon ends |
+|---|---|
+| `HistoryQuery`, `HistorySearch`, `GetSettings` | `Stopping` |
+| `Publish`, `PublishText`, `PublishFiles`, `Screenshot`, `Interactive`, `Action`, `DeleteEntries`, `EditBegin`, `EditCommit`, `UpdateSettings` | `Stopping`, and nothing is done |
+| `SetPaused` | `Stopping`, and the choice is not saved. A pause keeps out the copy that is being read, unless it is being written already |
+| `WipeCommit` | `Stopping`. A daemon that ends begins no wipe: nothing is deleted, and the challenge is not used up. One that has begun is finished |
+| `WipePrepare`, `HistoryRevision`, `Details`, `Thumbnail`, `SessionBegin`, `SessionHidden`, `SessionWait`, `SessionEnd`, `EditCancel`, `OperationStatus`, `CancelOperation`, `PublishSensitive` | answered as ever |
+| `HistoryChanged`, `CaptureChanged`, `Operation` | begin as ever |
+
+After that every request is told `Stopping`, and every stream ends with `Closing`. Who waited for the settings when the end began has changed nothing yet, and is told `Stopping` too.
 
 To stop watching an operation does not end it; `CancelOperation` does, for the connection that began it. After a call without an answer nobody knows what became of it, and nothing is ever published, pasted or deleted again by itself.
 

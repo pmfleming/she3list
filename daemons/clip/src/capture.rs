@@ -1,7 +1,10 @@
 //! Capture lifecycle contracts. Publication has an independent lifetime.
-use std::sync::{
-    Mutex, MutexGuard,
-    atomic::{AtomicBool, AtomicU64, Ordering},
+use std::{
+    sync::{
+        Mutex, MutexGuard,
+        atomic::{AtomicBool, AtomicU64, Ordering},
+    },
+    time::Instant,
 };
 
 use async_trait::async_trait;
@@ -41,10 +44,15 @@ pub trait CaptureControl: Send + Sync {
     async fn set_paused(&self, paused: bool, max_bytes: u64) -> Result<(), String>;
     async fn is_paused(&self) -> Result<bool, String>;
 
-    /// The daemon ends. What is being copied is still recorded, and nothing after it.
-    async fn shutdown(&self) -> Result<(), String> {
+    /// The daemon ends. What is being copied is still recorded if it comes by `last`, and
+    /// nothing after it.
+    async fn shutdown(&self, _last: Instant) -> Result<(), String> {
         self.set_paused(true, 0).await
     }
+
+    /// The person wants nothing recorded, and the daemon ends: [`shutdown`](Self::shutdown)
+    /// waits no longer. Whoever asks is not held up.
+    fn cut(&self) {}
 
     /// The most recent capture dropped after a definite storage failure,
     /// until a later submission succeeds. Capture itself keeps running.

@@ -1152,7 +1152,10 @@ pub(super) fn path_text(path: &Path) -> BackendResult<Cow<'_, str>> {
     let address = address.map_err(|()| invalid_data("Artifact path must be absolute"))?;
     Ok(String::from(address).into())
 }
-/// Inverse of [`path_text`]. It is not read as an address, in which a `..` would not be left.
+/// Inverse of [`path_text`]: every folder, every `..` and the name come back with each of their
+/// bytes. Of a path that is no text, slashes that are doubled or at the end and a `.` are not
+/// written, as they lead nowhere else. It is not read as an address, in which a `..` would not
+/// be left.
 fn path_of(text: String) -> PathBuf {
     let Some(written) = text.strip_prefix("file://") else {
         return text.into();
@@ -1312,7 +1315,23 @@ mod tests {
         ] {
             let path = Path::new(std::ffi::OsStr::from_bytes(path));
             let stored = path_text(path).unwrap().into_owned();
-            assert_eq!(path_of(stored), path);
+            assert_eq!(path_of(stored).as_os_str(), path.as_os_str());
+        }
+        // A text is stored as it is. Otherwise what leads nowhere else is left out.
+        for (path, read) in [
+            (
+                b"/made up//there/./".as_slice(),
+                b"/made up//there/./".as_slice(),
+            ),
+            (b"/made \xff up/there/", b"/made \xff up/there"),
+            (b"//made \xff up///there", b"/made \xff up/there"),
+            (b"/made \xff up/./there/.", b"/made \xff up/there"),
+        ] {
+            let path = Path::new(std::ffi::OsStr::from_bytes(path));
+            let stored = path_text(path).unwrap().into_owned();
+            let again = path_of(stored);
+            assert_eq!(again.as_os_str().as_bytes(), read);
+            assert_eq!(again, path);
         }
     }
 
