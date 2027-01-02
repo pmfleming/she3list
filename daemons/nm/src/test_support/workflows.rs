@@ -18,10 +18,11 @@ use crate::variant::value_map;
 pub(crate) const DEVICE: &str = "/org/freedesktop/NetworkManager/Devices/1";
 pub(crate) const PROFILE: &str = "/org/freedesktop/NetworkManager/Settings/1";
 pub(crate) const ACTIVE: &str = "/org/freedesktop/NetworkManager/ActiveConnection/1";
+const AGENT_MANAGER: &str = "/org/freedesktop/NetworkManager/AgentManager";
 const AP1: &str = "/org/freedesktop/NetworkManager/AccessPoint/1";
 const AP2: &str = "/org/freedesktop/NetworkManager/AccessPoint/2";
 
-mod saved_activation;
+pub(crate) mod saved_activation;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Outcome {
@@ -56,15 +57,24 @@ pub(crate) struct State {
     last_scan: i64,
     /// The connection leads to a sign-in page instead of the internet.
     pub(crate) captive: bool,
+    /// It led to one, and somebody signed in there.
+    pub(crate) signed_in: bool,
     pub(crate) cancellation: Arc<AtomicBool>,
-    /// `Some` never answers what the settings of a profile are, and counts who waits.
+    /// `Some` keeps back what the settings of a profile are, and counts who waits.
     pub(crate) unanswered: Option<usize>,
+    /// This user may not change a radio.
+    pub(crate) denied: bool,
+    wireless_enabled: bool,
+    wwan_enabled: bool,
+    /// Who registered as an agent for secrets.
+    pub(crate) agent: Option<String>,
 }
 
 impl State {
     fn activate(&mut self, specific: &str) -> OwnedObjectPath {
         self.activations.push(specific.to_string());
-        self.ap = specific.to_string();
+        // Without one it takes the access point that it likes best.
+        self.ap = if specific == "/" { AP1 } else { specific }.to_string();
         self.current = Some(
             self.script
                 .pop_front()
@@ -78,6 +88,13 @@ impl State {
             std::thread::spawn(move || callback(settings));
         }
         path(ACTIVE)
+    }
+
+    fn allowed(&self) -> zbus::fdo::Result<()> {
+        if self.denied {
+            return Err(zbus::fdo::Error::AccessDenied("not for this user".into()));
+        }
+        Ok(())
     }
 
     fn active_state(&self) -> u32 {
@@ -109,6 +126,21 @@ impl FakeNm {
         script: impl IntoIterator<Item = Outcome>,
     ) -> Result<Self> {
         Self::with_peer(TestPeer::on_bus(bus)?, script, false, crate::nm::NM_DEST)
+    }
+
+    /// The same, and the one saved profile is a VPN.
+    pub(crate) fn vpn_on_bus(
+        bus: &super::bus::TestBus,
+        script: impl IntoIterator<Item = Outcome>,
+    ) -> Result<Self> {
+        Self::with_peer(TestPeer::on_bus(bus)?, script, true, crate::nm::NM_DEST)
+    }
+
+    /// Takes an agent for secrets, which it does not without this.
+    pub(crate) fn take_agents(&self) -> Result<()> {
+        let server = self.peer.server.object_server();
+        server.at(AGENT_MANAGER, AgentManager(self.state.clone()))?;
+        Ok(())
     }
 
     fn with_peer(
@@ -149,8 +181,13 @@ impl FakeNm {
             scans: None,
             last_scan: -1,
             captive: false,
+            signed_in: false,
             cancellation: Arc::new(AtomicBool::new(false)),
             unanswered: None,
+            denied: false,
+            wireless_enabled: true,
+            wwan_enabled: false,
+            agent: None,
         }));
         let server = peer.server.object_server();
         server.at(NM_PATH, Manager(state.clone()))?;
@@ -219,7 +256,12 @@ impl Manager {
     #[zbus(property)]
     fn connectivity(&self) -> u32 {
         // Internet reachability may still be unknown when the link is ready.
-        if self.0.lock().unwrap().captive { 2 } else { 0 }
+        let state = self.0.lock().unwrap();
+        match (state.captive, state.signed_in) {
+            (true, _) => 2,
+            (false, true) => 4,
+            (false, false) => 0,
+        }
     }
     #[zbus(property)]
     fn version(&self) -> &str {
@@ -236,15 +278,35 @@ impl Manager {
     #[zbus(property)]
     fn primary_connection(&self) -> OwnedObjectPath {
         let state = self.0.lock().unwrap();
-        path(if state.captive && state.current.is_some() {
-            ACTIVE
-        } else {
-            "/"
-        })
+        path(
+            if (state.captive || state.signed_in) && state.current.is_some() {
+                ACTIVE
+            } else {
+                "/"
+            },
+        )
     }
     #[zbus(property)]
     fn wireless_enabled(&self) -> bool {
-        true
+        self.0.lock().unwrap().wireless_enabled
+    }
+    #[zbus(property)]
+    fn set_wireless_enabled(&self, enabled: bool) -> zbus::fdo::Result<()> {
+        let mut state = self.0.lock().unwrap();
+        state.allowed()?;
+        state.wireless_enabled = enabled;
+        Ok(())
+    }
+    #[zbus(property)]
+    fn wwan_enabled(&self) -> bool {
+        self.0.lock().unwrap().wwan_enabled
+    }
+    #[zbus(property)]
+    fn set_wwan_enabled(&self, enabled: bool) -> zbus::fdo::Result<()> {
+        let mut state = self.0.lock().unwrap();
+        state.allowed()?;
+        state.wwan_enabled = enabled;
+        Ok(())
     }
     #[zbus(property)]
     fn active_connections(&self) -> Vec<OwnedObjectPath> {
@@ -263,6 +325,16 @@ impl Manager {
     ) -> (OwnedObjectPath, OwnedObjectPath) {
         assert_eq!(device.as_str(), DEVICE);
         // NM completes partial visible profiles using the selected access point.
+        let connection = settings.entry("connection".into()).or_default();
+        let completed = [
+            ("id", "Example"),
+            ("uuid", "test-vpn"),
+            ("type", "802-11-wireless"),
+        ];
+        for (key, value) in completed {
+            let whole = || crate::variant::owned_value(value).unwrap();
+            connection.entry(key.into()).or_insert_with(whole);
+        }
         if specific.as_str() != "/" {
             settings
                 .entry("802-11-wireless".into())
@@ -334,6 +406,19 @@ impl Manager {
     }
 }
 
+struct AgentManager(Arc<Mutex<State>>);
+#[zbus::interface(name = "org.freedesktop.NetworkManager.AgentManager")]
+impl AgentManager {
+    fn register_with_capabilities(
+        &self,
+        _id: &str,
+        _capabilities: u32,
+        #[zbus(header)] header: zbus::message::Header<'_>,
+    ) {
+        self.0.lock().unwrap().agent = header.sender().map(ToString::to_string);
+    }
+}
+
 struct Settings(Arc<Mutex<State>>);
 #[zbus::interface(name = "org.freedesktop.NetworkManager.Settings")]
 impl Settings {
@@ -374,19 +459,13 @@ impl Profile {
         HashMap::new()
     }
     async fn get_settings(&self) -> ConnectionSettings {
-        let settings = {
-            let mut state = self.0.lock().unwrap();
-            if let Some(waiting) = &mut state.unanswered {
-                *waiting += 1;
-                None
-            } else {
-                Some(state.settings.clone())
-            }
-        };
-        match settings {
-            Some(settings) => settings,
-            None => std::future::pending().await,
+        if let Some(waiting) = &mut self.0.lock().unwrap().unanswered {
+            *waiting += 1;
         }
+        while self.0.lock().unwrap().unanswered.is_some() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        self.0.lock().unwrap().settings.clone()
     }
     fn update(&self, settings: ConnectionSettings) {
         let mut state = self.0.lock().unwrap();

@@ -15,6 +15,8 @@ use crate::error::{ErrorOperation, operation_result};
 #[cfg(test)]
 mod in_process_tests;
 #[cfg(test)]
+mod session_tests;
+#[cfg(test)]
 mod stop_tests;
 
 const LANE_SHUTDOWN: Duration = Duration::from_secs(5);
