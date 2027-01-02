@@ -1,4 +1,6 @@
 //! What the types say beyond their fields.
+use std::path::Path;
+
 use nm_api::{
     NmDaemon,
     events::{Attempt, ConnectStep, SecretEvent},
@@ -142,9 +144,23 @@ fn no_secret_is_printed() {
         format!("{:?}", examples::shared_profile()),
         format!("{:?}", examples::hotspot()),
         format!("{:?}", examples::hotspot_started()),
+        format!("{:?}", examples::qr_image()),
+        format!("{:?}", examples::saved_secret()),
     ];
-    for text in printed {
+    for text in &printed {
         assert!(!text.contains(MADE_UP), "{text}");
+    }
+    // A new type with a secret comes into the list above.
+    let sources = sources();
+    let mut keepers = fields(&sources)
+        .filter(|field| field.kind.contains("Secret<"))
+        .map(|field| field.of)
+        .collect::<Vec<_>>();
+    keepers.dedup();
+    assert!(keepers.len() >= 11, "{keepers:?}");
+    for keeper in keepers {
+        let whole = format!("{keeper} {{");
+        assert!(printed.iter().any(|it| it.contains(&whole)), "{keeper}");
     }
     // Who somebody is is no secret, and still nothing for a log.
     let login = EnterpriseAuth {
@@ -152,6 +168,81 @@ fn no_secret_is_printed() {
         ..EnterpriseAuth::default()
     };
     assert_eq!(format!("{login:?}"), "EnterpriseAuth { .. }");
+}
+
+/// The sources of this crate, for what no value of a type can say.
+fn sources() -> String {
+    let mut folders = vec![Path::new(env!("CARGO_MANIFEST_DIR")).join("src")];
+    let mut text = String::new();
+    while let Some(folder) = folders.pop() {
+        for entry in folder.read_dir().unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                folders.push(path);
+            } else if path.file_name().unwrap() != "examples.rs" {
+                text += &std::fs::read_to_string(path).unwrap();
+            }
+        }
+    }
+    text
+}
+
+struct Field<'a> {
+    /// The type that has it.
+    of: &'a str,
+    name: &'a str,
+    kind: &'a str,
+}
+
+/// Every named field of every type, each on a line of its own as the formatter writes them.
+fn fields(sources: &str) -> impl Iterator<Item = Field<'_>> {
+    let mut of = "";
+    sources.lines().filter_map(move |line| {
+        if line == "}" {
+            of = "";
+        }
+        let line = line.trim();
+        let words = line.strip_prefix("pub ").unwrap_or(line);
+        let mut kinds = ["struct ", "enum "].iter();
+        if let Some(named) = kinds.find_map(|kind| words.strip_prefix(kind)) {
+            of = named.split(|it: char| !it.is_alphanumeric()).next()?;
+            return None;
+        }
+        let (name, kind) = words.strip_suffix(',')?.split_once(": ")?;
+        let named = |it: char| it.is_ascii_lowercase() || it.is_ascii_digit() || it == '_';
+        let field = !of.is_empty() && name.chars().all(named);
+        field.then_some(Field { of, name, kind })
+    })
+}
+
+/// Whoever adds a password as plain text, or takes the wrapping off one, hears of it here.
+#[test]
+fn what_sounds_like_a_secret_is_one() {
+    let ends = [
+        "password",
+        "passphrase",
+        "pin",
+        "psk",
+        "payload",
+        "svg",
+        "secret",
+        "secrets",
+        "values",
+    ];
+    let sources = sources();
+    let mut secrets = 0;
+    for Field { of, name, kind } in fields(&sources) {
+        let secret = kind.contains("Secret<");
+        let last = name.rsplit('_').next().unwrap();
+        // Whether there is one may be known, and an open network has none.
+        let open = (of, name) == ("NetworkShareHint", "qr_payload");
+        if ends.contains(&last) && kind != "bool" && !open {
+            assert!(secret, "{of}.{name}: {kind}");
+        }
+        assert!(!secret || ends.contains(&last), "{of}.{name} is a secret");
+        secrets += usize::from(secret);
+    }
+    assert!(secrets >= 19, "{secrets}");
 }
 
 /// It is still what was sent on the other side.

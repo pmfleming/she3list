@@ -324,6 +324,29 @@ pub fn shared_profile() -> ProfileReply {
     })
 }
 
+/// The saved secrets of a WEP profile, which has more than one.
+pub fn saved_secret() -> ProfileReply {
+    let key = |name: &str| (name.to_owned(), secret("made-up-passphrase"));
+    ProfileReply::Secret(WifiProfileSecret {
+        path: PROFILE.into(),
+        available: true,
+        kind: "wep".into(),
+        setting_name: Some("802-11-wireless-security".into()),
+        secret_keys: vec!["wep-key0".into(), "wep-key1".into()],
+        primary_secret_key: Some("wep-key0".into()),
+        values: [key("wep-key0"), key("wep-key1")].into(),
+    })
+}
+
+pub fn qr_image() -> QrImage {
+    QrImage {
+        ssid: "Example".into(),
+        qr_payload: qr_payload().payload,
+        qr_svg: secret("<svg/>"),
+        password: Some(secret("made-up-passphrase")),
+    }
+}
+
 pub fn prompt() -> SecretPrompt {
     SecretPrompt {
         request_id: "secret-1".into(),

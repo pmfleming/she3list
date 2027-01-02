@@ -798,6 +798,7 @@ pub struct NetworkShareHint {
     pub reason: Option<String>,
     pub requires_profile_secret_check: bool,
     pub profile_path: Option<String>,
+    /// Only of a network without a password, so there is no secret in it.
     pub qr_payload: Option<String>,
 }
 
