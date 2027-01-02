@@ -365,10 +365,7 @@ impl Engine {
         let id = f.id;
         let zone = f.zone;
         let acts = f.acts;
-        let leads_to = match &edit {
-            Some(_) => f.leads_to,
-            None => None,
-        };
+        let edited = edit.is_some();
         let value = f.control.value();
         let owner = self.owner_of(zone);
         if !acts {
@@ -380,12 +377,8 @@ impl Engine {
             self.memory.only = shown_kind(&value);
             self.sift(true);
         }
-        if let Some(state) = leads_to {
-            self.todo.push(Then::LeadsOn {
-                state,
-                place,
-                drawing: self.drawing,
-            });
+        if edited {
+            self.will_lead_on(place);
         }
         self.todo.push(Then::Saved {
             field: id,
@@ -445,6 +438,20 @@ impl Engine {
         if let Some(f) = self.view.fields.get_mut(place) {
             f.saving = true;
             f.waits = queued > 0;
+        }
+    }
+
+    /// If this field leads to another state, that comes once the panel has seen the save.
+    fn will_lead_on(&mut self, place: usize) {
+        let drawing = self.drawing;
+        if let Some(f) = self.view.fields.get(place) {
+            if let Some(state) = f.leads_to {
+                self.todo.push(Then::LeadsOn {
+                    state,
+                    place,
+                    drawing,
+                });
+            }
         }
     }
 
