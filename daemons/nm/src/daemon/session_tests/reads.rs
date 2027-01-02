@@ -236,6 +236,9 @@ pub(super) fn plain_update() -> WifiProfileUpdate {
     settings
 }
 
+/// The interface, the class and the type of a record, and its bytes.
+type Found = (i32, u16, u16, Vec<u8>);
+
 /// It is there, and has nothing to tell.
 struct Resolver;
 #[zbus::interface(name = "org.freedesktop.resolve1.Manager")]
@@ -247,7 +250,7 @@ impl Resolver {
         _class: u16,
         _type: u16,
         _flags: u64,
-    ) -> (Vec<(i32, u16, u16, Vec<u8>)>, u64) {
+    ) -> (Vec<Found>, u64) {
         (Vec::new(), 0)
     }
 }

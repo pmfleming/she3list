@@ -41,7 +41,16 @@ mod forget;
 mod generated {
     include!(concat!(env!("OUT_DIR"), "/generated_config.rs"));
 }
+#[expect(
+    clippy::disallowed_types,
+    clippy::disallowed_methods,
+    reason = "the fields of a record are one text in the log database, until the state is moved (job 12)"
+)]
 mod log_store;
+#[expect(
+    clippy::disallowed_types,
+    reason = "the fields of a record are one text in the log database, until the state is moved (job 12)"
+)]
 pub mod logging;
 mod logs_command;
 mod model;

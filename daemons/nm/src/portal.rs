@@ -13,6 +13,10 @@ use std::{
     sync::{Mutex, OnceLock},
 };
 
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the ledger of the sign-in pages is JSON in a file that only this daemon reads, until it is in the store (job 12)"
+)]
 pub(crate) mod ledger;
 
 use crate::{

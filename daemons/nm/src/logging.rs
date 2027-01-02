@@ -296,7 +296,8 @@ fn write_records(
                 level: level_number(Level::WARN),
                 target: module_path!().to_owned(),
                 message: "log queue was full; records were dropped".to_owned(),
-                fields: serde_json::json!({ "count": lost }).to_string(),
+                fields: Value::from(Map::from_iter([("count".to_owned(), lost.into())]))
+                    .to_string(),
             });
         }
         if !batch.is_empty() {

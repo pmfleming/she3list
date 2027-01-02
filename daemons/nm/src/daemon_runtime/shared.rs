@@ -88,7 +88,7 @@ pub(super) enum Control {
     Refresh(oneshot::Sender<()>),
     /// Which of it a change in NetworkManager may have altered.
     NetworkChanged(SharedPayloadDemand),
-    Refreshed(SharedPayloads, SharedPayloadDemand),
+    Refreshed(Box<SharedPayloads>, SharedPayloadDemand),
     Shutdown(oneshot::Sender<()>),
 }
 
@@ -123,7 +123,7 @@ pub(super) async fn run(runtime: Weak<DaemonRuntime>, mut receiver: mpsc::Receiv
                 let Some(runtime) = runtime.upgrade() else {
                     return;
                 };
-                runtime.shared.tell(read, asked);
+                runtime.shared.tell(*read, asked);
                 refresh.done(&runtime);
             }
         }
@@ -215,7 +215,7 @@ fn submit(runtime: &Arc<DaemonRuntime>, asked: SharedPayloadDemand) -> bool {
             if asked.status {
                 read.status = reader.observe_status().ok();
             }
-            let _ = control.blocking_send(Control::Refreshed(read, asked));
+            let _ = control.blocking_send(Control::Refreshed(Box::new(read), asked));
         }),
     );
     if let Err(error) = &queued {
