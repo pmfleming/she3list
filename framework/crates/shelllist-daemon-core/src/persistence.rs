@@ -47,10 +47,10 @@ pub struct Persistence {
     pub parts: Vec<Part>,
 }
 
-/// Data in a file of their own without snapshots. Nobody is asked about them: if the file
-/// is damaged or gone, they begin empty, and if only its log is, they go on without the last
-/// changes. One that is ready, was never replaced and has nothing to say in `detail` is not
-/// mentioned.
+/// Data in a file of their own without snapshots. [`Persistence::question`] is never about them:
+/// if the file is damaged or gone, they begin empty, and if only its log is, they go on without
+/// the last changes. A daemon that asks the person about them in other cases says so beside this.
+/// One that is ready, was never replaced and has nothing to say in `detail` is not mentioned.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Part {
     /// What the data are, such as `history`.

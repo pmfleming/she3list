@@ -6,12 +6,13 @@ use super::support::{
 use anyhow::{Context, Result, ensure};
 use app_api::{
     applications::{
-        CatalogChanged, ChoosePersistence, History, Persistence, PersistenceChanged,
+        AnswerHistory, CatalogChanged, ChoosePersistence, History, Persistence, PersistenceChanged,
         ResourcesChanged, UpdateSettings,
     },
+    kept::{HistoryAnswer, HistoryQuestion, Kept, Unreadable},
     model::ResourceHistoryPoint,
-    params::{QueryParams, ResourceHistoryParams, UpdateSettingsParams},
-    refusals::NotChanged,
+    params::{AnswerHistoryParams, QueryParams, ResourceHistoryParams, UpdateSettingsParams},
+    refusals::{NoHistory, NotAnswered, NotChanged},
 };
 use shelllist_daemon_core::{
     persistence::{self, Choice, Choose, NotChosen, Problem, State},
@@ -58,7 +59,8 @@ async fn a_damaged_database_is_asked_about_and_answered_over_the_socket() -> Res
     let mut peer = session.peer().await?;
     set_category(&mut peer, "media").await?;
     let ready = peer.call::<Persistence>(&()).await?.map_err(no)?;
-    assert_eq!(ready, persistence::Persistence::ready(None));
+    assert_eq!(ready.databases, persistence::Persistence::ready(None));
+    assert_eq!(ready.history, None);
     drop(peer);
     session.shutdown().await?;
     // The first one is taken soon after the first start, but not at a certain moment.
@@ -78,12 +80,12 @@ async fn a_damaged_database_is_asked_about_and_answered_over_the_socket() -> Res
     let mut states = states(&mut shell).await?;
     let broken = states.until(|now| {
         assert!(
-            matches!(now.state, State::Broken | State::Without),
+            matches!(now.databases.state, State::Broken | State::Without),
             "{now:?}"
         );
-        now.state == State::Broken
+        now.databases.state == State::Broken
     });
-    let question = broken.await?.question.context("a question")?;
+    let question = broken.await?.databases.question.context("a question")?;
     assert_eq!(question.problem, Problem::Damaged);
     assert_eq!(question.snapshot_ms, None);
     assert_eq!(question.choices, [Choice::StartEmpty, Choice::TryAgain]);
@@ -106,10 +108,12 @@ async fn a_damaged_database_is_asked_about_and_answered_over_the_socket() -> Res
     ensure!(fs::read(&database)?.starts_with(b"not a database"));
 
     let done = answer(question.id, Choice::StartEmpty).await?.map_err(no)?;
-    assert_eq!(done.state, State::Ready, "{done:?}");
-    let recovery = done.last_recovery.context("a recovery")?;
+    assert_eq!(done.databases.state, State::Ready, "{done:?}");
+    let recovery = done.databases.last_recovery.context("a recovery")?;
     ensure!(fs::read(&recovery.kept[0])?.starts_with(b"not a database"));
-    states.until(|now| now.state == State::Ready).await?;
+    states
+        .until(|now| now.databases.state == State::Ready)
+        .await?;
     set_category(&mut old, "text").await?;
     catalog.until(|now| *now != before).await?;
     session.shutdown().await
@@ -131,8 +135,10 @@ async fn a_log_that_is_missing_after_a_kill_is_asked_about() -> Result<()> {
 
     let mut shell = session.peer().await?;
     let mut states = states(&mut shell).await?;
-    let broken = states.until(|now| now.state == State::Broken).await?;
-    let question = broken.question.context("a question")?;
+    let broken = states
+        .until(|now| now.databases.state == State::Broken)
+        .await?;
+    let question = broken.databases.question.context("a question")?;
     assert_eq!(question.problem, Problem::MissingLog);
     ensure!(question.detail.contains("are missing"), "{question:?}");
     // The first snapshot is taken at no certain moment.
@@ -148,7 +154,7 @@ async fn a_log_that_is_missing_after_a_kill_is_asked_about() -> Result<()> {
         choice: Choice::TryAgain,
     };
     let answered = shell.call::<ChoosePersistence>(&answer).await?;
-    assert_eq!(answered.map_err(no)?.state, State::Ready);
+    assert_eq!(answered.map_err(no)?.databases.state, State::Ready);
     set_category(&mut shell, "text").await?;
     session.shutdown().await
 }
@@ -220,14 +226,14 @@ async fn a_history_without_its_log_is_kept_and_nobody_is_asked() -> Result<()> {
     session.start_after_shutdown().await?;
 
     let mut peer = session.peer().await?;
-    let goes_on = |now: &persistence::Persistence| {
-        assert_eq!(now.question, None);
-        assert_ne!(now.state, State::Broken);
-        let part = now.parts.first();
+    let goes_on = |now: &Kept| {
+        assert_eq!(now.databases.question, None);
+        assert_ne!(now.databases.state, State::Broken);
+        let part = now.databases.parts.first();
         part.is_some_and(|it| it.state == State::Ready)
     };
     let now = states(&mut peer).await?.until(goes_on).await?;
-    let part = &now.parts[0];
+    let part = &now.databases.parts[0];
     assert_eq!(part.name, app_api::PERSISTENCE_HISTORY);
     assert_eq!(part.last_recovery, None, "nothing was replaced");
     ensure!(part.detail.contains("last changes are lost"), "{part:?}");
@@ -268,9 +274,9 @@ async fn a_daemon_killed_during_a_write_loses_nothing_it_confirmed() -> Result<(
         killed?;
         session.crash_restart().await?;
         let mut peer = session.peer().await?;
-        let ready = |now: &persistence::Persistence| {
-            assert_ne!(now.state, State::Broken, "{now:?}");
-            now.state == State::Ready
+        let ready = |now: &Kept| {
+            assert_ne!(now.databases.state, State::Broken, "{now:?}");
+            now.databases.state == State::Ready
         };
         states(&mut peer).await?.until(ready).await?;
         // The preferences may arrive after the first query.
@@ -311,12 +317,12 @@ async fn a_damaged_history_begins_empty_and_the_preferences_stay() -> Result<()>
     session.start_after_shutdown().await?;
 
     let mut shell = session.peer().await?;
-    let ready = |now: &persistence::Persistence| {
-        assert_eq!(now.question, None);
-        now.state == State::Ready && now.parts[0].state == State::Ready
+    let ready = |now: &Kept| {
+        assert_eq!(now.databases.question, None);
+        now.databases.state == State::Ready && now.databases.parts[0].state == State::Ready
     };
     let now = states(&mut shell).await?.until(ready).await?;
-    let part = &now.parts[0];
+    let part = &now.databases.parts[0];
     assert_eq!(part.name, app_api::PERSISTENCE_HISTORY);
     let recovery = part.last_recovery.as_ref().context("a recovery")?;
     assert!(recovery.kept.is_empty(), "{now:?}");
@@ -366,4 +372,109 @@ async fn the_files_of_the_earlier_version_are_left_alone() -> Result<()> {
     }
     assert_eq!(fs::read_dir(&directory)?.count(), files.len());
     Ok(())
+}
+
+/// A history that was replaced a moment ago is damaged again, as on a bad disk, and the real
+/// daemon finds that when it has asked about it before. Gives the sound file as well.
+async fn with_a_history_that_is_damaged_again() -> Result<(Session, Vec<u8>)> {
+    let mut session = Session::start(true).await?;
+    let history = session.state_path("she3list/she3list.apphistory.db");
+    session.terminate().await?;
+    fs::write(&history, "not a database".repeat(1000))?;
+    session.start_after_shutdown().await?;
+    session.terminate().await?;
+    let sound = fs::read(&history)?;
+    fs::write(&history, "not a database".repeat(1000))?;
+    // The store has written down that it asked.
+    fs::write(history.with_extension("asked"), "at_ms=1\n")?;
+    session.start_after_shutdown().await?;
+    Ok((session, sound))
+}
+
+async fn answer_history(
+    peer: &mut Peer,
+    question: &HistoryQuestion,
+    answer: HistoryAnswer,
+) -> Result<Answer<Kept, NotAnswered>> {
+    let params = AnswerHistoryParams {
+        question: question.since_ms,
+        answer,
+    };
+    peer.call::<AnswerHistory>(&params).await
+}
+
+/// The person waits, and the daemon is killed. The next one knows both: the question and the
+/// answer. When the file can be read again that is over, and a late answer deletes nothing.
+#[tokio::test]
+async fn a_person_who_waits_for_the_history_is_remembered_after_a_kill() -> Result<()> {
+    let (mut session, sound) = with_a_history_that_is_damaged_again().await?;
+    let mut peer = session.peer().await?;
+    set_category(&mut peer, "media").await?;
+    let mut told = states(&mut peer).await?;
+    let asked = told.until(|now| now.history.is_some()).await?;
+    let asked = asked.history.context("a question")?;
+    assert_eq!(
+        (asked.why, asked.waits_since_ms),
+        (Unreadable::DamagedAgain, None)
+    );
+    let refused = peer.call::<History>(&ResourceHistoryParams::of(OK)).await?;
+    assert_eq!(refused, Err(Refused::Said(NoHistory::Unavailable)));
+    let waits = answer_history(&mut peer, &asked, HistoryAnswer::Wait).await?;
+    let waits = waits.map_err(no)?.history.context("it stays")?;
+    ensure!(waits.waits_since_ms.is_some() && waits.since_ms == asked.since_ms);
+    drop(peer);
+    session.crash_restart().await?;
+
+    let mut peer = session.peer().await?;
+    let mut states = states(&mut peer).await?;
+    let now = states.until(|now| now.history.is_some()).await?;
+    assert_eq!(now.history, Some(waits.clone()));
+    let history = session.state_path("she3list/she3list.apphistory.db");
+    let beside = history.with_extension("put-back");
+    fs::write(&beside, sound)?;
+    fs::set_permissions(&beside, fs::metadata(&history)?.permissions())?;
+    fs::rename(beside, history)?;
+    let readable = |now: &Kept| {
+        now.databases
+            .parts
+            .iter()
+            .all(|it| it.state == State::Ready)
+    };
+    assert_eq!(states.until(readable).await?.history, None);
+    // The one that was put back is not replaced, and it was not damaged when it was asked about.
+    let late = answer_history(&mut peer, &waits, HistoryAnswer::BeginEmpty).await?;
+    assert_eq!(late, Err(Refused::Said(NotAnswered::Readable)));
+    assert_eq!(points(&mut peer).await?, []);
+    until_category(&mut peer, |it| it == "media").await?;
+    session.terminate().await
+}
+
+/// The person gives it up. The journal says who did.
+#[tokio::test]
+async fn a_person_begins_an_empty_history_over_the_socket() -> Result<()> {
+    let (mut session, _) = with_a_history_that_is_damaged_again().await?;
+    session.terminate().await?;
+    let journal = journal(&mut session)?;
+    session.start_after_shutdown().await?;
+    let mut peer = session.peer().await?;
+    let mut states = states(&mut peer).await?;
+    let asked = states.until(|now| now.history.is_some()).await?;
+    let asked = asked.history.context("a question")?;
+    let begun = answer_history(&mut peer, &asked, HistoryAnswer::BeginEmpty).await?;
+    let begun = begun.map_err(no)?;
+    assert_eq!(begun.history, None);
+    let part = &begun.databases.parts[0];
+    assert_eq!(part.state, State::Ready);
+    let recovery = part.last_recovery.as_ref().context("it is told")?;
+    ensure!(
+        recovery.at_ms >= asked.since_ms && recovery.kept.is_empty(),
+        "{recovery:?}"
+    );
+    let history = session.state_path("she3list/she3list.apphistory.db");
+    ensure!(!fs::read(history)?.starts_with(b"not a database"));
+    assert_eq!(points(&mut peer).await?, []);
+    ensure!(fs::read_to_string(&journal)?.contains("the person gives the history up"));
+    let late = answer_history(&mut peer, &asked, HistoryAnswer::Wait).await?;
+    assert_eq!(late, Err(Refused::Said(NotAnswered::BegunEmpty)));
+    session.terminate().await
 }

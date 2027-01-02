@@ -4,9 +4,10 @@
 //!
 //! The daemon runs with or without it. Whoever wants to read or write asks for it each
 //! time and says what happens when it is not there. What is wrong with it, and a
-//! person's answer, go over the socket as `shelllist_daemon_core::persistence`.
+//! person's answer, go over the socket as `app_api::kept`.
 use std::{path::PathBuf, sync::Arc, time::Duration};
 
+use app_api::kept::Unreadable;
 use shelllist_daemon_core::persistence::{
     Choice, Choose, Part, Persistence, Problem, Question, Recovery, State,
 };
@@ -15,7 +16,9 @@ use store::{
     Request, Row, SetAsideLog, Statement, Store, StoreConfig, TableLimit, Unavailable, Waiting,
     Why, WriteError, Written,
 };
-use tokio::sync::watch;
+use tokio::sync::{Mutex, MutexGuard, watch};
+
+pub(crate) mod question;
 
 const DAY: Duration = Duration::from_secs(24 * 60 * 60);
 /// How long a question about the usage stays open before the daemon answers it, and how often it
@@ -52,10 +55,15 @@ const DELETED_LOG: &str = "another file is in the place of the database, and the
 fn preferences() -> Registration {
     Registration::new("app", "she3list.app", Overflow::Refuse)
         .migration(include_str!("persistence/preferences-1.sql"))
+        .migration(include_str!("persistence/preferences-2.sql"))
         // Its rows are counted before every commit, so this is a small table.
         .limit(TableLimit::RefuseBeyond {
             table: "app__preferences",
             max_rows: 100_000,
+        })
+        .limit(TableLimit::RefuseBeyond {
+            table: "app__history_question",
+            max_rows: 1,
         })
 }
 
@@ -114,9 +122,30 @@ impl Databases {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Answers {
     Person,
-    /// Nobody is bothered, see [`Storage::answer_unasked`]. A question is open for so long
-    /// before the daemon gives a file up.
+    /// See [`Storage::answer_unasked`]. A question is open for so long before the daemon gives a
+    /// file up. The person can do it sooner, while [`Storage::look`] has something
+    /// [`Unread`].
     Daemon(Duration),
+}
+
+/// How the file is now, for whoever asks the person about it.
+pub(crate) enum Look {
+    Readable,
+    /// Nobody knows yet, or not at this moment.
+    Looking,
+    /// There is none for a reason that is no question to the person.
+    Away,
+    Unreadable(Unread),
+}
+
+/// What is wrong with a history that is not given up yet.
+pub(crate) struct Unread {
+    /// The name that the store has for its question now.
+    pub(crate) found_ms: i64,
+    pub(crate) why: Unreadable,
+    pub(crate) last_write_ms: i64,
+    pub(crate) until_ms: i64,
+    pub(crate) log_deleted: bool,
 }
 
 /// How the store ends the reason if another engine wrote the file. It is no help once that
@@ -128,6 +157,9 @@ pub(crate) struct Storage {
     answers: Answers,
     store: Option<Store>,
     namespace: Option<Namespace>,
+    /// Held while an answer is carried out. The store takes one at a time, and the person's
+    /// must not be refused because the daemon has the file looked at again just then.
+    answering: Mutex<()>,
     /// How long each write took, for the measurements.
     #[cfg(test)]
     times: std::sync::Mutex<Vec<Duration>>,
@@ -149,6 +181,7 @@ impl Storage {
             answers,
             namespace,
             store,
+            answering: Mutex::default(),
             #[cfg(test)]
             times: std::sync::Mutex::default(),
             #[cfg(test)]
@@ -320,6 +353,61 @@ impl Storage {
             && broken.is_none_or(|broken| self.answers != Answers::Person && only_the_log(&broken))
     }
 
+    /// Whether the person can choose what becomes of a history that cannot be read.
+    pub(crate) fn look(&self) -> Look {
+        let Err(error) = self.ready() else {
+            return Look::Readable;
+        };
+        if comes_soon(&error) {
+            return Look::Looking;
+        }
+        if error.why != Why::Waiting(Waiting::Choice) {
+            return Look::Away;
+        }
+        let Some(broken) = self.namespace.as_ref().and_then(Namespace::broken) else {
+            // An answer is carried out.
+            return Look::Looking;
+        };
+        let why = match broken.problem {
+            store::Problem::Unclear => Unreadable::Unclear,
+            store::Problem::Damaged => Unreadable::DamagedAgain,
+            store::Problem::Missing => Unreadable::Missing,
+            store::Problem::OtherEngine
+            | store::Problem::ForeignLog
+            | store::Problem::MissingLog => return Look::Away,
+        };
+        let worth = shown_until(&broken, self.replaced_ms());
+        let (Some(until_ms), Some(last_write_ms)) = (worth, broken.last_write_ms) else {
+            return Look::Away;
+        };
+        Look::Unreadable(Unread {
+            found_ms: broken.found_ms,
+            why,
+            last_write_ms,
+            until_ms,
+            log_deleted: self.file().is_some_and(|file| file.deleted_log),
+        })
+    }
+
+    /// The turn to answer about the file. See [`Storage::give_up`].
+    pub(crate) async fn answering(&self) -> MutexGuard<'_, ()> {
+        self.answering.lock().await
+    }
+
+    /// Begin empty because the person has chosen so. `false`: the file could be read at the last
+    /// look, and is kept.
+    pub(crate) async fn give_up(
+        &self,
+        found_ms: i64,
+        _turn: &MutexGuard<'_, ()>,
+    ) -> Result<bool, NotDone> {
+        let namespace = self.namespace.as_ref().ok_or(NotDone::NotBroken)?;
+        let before = self.replaced_ms();
+        let begun = namespace.recover(found_ms, Request::StartEmpty);
+        self.setting_aside(begun).await?;
+        Ok(self.replaced_ms() != before)
+    }
+
     /// What the store knows of the file beside what it says of the namespace.
     fn file(&self) -> Option<FileHealth> {
         self.store.as_ref()?.health().files.pop()
@@ -364,7 +452,8 @@ impl Storage {
     }
 
     /// Answer for the person, for data that is worthless after a few days. Never returns while
-    /// there is a store.
+    /// there is a store. While something in the file may still be shown the person can answer as
+    /// well, see [`Storage::look`], and nobody has to.
     ///
     /// If only the log is missing, or one lies there that is not its own, the database stays: it
     /// goes on at once without the one, and the other is set aside.
@@ -414,6 +503,7 @@ impl Storage {
             }
             if kept_until(&broken, self.replaced_ms()).is_some() {
                 // The store does not look at every file again by itself.
+                let _turn = self.answering().await;
                 let again = namespace.recover(broken.found_ms, Request::TryAgain);
                 if let Err(error) = again.await {
                     tracing::info!(%error, "a database that may still be of use cannot be opened");
@@ -425,6 +515,12 @@ impl Storage {
     }
 
     async fn begin_empty(&self, namespace: &Namespace, broken: &Broken) {
+        let _turn = self.answering().await;
+        let open = namespace.broken();
+        if open.is_none_or(|open| open.found_ms != broken.found_ms) {
+            // The person was quicker.
+            return;
+        }
         let why = &broken.detail;
         tracing::warn!(%why, "a database is given up without a question and begins empty");
         let begun = namespace.recover(broken.found_ms, Request::StartEmpty);
@@ -437,7 +533,10 @@ impl Storage {
     /// still a foreign one.
     async fn go_on_without_the_log(&self, namespace: &Namespace, broken: &Broken) {
         let (why, last_write_ms) = (&broken.detail, broken.last_write_ms);
-        let gone_on = namespace.go_on_without_log(broken.found_ms);
+        let gone_on = async {
+            let _turn = self.answering().await;
+            namespace.go_on_without_log(broken.found_ms).await
+        };
         match self.setting_aside(gone_on).await {
             Ok(()) if self.file().is_some_and(|file| file.without_log) => {
                 tracing::warn!(%why, last_write_ms, "a database goes on without its last changes");
@@ -473,15 +572,21 @@ impl Storage {
     }
 }
 
-/// Until when something in a history that cannot be opened may still be shown, if that is not
-/// over: for as long as the energy is kept after the last write. Nobody can read whether there is
+/// [`shown_until`], if that is not over.
+fn kept_until(broken: &Broken, replaced: Option<i64>) -> Option<i64> {
+    let now = i64::try_from(crate::history::now_milliseconds()).unwrap_or(i64::MAX);
+    shown_until(broken, replaced).filter(|until| *until > now)
+}
+
+/// Until when something in a history that cannot be opened may still be shown: for as long as the
+/// energy is kept after the last write. Nobody can read whether there is
 /// any. The last write is when the file or its log was changed last, as the file system has it. If that
 /// clock was wrong and the time has not come yet, it counts as the time of the question.
 ///
 /// `None`: nothing is there, it is damaged, or another engine wrote it. This one will never
 /// read that. But if the history was `replaced` a short time ago and is damaged again, it is
 /// the disk, and one empty database would follow the other. Then it waits as well.
-fn kept_until(broken: &Broken, replaced: Option<i64>) -> Option<i64> {
+fn shown_until(broken: &Broken, replaced: Option<i64>) -> Option<i64> {
     let lost = match broken.problem {
         store::Problem::OtherEngine => true,
         store::Problem::Damaged => {
@@ -492,9 +597,7 @@ fn kept_until(broken: &Broken, replaced: Option<i64>) -> Option<i64> {
     if lost {
         return None;
     }
-    let until = broken.last_write_ms?.min(broken.found_ms) + WORTHLESS_AFTER_MS;
-    let now = i64::try_from(crate::history::now_milliseconds()).unwrap_or(i64::MAX);
-    (until > now).then_some(until)
+    Some(broken.last_write_ms?.min(broken.found_ms) + WORTHLESS_AFTER_MS)
 }
 
 /// Nothing is known to be wrong with the database itself.

@@ -28,7 +28,8 @@ moves or deletes them. Whoever wants the space back deletes `$XDG_STATE_HOME/app
 
 | File | What |
 |---|---|
-| `src/persistence.rs`, `src/persistence/*-1.sql` | the only place that names the store's types: the tables and their limits, `Databases` with both files, `Storage` for one of them with reading, writing and reopening, the question and the answer |
+| `src/persistence.rs`, `src/persistence/*.sql` | the only place that names the store's types: the tables and their limits, `Databases` with both files, `Storage` for one of them with reading, writing and reopening, the question and the answer |
+| `src/persistence/question.rs` | what the daemon remembers of an open question about the history |
 | `src/service/persistence.rs` | the caretaker, a task that waits for changes of either database: tells the shell and reads what is stored; and changes of preferences |
 | `src/settings/store.rs` | the preferences as rows |
 | `src/history.rs`, `src/history/` | the history; `payload.rs` is one point as text, `cursor.rs` the cursor |
@@ -38,6 +39,7 @@ moves or deletes them. Whoever wants the space back deletes `$XDG_STATE_HOME/app
 | Table | Rows | Limit |
 |---|---|---|
 | `app__preferences` | one per application the person changed, with a column for the category and one for "new workspace" | 100,000, more are refused |
+| `app__history_question` | the open question about the history, or none: since when it is open, when the file was last written, whether a log was deleted, and since when the person waits. It is in this file because the other one cannot be read then | one |
 | `apphistory__resource_points` | one per running application and minute, or 15 s [while somebody watches](history-storage.md#how-often) | 24 hours |
 | `apphistory__cursor_epochs` | one per application with points | 24 hours after its last point |
 | `apphistory__energy_points` | one per running application and minute | 7 days |
@@ -52,7 +54,6 @@ To the files it makes no difference. Everything that a `Storage` asks or is told
 one file, its last recovery for example, and a test can break one and leave the other.
 
 * **The preferences** have snapshots, and a damaged or missing file waits for the person.
-  This is the only question there is.
 * **The history** is registered with `Copies::Never`. It is on disk so that the graphs
   outlast a restart. The store takes no snapshot of it. If the file is damaged or gone, at
   the start or while the daemon runs, the store deletes it with its log and begins an empty
@@ -79,18 +80,19 @@ one file, its last recovery for example, and a test can break one and leave the 
 * **A directory in the way** of a file that the engine makes, or anything else that the file system
   refuses before the check, is no question. The history is away with the reason and comes back
   when that is over.
-* **For the history the daemon answers itself, when nothing in it would be shown any more.** In three
-  other cases the store asks a person even about such a file, because nothing shows that it is
+* **While something in the history may still be shown, the person chooses: wait, or begin empty.** In
+  three other cases the store asks even about such a file, because nothing shows that it is
   damaged, or because the disk is: the engine fails on it every time, the new file is damaged at once
-  as well, or another version of the engine wrote it. Nobody is bothered with that about graphs.
-  The daemon chooses the empty start: the old file is deleted with the files beside it, and the
-  journal has a warning that says why. In the first two cases it does so only when the
-  history is worthless anyway: seven days after the last write, because the energy is kept for so
-  long. (The graphs are kept for one day. Both are in one file, and while that cannot be opened
-  nobody can read whether it has any energy.) Until then it has the store look again every ten
-  minutes, there are no graphs, and `parts` says that and until which day. The store looks once more
-  before it deletes the file. The owner [decided it](#decided-by-the-owner-2-january-2027). The
-  daemon never answers for the preferences.
+  as well, or another version of the engine wrote it. In the first two the daemon passes
+  [the question](#the-question-about-the-history) on. The owner
+  [decided it](#decided-by-the-owner-2-january-2027).
+* **When nothing in it would be shown any more, the daemon answers itself.** That is seven days after
+  the last write, because the energy is kept for so long. (The graphs are kept for one day. Both are
+  in one file, and while that cannot be opened nobody can read whether it has any energy.) The daemon
+  chooses the empty start: the old file is deleted with the files beside it, and the journal has a
+  warning that says why. Until then it has the store look again every ten minutes, whether the person
+  has answered or not, there are no graphs, and `parts` says that and until which day. The store looks
+  once more before it deletes the file. The daemon never answers for the preferences.
 * **The time of the last write is that of the file and its log,** as the file system has it: when
   either was changed last. The rows would say it better, but all of these are cases in which nobody
   can read them. Somebody who copies the file makes it look newer, and then it is kept for longer.
@@ -100,7 +102,7 @@ one file, its last recovery for example, and a test can break one and leave the 
   daemon answers for the log first, and then the store asks about the damage too, because somebody has
   answered. The daemon chooses the empty start at once, and after ten minutes if it finds that question
   at a start: nothing in such a file can be shown. If the history was replaced in the last seven days
-  already, it is the disk that damages it, and the daemon keeps trying as above.
+  already, it is the disk that damages it, and the person is asked as above.
 * **Plain damage is not meant by this.** If a complete check finds the file damaged, twice, the store
   begins an empty one at once, as decided on 31 December 2026: nothing in such a file can be shown
   again, however long anybody waits. That is also so if the history was replaced the day before. Then
@@ -115,7 +117,8 @@ one file, its last recovery for example, and a test can break one and leave the 
   copy that the store makes before a new engine touches a file, or the file cannot be opened
   for another reason. A file that this engine can read is opened and kept, whichever
   version wrote it. A file of a newer version of the *store* is not given up either: it is
-  away, with the reason in `parts`, until that version is back.
+  away, with the reason in `parts`, until that version is back. The person is asked about none of
+  these: what is in the way is not the file, so to delete the file would help nobody.
 * **No transaction is about both.** If the daemon is killed between a write to one and a
   write to the other, one has it and the other has not. Nothing is wrong then: no row of
   one refers to the other, and what the history loses is what it always loses, the
@@ -196,12 +199,54 @@ The store checks the whole file before it opens it, which is probably why the st
 The daemon uses the ordinary allocator of the system. The 64 MiB cache for writing makes no
 difference to these figures.
 
+## The question about the history
+
+Without an answer everything is as it was before there was a question. So nobody has to answer, and
+the panel that shows it can come later.
+
+| The history cannot be read because | Is the person asked? | Why |
+|---|---|---|
+| the engine fails on the file every time (`Unclear`) | yes, until seven days after the last write | nobody knows whether anything is wrong with it, and what is in it may still be shown |
+| it is damaged, less than seven days after the one before it was replaced, and the store has found that after an answer, or in the file that has just taken the place of a damaged one (`DamagedAgain`) | yes, as long | it may be the disk, and the file may be sound |
+| it is gone, and its log is still there, when the store has asked about it before (`Missing`) | yes, as long | somebody may have moved it away, and can put it back |
+| one of these, and it was written last more than seven days ago | no | nothing in it would be shown. The daemon begins an empty one after ten minutes |
+| it is gone with its log | no | nothing is left to wait for. The history begins empty, at once or after ten minutes |
+| the store finds it damaged and has not asked about it | no | it begins empty at once. Within seven days of a replacement this is [not decided](#decided-by-the-owner-2-january-2027) |
+| another version of the engine wrote it | no | the owner has decided that one: it is given up after ten minutes |
+| only its log is missing, or the log beside it is not its own | no | the daemon goes on without the log at once |
+| another process has it, the disk is full, something is in the way, or a newer version of the store wrote it | no | that says nothing about the file, and to delete it would not help |
+
+* **The state has it as a type:** `Kept::history` is a `HistoryQuestion` for as long as the person can
+  choose, and it comes with everything else that a watcher of `applications.persistence.changed`
+  gets. It says since when the history cannot be read, why, when it was last written, until when
+  the daemon waits, whether a log was deleted, and since when the person waits, if they have chosen that.
+  While it is there nothing is recorded.
+* **It is told as soon as the store has looked,** not after the ten minutes in which most of these
+  errors pass. A panel can wait a little before it shows it: `since_ms` says how old the question is.
+* **`applications.history.answer` takes the answer.** Whoever can call the other methods of this
+  daemon can call this one. It carries `since_ms`, which names the question.
+* **To wait is written down,** so a panel does not ask again at every opening or after a restart. The
+  daemon looks at the file as before, and gives it up on the same day. It is acknowledged when it is
+  on disk. If the preferences cannot be stored just then, the answer is refused with `NotStored`: the
+  daemon waits all the same, but the next start would ask again.
+* **To begin empty can also be chosen later,** after having chosen to wait. The daemon gives the same
+  answer to the store as it does by itself after the seven days, so the store deletes the same and
+  looks at the file once more before. `last_recovery` and the journal say what happened, and the
+  journal says that it was the person.
+* **An answer that comes too late deletes nothing** and says what is true: the history can be read
+  again (`Readable`), also if only that last look has found it out; it has begun empty since
+  (`BegunEmpty`); or it is another question by now (`Another`).
+* **It is the same question after a restart** as long as nobody has written into the file. Another time
+  of the last write is another file or another state of it, and the person is asked anew. If the
+  history could be read in between, the question is over.
+
 ## The question on the socket
 
 `applications.persistence` answers with the state, `applications.persistence.changed`
 brings it at the beginning of a watch and at each change, and `applications.persistence.choose`
-takes the answer. The types are in `shelllist_daemon_core::persistence`, so every daemon
-says it in the same words.
+takes the answer about the preferences. The types are in `shelllist_daemon_core::persistence`, so
+every daemon says it in the same words. What only this daemon has, the question about the history, is
+beside them in `app_api::kept`.
 
 * `Ready`, `Broken` (a person has to choose) or `Without` (nobody can do anything here:
   it is being opened, another process has it, there is no directory for it).
@@ -213,8 +258,7 @@ says it in the same words.
 * `state` and `question` are about the preferences. `parts` has an entry with the name
   `history` while the history cannot be used, and also later if it once began empty or has lost
   its last changes with its log, or a log that is not its own was set aside. It has
-  a state, a detail and a last recovery of its own, and never a question. It is
-  empty when there is nothing to say.
+  a state, a detail and a last recovery of its own. It is empty when there is nothing to say.
 * `last_recovery` stays after an answer: what was replaced, from when the data are, and
   where the old file is.
 
@@ -245,6 +289,15 @@ database. Measuring goes on, and nothing is recorded: the history has a gap ther
 | A history that another version of the engine wrote | `…::a_history_of_another_engine_begins_empty_and_the_preferences_stay` |
 | The same when the file can be read at the last look, when it cannot be copied, and when another process has it | `…::a_history_of_another_engine_that_can_be_read_after_all_is_kept`, `…::a_history_of_another_engine_that_cannot_be_copied_is_not_given_up`, `…::a_history_of_another_engine_that_is_in_use_is_not_given_up` |
 | Preferences that another version of the engine wrote | `…::preferences_of_another_engine_wait_for_the_person` |
+| The question about the history, over the socket: each reason and all that is told | `…::question::the_question_about_the_history_is_told_with_its_reason` |
+| The person waits, and a restart | `…::question::a_person_who_waits_is_not_asked_again_at_the_next_start` |
+| The person begins empty, at once and after waiting; two at the same moment; the new file cannot be read either | `…::question::a_person_can_begin_an_empty_history_also_after_waiting`, `…::question::of_two_who_give_the_history_up_one_is_told_that_it_is_done`, `…::question::a_new_history_that_cannot_be_read_either_is_the_next_question` |
+| A late answer: the history can be read, or it is another question | `…::question::a_history_that_can_be_read_again_is_not_given_up_by_a_late_answer`, `…::question::an_answer_for_another_question_about_the_history_does_nothing` |
+| The daemon ends and starts while nobody has answered | `…::question::an_open_question_about_the_history_outlasts_a_restart` |
+| The seven days are over, without an answer and with "wait" | `…::question::the_seven_days_end_the_question_about_the_history_without_an_answer` |
+| What is no question to the person | `…::question::what_says_nothing_about_the_history_is_no_question` |
+| The answer "wait" cannot be stored, or nobody knows whether it was | `…::question::nobody_is_told_that_the_daemon_remembers_what_it_cannot_write_down`, `…::question::an_uncertain_answer_about_the_history_is_answered_as_such` |
+| The same with the real process | `tests/session/persistence.rs`: `a_person_who_waits_for_the_history_is_remembered_after_a_kill`, `a_person_begins_an_empty_history_over_the_socket` |
 | A disk that damages every file | `…::a_history_that_is_damaged_every_time_is_not_replaced_all_the_time`, `…::a_history_on_a_bad_disk_is_kept_also_if_an_old_log_is_found_first` |
 | A history that was replaced and is damaged again, within seven days and later | `…::a_history_that_was_replaced_and_is_damaged_again` |
 | A log is deleted, and then the history cannot be opened for a reason that is no question | `…::a_deleted_log_is_told_while_the_history_cannot_be_opened` |
@@ -289,14 +342,22 @@ database. Measuring goes on, and nothing is recorded: the history has a gap ther
 - **A history whose damage the store itself finds is given up** and begins empty.
 - **A second damage within seven days of a replacement: wait.** The new history is kept, and comes back
   when the disk can read it.
+- **While the history cannot be read, a question in the panel: the person chooses between waiting and
+  beginning empty.** The question was what should happen in the seven days in which nothing is recorded and
+  there are no graphs. The daemon tells the question and takes the answer; the panel that shows it is not
+  built yet.
+
+  *Read from that, and not said by the owner:* until somebody answers, the daemon waits as before, and the
+  seven days still end the wait, also if the person has chosen to wait. After them nothing in the file would be
+  shown, so there is nothing left to wait for.
 
 What the daemon and the store do about a second damage, by who finds it:
 
 | Who finds it | When | Left to show | What happens |
 |---|---|---|---|
-| The store itself, and no question is open | at any time | any | It begins empty in the same look. Only if the new file fails in that look as well, there is a question, and then the daemon waits. |
+| The store itself, and no question is open | at any time | any | It begins empty in the same look. Only if the new file fails in that look as well, there is a question, and then it is as in the third row. |
 | A look after an answer about a log | never replaced, or more than seven days ago | any | The daemon begins empty at once. |
-| A look after an answer about a log | within seven days | the last write is less than seven days old | The history is kept. The daemon has the store look again every ten minutes, until seven days after the last write. |
+| A look after an answer about a log | within seven days | the last write is less than seven days old | The history is kept, and [the person is asked](#the-question-about-the-history). Until they answer with "begin empty", the daemon has the store look again every ten minutes, until seven days after the last write. |
 | A look after an answer about a log | within seven days | the last write is seven days old or more | The daemon begins empty at once. |
 
 The first row is with the owner (2 January 2027): within seven days of a replacement the first of the

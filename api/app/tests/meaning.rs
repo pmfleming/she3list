@@ -50,6 +50,7 @@ fn every_method_says_what_it_does() {
             Method::Refresh
             | Method::CancelOperation
             | Method::ChoosePersistence
+            | Method::AnswerHistory
             | Method::UpdateSettings => ExecutionMode::Effect,
             _ => ExecutionMode::Read,
         };

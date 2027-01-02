@@ -58,3 +58,25 @@ pub enum NotChanged {
     /// Preferences cannot be stored now. `applications.persistence` says why.
     NotStored,
 }
+
+/// Why an answer about the history did nothing. After each of these the history is as it was,
+/// except after [`Self::NotDone`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum NotAnswered {
+    /// The history can be read again, with everything in it. There is nothing to choose.
+    Readable,
+    /// It has begun empty since the question was asked: somebody else has answered, or its time
+    /// was over.
+    BegunEmpty,
+    /// The question is another one by now. Show that one.
+    Another,
+    /// There is no history now, and for a reason that no answer changes, such as a full disk.
+    /// `applications.persistence` has it.
+    Unavailable,
+    /// That the person waits cannot be written down, because preferences cannot be stored now.
+    /// The daemon waits all the same, and the question stays open.
+    NotStored,
+    /// It was tried, and the history still cannot be used: the disk is full, or the new file
+    /// cannot be read either. `applications.persistence` says what is the matter now.
+    NotDone,
+}

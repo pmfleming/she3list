@@ -1,4 +1,5 @@
 //! What the methods take.
+use crate::kept::HistoryAnswer;
 use serde::{Deserialize, Serialize};
 use shelllist_daemon_core::workspace_wire::LaunchTarget;
 
@@ -139,4 +140,12 @@ pub struct UpdateSettingsParams {
     pub category: Option<Option<String>>,
     pub new_workspace: Option<bool>,
     pub autostart: Option<bool>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AnswerHistoryParams {
+    /// [`HistoryQuestion::since_ms`](crate::kept::HistoryQuestion::since_ms) of the question
+    /// that the person saw.
+    pub question: i64,
+    pub answer: HistoryAnswer,
 }

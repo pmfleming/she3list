@@ -1,7 +1,10 @@
 //! Made-up values with every optional part present and no two numbers alike.
 use crate::{
+    PERSISTENCE_HISTORY,
+    kept::{HistoryQuestion, Kept, Unreadable},
     model::*,
     params::{ApplicationAction, HistoryCursor},
+    persistence::Persistence,
     projection::MetricAvailability,
     software::*,
 };
@@ -344,5 +347,28 @@ pub fn settings() -> Settings {
         workspace_id: None,
         new_workspace: true,
         autostart: None,
+    }
+}
+
+/// The preferences are damaged, and there is nothing to say of the history.
+pub fn preferences_broken() -> Kept {
+    Kept {
+        databases: Persistence::example(),
+        history: None,
+    }
+}
+
+/// The engine fails on the history, and the person has chosen to wait.
+pub fn history_unreadable() -> Kept {
+    Kept {
+        databases: Persistence::example_with_part(PERSISTENCE_HISTORY),
+        history: Some(HistoryQuestion {
+            since_ms: 1_767_052_800_000,
+            why: Unreadable::Unclear,
+            last_write_ms: 1_767_052_700_000,
+            until_ms: 1_767_657_500_000,
+            log_deleted: true,
+            waits_since_ms: Some(1_767_056_400_000),
+        }),
     }
 }

@@ -211,8 +211,8 @@ impl Session {
         timeout(OPENING, async {
             loop {
                 let now = peer.call::<Persistence>(&()).await?.map_err(no)?;
-                let mut details = now.parts.iter().map(|part| &part.detail);
-                if !opening(&now.detail) && !details.any(|it| opening(it)) {
+                let mut details = now.databases.parts.iter().map(|part| &part.detail);
+                if !opening(&now.databases.detail) && !details.any(|it| opening(it)) {
                     return Ok(());
                 }
                 sleep(Duration::from_millis(10)).await;

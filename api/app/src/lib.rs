@@ -10,7 +10,7 @@
 //! | Parameters | [`params`] |
 //! | Results and states | [`model`], [`projection`] and [`software`] |
 //! | What only one method refuses | [`refusals`] |
-//! | Whether the daemon can keep its data | [`persistence`], the same for all daemons |
+//! | Whether the daemon can keep its data | [`kept`], around [`persistence`], which is the same for all daemons |
 //! | Everything around these | [`shelllist_daemon_core::socket`], the same for all daemons |
 //!
 //! # Calling
@@ -54,6 +54,7 @@
 
 pub mod applications;
 pub mod examples;
+pub mod kept;
 pub mod model;
 pub mod params;
 pub mod projection;

@@ -2,11 +2,19 @@
 //! passing on what is wrong with either.
 use super::*;
 use crate::{
-    persistence::{Databases, comes_soon, reason},
+    persistence::{
+        Databases, Look, comes_soon,
+        question::{self, Open},
+        reason,
+    },
     settings::{Change, store as preferences},
 };
-use app_api::PERSISTENCE_HISTORY;
-use app_api::refusals::NotChanged;
+use app_api::{
+    PERSISTENCE_HISTORY,
+    kept::{HistoryAnswer, HistoryQuestion},
+    params::AnswerHistoryParams,
+    refusals::{NotAnswered, NotChanged},
+};
 use shelllist_daemon_core::{
     persistence::{Choose, NotChosen},
     socket::Unknown,
@@ -59,6 +67,27 @@ fn not_chosen(error: &NotDone) -> Refused<NotChosen> {
     })
 }
 
+fn now_ms() -> i64 {
+    i64::try_from(now_milliseconds()).unwrap_or(i64::MAX)
+}
+
+/// The open question about the history, as this process knows it.
+#[derive(Default)]
+pub(super) struct HistoryQuestions {
+    known: Mutex<Known>,
+    /// Changed only while `known` is held. Whoever asks for the state does not wait.
+    told: StdMutex<Option<HistoryQuestion>>,
+}
+
+#[derive(Default)]
+struct Known {
+    /// The opening of the preferences that `stored` was read from, as in
+    /// [`ApplicationService::load_stored`].
+    read_from: u64,
+    stored: Option<Open>,
+    open: Option<Open>,
+}
+
 /// What the shell is told: about the preferences, and beside it about the history.
 pub(super) fn state(databases: &Databases) -> Persistence {
     Persistence {
@@ -76,7 +105,28 @@ impl ApplicationService {
         state(&self.databases)
     }
 
-    pub fn subscribe_persistence(&self) -> watch::Receiver<Persistence> {
+    pub fn kept(&self) -> Kept {
+        // In this order, so that nobody is told of a history that is in use and of a question
+        // about it.
+        let databases = self.persistence();
+        let history = self.told_question();
+        Kept { databases, history }
+    }
+
+    fn told_question(&self) -> Option<HistoryQuestion> {
+        let told = self.history_question.told.lock();
+        let told = told.unwrap_or_else(std::sync::PoisonError::into_inner);
+        // It may be over, and nobody has looked at it yet.
+        let open = |_: &_| {
+            matches!(
+                self.databases.history.look(),
+                Look::Looking | Look::Unreadable(_)
+            )
+        };
+        told.clone().filter(open)
+    }
+
+    pub fn subscribe_persistence(&self) -> watch::Receiver<Kept> {
         self.persistence_changes.subscribe()
     }
 
@@ -84,10 +134,7 @@ impl ApplicationService {
     ///
     /// Whoever stops waiting does not stop the work, and neither does the end of this
     /// process: the next one finishes it. But then nobody can say yet that it was done.
-    pub async fn choose_persistence(
-        &self,
-        answer: Choose,
-    ) -> Result<Persistence, Refused<NotChosen>> {
+    pub async fn choose_persistence(&self, answer: Choose) -> Result<Kept, Refused<NotChosen>> {
         let mut stop = self.stop.subscribe();
         let done = tokio::select! {
             // First, so that the work has begun when the other one is looked at.
@@ -97,7 +144,166 @@ impl ApplicationService {
             () = wait_for_stop(&mut stop) => Err(Refused::Unknown(Unknown::Unconfirmed)),
         };
         self.settle_persistence().await;
-        done.map(|()| self.persistence())
+        done.map(|()| self.kept())
+    }
+
+    /// Carry out what the person chose for a history that cannot be read. As with
+    /// [`Self::choose_persistence`], the work goes on without whoever asked for it.
+    pub async fn answer_history(
+        &self,
+        params: AnswerHistoryParams,
+    ) -> Result<Kept, Refused<NotAnswered>> {
+        let mut stop = self.stop.subscribe();
+        let done = tokio::select! {
+            biased;
+            done = self.carry_out(params) => done,
+            () = wait_for_stop(&mut stop) => Err(Refused::Unknown(Unknown::Unconfirmed)),
+        };
+        if let Err(refused) = &done {
+            tracing::info!(?params, ?refused, "an answer about the history did nothing");
+        }
+        self.settle_persistence().await;
+        done.map(|()| self.kept())
+    }
+
+    async fn carry_out(
+        &self,
+        AnswerHistoryParams { question, answer }: AnswerHistoryParams,
+    ) -> Result<(), Refused<NotAnswered>> {
+        let history = &self.databases.history;
+        // The file can change under the store's question, and then it is looked at anew.
+        for _ in 0..3 {
+            // At a start nobody knows yet whether the question is still there.
+            tokio::join!(
+                self.databases.preferences.opened(ASKED_WAIT),
+                history.opened(ASKED_WAIT),
+            );
+            let turn = history.answering().await;
+            self.settle_question().await;
+            let Some(open) = self.told_question() else {
+                return Err(Refused::Said(self.no_question(question)));
+            };
+            if open.since_ms != question {
+                return Err(Refused::Said(NotAnswered::Another));
+            }
+            if answer == HistoryAnswer::Wait {
+                return self.wait_for_history(question).await;
+            }
+            let Look::Unreadable(found) = history.look() else {
+                continue;
+            };
+            tracing::warn!(why = ?found.why, "the person gives the history up, and it begins empty");
+            return match history.give_up(found.found_ms, &turn).await {
+                Ok(true) => Ok(()),
+                Ok(false) => Err(Refused::Said(NotAnswered::Readable)),
+                Err(NotDone::Outdated | NotDone::NotBroken) => continue,
+                Err(error) => {
+                    tracing::warn!(%error, "the history did not begin empty");
+                    Err(Refused::Said(match error {
+                        NotDone::Unavailable(_) => NotAnswered::Unavailable,
+                        _ => NotAnswered::NotDone,
+                    }))
+                }
+            };
+        }
+        Err(Refused::Said(NotAnswered::NotDone))
+    }
+
+    /// Why a question that somebody has answered is not there any more.
+    fn no_question(&self, question: i64) -> NotAnswered {
+        let history = &self.databases.history;
+        match history.look() {
+            // The question is named after the time when it began.
+            Look::Readable if history.replaced_ms().is_some_and(|at_ms| at_ms >= question) => {
+                NotAnswered::BegunEmpty
+            }
+            Look::Readable => NotAnswered::Readable,
+            _ => NotAnswered::Unavailable,
+        }
+    }
+
+    /// Write down that the person waits. Only then is it so.
+    async fn wait_for_history(&self, question: i64) -> Result<(), Refused<NotAnswered>> {
+        let preferences = &self.databases.preferences;
+        let mut known = self.history_question.known.lock().await;
+        let open = known.open.clone();
+        let Some(open) = open.filter(|open| open.since_ms == question) else {
+            return Err(Refused::Said(NotAnswered::Another));
+        };
+        if open.waits_since_ms.is_some() {
+            return Ok(());
+        }
+        let not_stored = |error: &dyn std::fmt::Display| {
+            tracing::warn!(%error, "it cannot be written down that the person waits");
+            Refused::Said(NotAnswered::NotStored)
+        };
+        let ready = preferences.ready().map_err(|error| not_stored(&error))?;
+        let open = open.waiting(now_ms());
+        // Until the end of this is known, what is stored has to be read again.
+        known.read_from = 0;
+        match question::keep(preferences, &ready, Some(&open)).await {
+            Ok(()) => {}
+            Err(store::WriteError::Uncertain(_)) => {
+                return Err(Refused::Unknown(Unknown::Unconfirmed));
+            }
+            Err(error) => return Err(not_stored(&error)),
+        }
+        known.read_from = ready.opening();
+        (known.stored, known.open) = (Some(open.clone()), Some(open));
+        Ok(())
+    }
+
+    /// Find out whether there is a question about the history, and write down what the next start
+    /// has to know of it. `false`: try again later.
+    async fn settle_question(&self) -> bool {
+        let (preferences, history) = (&self.databases.preferences, &self.databases.history);
+        let mut known = self.history_question.known.lock().await;
+        let known = &mut *known;
+        let ready = preferences.ready();
+        match &ready {
+            Ok(ready) if known.read_from != ready.opening() => {
+                match question::load(preferences).await {
+                    Ok(stored) => {
+                        known.open = Open::or_earlier(known.open.take(), stored.clone());
+                        (known.stored, known.read_from) = (stored, ready.opening());
+                    }
+                    Err(error) => {
+                        tracing::warn!(%error, "the question about the history could not be read");
+                        return false;
+                    }
+                }
+            }
+            // The person may have answered before this start. They are not asked again until
+            // that is known.
+            Err(error) if known.read_from == 0 && comes_soon(error) => return true,
+            _ => {}
+        }
+        let now = match history.look() {
+            // The question stays while the daemon tries again.
+            Look::Looking => return true,
+            Look::Readable => {
+                known.open = None;
+                None
+            }
+            Look::Away => None,
+            Look::Unreadable(found) => {
+                known.open = Open::about(&found, known.open.take(), now_ms());
+                known.open.as_ref().map(|open| open.told(&found))
+            }
+        };
+        let told = self.history_question.told.lock();
+        *told.unwrap_or_else(std::sync::PoisonError::into_inner) = now;
+        let Some(ready) = ready.ok().filter(|_| known.stored != known.open) else {
+            return true;
+        };
+        known.read_from = 0;
+        if let Err(error) = question::keep(preferences, &ready, known.open.as_ref()).await {
+            tracing::warn!(%error, "the question about the history could not be written down");
+            return false;
+        }
+        known.read_from = ready.opening();
+        known.stored.clone_from(&known.open);
+        true
     }
 
     /// Why the preferences in the catalog may not be the person's, unless the database is
@@ -113,15 +319,16 @@ impl ApplicationService {
     pub(super) async fn settle_persistence(&self) -> bool {
         self.databases.preferences.unfence();
         self.databases.history.unfence();
+        let settled = self.settle_question().await;
         self.persistence_changes.send_if_modified(|last| {
             // In here, so that of two who tell it the last one has looked last.
-            let state = self.persistence();
+            let state = self.kept();
             let changed = *last != state;
             *last = state;
             changed
         });
         if self.databases.preferences.ready().is_err() {
-            return true;
+            return settled;
         }
         let read = self
             .load_stored(&mut *self.settings_updates.lock().await)
@@ -129,7 +336,7 @@ impl ApplicationService {
         if let Err(error) = &read {
             tracing::warn!(error, "the preferences could not be read");
         }
-        read.is_ok()
+        read.is_ok() && settled
     }
 
     /// Read the preferences, if the database may hold others than those in memory. What it

@@ -8,6 +8,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use app_api::kept::Kept;
 use shelllist_daemon_core::{
     field_name,
     persistence::Persistence,
@@ -159,7 +160,8 @@ pub struct ApplicationService {
     ownership: Arc<StdMutex<crate::ownership::Ownership>>,
     ownership_refresh: Arc<Mutex<()>>,
     databases: Databases,
-    persistence_changes: watch::Sender<Persistence>,
+    persistence_changes: watch::Sender<Kept>,
+    history_question: persistence::HistoryQuestions,
     history: Arc<Mutex<History>>,
     // When several are needed, acquire software before settings, and settings before
     // resources. Tokio's fair RwLocks can deadlock even readers when writers queue
@@ -242,7 +244,12 @@ impl ApplicationService {
             query_slots: Arc::new(Semaphore::new(2)),
             ownership: Arc::default(),
             ownership_refresh: Arc::default(),
-            persistence_changes: watch::channel(persistence::state(&databases)).0,
+            persistence_changes: watch::channel(Kept {
+                databases: persistence::state(&databases),
+                history: None,
+            })
+            .0,
+            history_question: persistence::HistoryQuestions::default(),
             history: Arc::new(Mutex::new(History::new(Arc::clone(&databases.history)))),
             databases,
             settings: Arc::default(),

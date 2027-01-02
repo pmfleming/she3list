@@ -10,19 +10,20 @@ use app_api::{
         CatalogChanged, Changed, Execute, Handler, Operation, PersistenceChanged, ResourcesChanged,
         WindowsChanged,
     },
+    kept::Kept,
     model::{
         ApplicationEnergyOverview, ApplicationPage, ApplicationResourceHistory, OperationResult,
         Settings,
     },
     params::{
-        CatalogParams, EnergyOverviewParams, ExecuteParams, OperationParams, QueryParams,
-        ResourceHistoryParams, UpdateSettingsParams,
+        AnswerHistoryParams, CatalogParams, EnergyOverviewParams, ExecuteParams, OperationParams,
+        QueryParams, ResourceHistoryParams, UpdateSettingsParams,
     },
-    refusals::{NoEnergy, NoHistory, NoOperation, NotBegun, NotChanged},
+    refusals::{NoEnergy, NoHistory, NoOperation, NotAnswered, NotBegun, NotChanged},
     software::Snapshot,
 };
 use shelllist_daemon_core::{
-    persistence::{Choose, NotChosen, Persistence},
+    persistence::{Choose, NotChosen},
     socket::{Answer, Never, Refused},
 };
 use shelllist_daemon_tokio::frames::{Asker, States, refusal};
@@ -112,12 +113,20 @@ impl Handler for AppDaemon {
         cancelled.await.ok_or(Refused::Said(NoOperation::NotKnown))
     }
 
-    async fn persistence(&self, (): (), _: Asker) -> Answer<Persistence, Never> {
-        Ok(self.applications.persistence())
+    async fn persistence(&self, (): (), _: Asker) -> Answer<Kept, Never> {
+        Ok(self.applications.kept())
     }
 
-    async fn choose_persistence(&self, answer: Choose, _: Asker) -> Answer<Persistence, NotChosen> {
+    async fn choose_persistence(&self, answer: Choose, _: Asker) -> Answer<Kept, NotChosen> {
         self.applications.choose_persistence(answer).await
+    }
+
+    async fn answer_history(
+        &self,
+        answer: AnswerHistoryParams,
+        _: Asker,
+    ) -> Answer<Kept, NotAnswered> {
+        self.applications.answer_history(answer).await
     }
 
     async fn update_settings(

@@ -4,20 +4,21 @@
 //! stream.
 use crate::{
     examples,
+    kept::{HistoryAnswer, Kept},
     model::{
         ApplicationEnergyOverview, ApplicationPage, ApplicationResourceHistory, OperationResult,
         OperationStatus as Status, Settings,
     },
     params::{
-        ApplicationAction, CatalogParams, EnergyOverviewParams, ExecuteParams, OperationParams,
-        QueryParams, ResourceHistoryParams, UpdateSettingsParams,
+        AnswerHistoryParams, ApplicationAction, CatalogParams, EnergyOverviewParams, ExecuteParams,
+        OperationParams, QueryParams, ResourceHistoryParams, UpdateSettingsParams,
     },
-    refusals::{NoEnergy, NoHistory, NoOperation, NotBegun, NotChanged},
+    refusals::{NoEnergy, NoHistory, NoOperation, NotAnswered, NotBegun, NotChanged},
     software::Snapshot,
 };
 use shelllist_daemon_core::{
     ExecutionMode, MethodPolicy, Sensitivity,
-    persistence::{self, Choose, NotChosen},
+    persistence::{Choice, Choose, NotChosen},
 };
 
 const READ: MethodPolicy = MethodPolicy::new(
@@ -110,17 +111,29 @@ shelllist_daemon_core::declare_api! {
         }
         /// Whether the daemon can keep its data.
         Persistence {
-            name: "applications.persistence", params: (), result: persistence::Persistence,
+            name: "applications.persistence", params: (), result: Kept,
             handler: persistence, policy: READ, example: (),
-            result_example: persistence::Persistence::example(),
+            result_example: examples::preferences_broken(),
         }
+        /// The person's answer about the preferences.
         ChoosePersistence {
             name: "applications.persistence.choose", params: Choose,
-            result: persistence::Persistence, refuses: NotChosen,
+            result: Kept, refuses: NotChosen,
             handler: choose_persistence, policy: EFFECT,
             example: Choose {
                 question: 1_767_139_200_000,
-                choice: persistence::Choice::RestoreSnapshot,
+                choice: Choice::RestoreSnapshot,
+            },
+        }
+        /// The person's answer about the history. It can be changed from waiting to beginning
+        /// empty for as long as the question is there.
+        AnswerHistory {
+            name: "applications.history.answer", params: AnswerHistoryParams,
+            result: Kept, refuses: NotAnswered,
+            handler: answer_history, policy: EFFECT,
+            example: AnswerHistoryParams {
+                question: 1_767_052_800_000,
+                answer: HistoryAnswer::BeginEmpty,
             },
         }
         UpdateSettings {
@@ -159,9 +172,8 @@ shelllist_daemon_core::declare_api! {
             example: 7,
         }
         PersistenceChanged {
-            name: "applications.persistence.changed", state: persistence::Persistence,
-            handler: persistence_changed,
-            example: persistence::Persistence::example_with_part(crate::PERSISTENCE_HISTORY),
+            name: "applications.persistence.changed", state: Kept,
+            handler: persistence_changed, example: examples::history_unreadable(),
         }
         /// One operation that was begun on this connection, from how it is now to its end.
         /// The part is its `id`.

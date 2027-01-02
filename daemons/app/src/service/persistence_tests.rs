@@ -12,6 +12,7 @@ use crate::{
     software::Cache,
 };
 use app_api::{
+    kept::Kept,
     params::{EnergyOverviewParams, ResourceHistoryParams},
     refusals::NotChanged,
 };
@@ -27,6 +28,8 @@ use std::{
 };
 use store::{Waiting, Why};
 use tempfile::TempDir;
+
+mod question;
 
 const EDITOR: &str = "editor.desktop";
 
@@ -170,16 +173,20 @@ impl Daemon {
         let mut changes = self.service.subscribe_persistence();
         // Ready are both, and broken can only be the preferences.
         let both = |now: &Persistence| now.parts.iter().all(|part| part.state == State::Ready);
-        let wait =
-            changes.wait_for(|now| now.state == state && (state != State::Ready || both(now)));
-        within(wait).await.unwrap().clone()
+        let wanted = |now: &Persistence| now.state == state && (state != State::Ready || both(now));
+        let now = within(changes.wait_for(of(wanted))).await.unwrap();
+        now.databases.clone()
     }
 
     /// The first moments are `without` too, when nobody has tried yet.
     async fn until_opening_failed(&self) -> Persistence {
         let mut changes = self.service.subscribe_persistence();
         let failed = |now: &Persistence| now.detail != "the database is being opened";
-        let now = within(changes.wait_for(failed)).await.unwrap().clone();
+        let now = within(changes.wait_for(of(failed)))
+            .await
+            .unwrap()
+            .databases
+            .clone();
         assert_eq!(now.state, State::Without);
         now
     }
@@ -198,8 +205,14 @@ impl Daemon {
         question: i64,
         choice: Choice,
     ) -> Result<Persistence, Refused<NotChosen>> {
-        within(self.service.choose_persistence(Choose { question, choice })).await
+        let answer = self.service.choose_persistence(Choose { question, choice });
+        within(answer).await.map(|now| now.databases)
     }
+}
+
+/// For a look at the databases alone.
+fn of(look: impl Fn(&Persistence) -> bool) -> impl Fn(&Kept) -> bool {
+    move |now| look(&now.databases)
 }
 
 /// The sentence of an error that says that there is no history now.
@@ -504,7 +517,7 @@ async fn a_second_service_is_told_who_owns_the_file_and_takes_it_over() {
             let history = now.parts.first();
             now.detail.contains(&owner) && history.is_some_and(|it| it.detail.contains(&owner))
         };
-        changes.wait_for(owned).await.unwrap().clone()
+        changes.wait_for(of(owned)).await.unwrap().databases.clone()
     })
     .await;
     assert_eq!((told.state, told.retrying), (State::Without, true));
@@ -623,7 +636,7 @@ async fn a_late_messenger_tells_what_is_true_when_it_is_heard() {
         messenger
     };
     within(messenger).await.unwrap();
-    assert_eq!(changes.borrow().state, State::Ready);
+    assert_eq!(changes.borrow().databases.state, State::Ready);
     service.shutdown().await;
 }
 
@@ -719,7 +732,11 @@ async fn a_damaged_history_begins_empty_and_refuses_no_preference() {
         };
         // Preferences are changed while the other file is replaced.
         daemon.set_category("text").await.unwrap();
-        let now = within(told.wait_for(replaced)).await.unwrap().clone();
+        let now = within(told.wait_for(of(replaced)))
+            .await
+            .unwrap()
+            .databases
+            .clone();
         assert_eq!((now.state, now.last_recovery), (State::Ready, None));
         assert_eq!(
             (now.parts.len(), now.parts[0].name.as_str()),
@@ -748,7 +765,11 @@ async fn a_history_that_cannot_be_opened_is_named_and_refuses_no_preference() {
         now.state == State::Ready
             && (now.parts.first()).is_some_and(|it| it.detail != "the database is being opened")
     };
-    let now = within(told.wait_for(failed)).await.unwrap().clone();
+    let now = within(told.wait_for(of(failed)))
+        .await
+        .unwrap()
+        .databases
+        .clone();
     assert_eq!(
         (now.parts[0].name.as_str(), now.parts[0].state),
         ("history", State::Without)
@@ -795,7 +816,11 @@ async fn the_daemon_answers_a_question_about_the_history_itself() {
         let part = now.parts.first();
         part.is_some_and(|it| it.state == State::Ready && it.last_recovery.is_some())
     };
-    let now = within(told.wait_for(replaced)).await.unwrap().clone();
+    let now = within(told.wait_for(of(replaced)))
+        .await
+        .unwrap()
+        .databases
+        .clone();
     let recovery = now.parts[0].last_recovery.clone().unwrap();
     assert_eq!(recovery.kept, [""; 0], "the old file is deleted");
     assert_eq!(files(daemon.directory.path(), "apphistory.asked").len(), 0);
@@ -824,7 +849,7 @@ async fn a_history_that_is_damaged_every_time_is_not_replaced_all_the_time() {
         if last.is_some() && found.last() != Some(&last) {
             found.push(last);
         }
-        assert!(told.borrow_and_update().question.is_none());
+        assert!(told.borrow_and_update().databases.question.is_none());
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
     assert_eq!(found.len(), 1, "{found:?}");
@@ -997,7 +1022,11 @@ impl Daemon {
             let part = now.parts.first();
             now.state == State::Ready && part.is_some_and(|it| it.detail.contains(because))
         };
-        let now = within(told.wait_for(away)).await.unwrap().clone();
+        let now = within(told.wait_for(of(away)))
+            .await
+            .unwrap()
+            .databases
+            .clone();
         assert_eq!(now.parts[0].state, State::Without);
         now.parts[0].clone()
     }
@@ -1024,7 +1053,11 @@ async fn a_history_of_another_engine_begins_empty_and_the_preferences_stay() {
         assert_eq!((now.state, &now.last_recovery), (State::Ready, &None));
         now.parts.first().is_some_and(|it| it.state == State::Ready)
     };
-    let now = within(told.wait_for(begun)).await.unwrap().clone();
+    let now = within(told.wait_for(of(begun)))
+        .await
+        .unwrap()
+        .databases
+        .clone();
     assert_eq!(
         (now.parts.len(), now.parts[0].name.as_str()),
         (1, "history")
@@ -1162,7 +1195,7 @@ async fn a_history_of_another_engine_that_is_in_use_is_not_given_up() {
         let mut changes = second.service.subscribe_persistence();
         let owned =
             |now: &Persistence| (now.parts.first()).is_some_and(|it| it.detail.contains(&owner));
-        changes.wait_for(owned).await.unwrap().clone()
+        changes.wait_for(of(owned)).await.unwrap().databases.clone()
     })
     .await;
     assert!(told.parts[0].retrying, "{told:?}");
@@ -1264,7 +1297,7 @@ impl Daemon {
             assert!(part.is_none_or(|it| it.last_recovery.is_none()), "{now:?}");
             part.is_some_and(|it| it.state == State::Ready && it.detail.contains("are lost"))
         };
-        within(told.wait_for(went_on)).await.unwrap();
+        within(told.wait_for(of(went_on))).await.unwrap();
     }
 }
 
