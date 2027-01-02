@@ -734,6 +734,7 @@ mod tests {
                 // The end can come before the work has let go of everything. A deadline or a
                 // cancellation after it must not take the link away that stands now.
                 let (release, wait) = mpsc::channel::<()>();
+                let (looked, cancelled) = mpsc::channel();
                 let done = runtime.start_connect(
                     "owner",
                     vec![],
@@ -741,7 +742,7 @@ mod tests {
                     move |_, operation| {
                         operation.step(connect_succeeded());
                         let _ = wait.recv_timeout(Duration::from_secs(5));
-                        assert!(!operation.cancellation().load(Ordering::Acquire));
+                        let _ = looked.send(operation.cancellation().load(Ordering::Acquire));
                     },
                 )?;
                 wait_until(|| matches!(status(&done, "owner"), RequestStatus::Finished { .. }));
@@ -750,6 +751,7 @@ mod tests {
                 runtime.drop_owner("owner");
                 assert_eq!(status(&done, "owner"), RequestStatus::Unknown);
                 release.send(())?;
+                assert!(!cancelled.recv()?);
                 tokio::runtime::Handle::current().block_on(runtime.shutdown());
                 let closed =
                     runtime.begin("scan", "owner", Arc::new(HotspotProgress::Preparing), {
