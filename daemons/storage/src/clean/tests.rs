@@ -1,10 +1,11 @@
 use super::{Cleanup, Owner, Owners, Path, PathBuf, caches};
 use crate::model::{
-    Candidate, Category, Config, DAY, Held, Kind, Policy, Reason, Run, Snapshot, Trigger,
+    Candidate, Category, Config, DAY, Held, Kind, Pins, Policy, Reason, Run, Snapshot, Trigger,
     attended_only, now, plan,
 };
 use crate::scan;
 use crate::state::{Kept, made as state};
+use storage_api::model::{Leftover, WaitsFor};
 
 use std::fs::{self, File};
 use std::{
@@ -125,9 +126,18 @@ fn on_its_way(config: &Config) -> usize {
         .iter()
         .filter(|path| {
             let name = path.file_name().unwrap().to_string_lossy();
-            !name.ends_with(".from") && !name.starts_with("at-")
+            !written_down(path) && !name.starts_with("at-")
         })
         .count()
+}
+// A link that says something about what has left its cache.
+fn written_down(path: &Path) -> bool {
+    let words = ["of", "in", "from", "upto"];
+    path.is_symlink() && (path.extension()).is_some_and(|it| words.iter().any(|word| it == *word))
+}
+// What has left its cache, as callers see it.
+fn left_over(config: &Config) -> Vec<Leftover> {
+    crate::clean::settle(&Owner::assumed(config), &Pins::of(&config.policy))
 }
 struct Full;
 impl Full {
@@ -145,11 +155,7 @@ impl Drop for Full {
 fn interrupt(config: &Config, cache: &Path) -> Run {
     // Also when it is taken to a folder beside it, with a link to where it was.
     let owner = cache.parent().unwrap();
-    let links = || {
-        tree_files(owner)
-            .into_iter()
-            .filter(|it| it.extension().is_some_and(|it| it == "from"))
-    };
+    let links = || tree_files(owner).into_iter().filter(|it| written_down(it));
     let count = || tree_files(owner).len() - links().count() + on_its_way(config);
     let before = count();
     let expired = |_| count() < before;
@@ -340,6 +346,7 @@ impl Scratch {
 
 mod domain;
 mod guards;
+mod left;
 mod locks;
 mod pressure;
 mod sessions;

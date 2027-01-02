@@ -1,7 +1,8 @@
 //! Made-up values with every optional part present and no two numbers alike.
 use crate::model::{
     About, Advisory, BegunBy, Candidate, Category, Detail, Doing, Held, Inventory, Kind, Leftover,
-    Observed, Policy, Reason, RootsIn, Run, Selection, Space, State, Trigger, Usage, Work,
+    Observed, Policy, Reason, RootsIn, Run, Selection, Space, State, Trigger, Usage, WaitsFor,
+    Work,
 };
 
 const PROJECT: &str = "/home/user/Projects/example";
@@ -40,8 +41,10 @@ pub fn state() -> State {
         }),
         leftovers: vec![Leftover {
             path: Some("/home/user/.gradle/caches/8.14/transforms".into()),
-            at: "/home/user/.local/state/she3list-storage/removals/1767139100-4711-0.held".into(),
-            kept: true,
+            at: "/home/user/.local/state/she3list-storage/removals/1767139100-4711-0.gone".into(),
+            kind: Some(Kind::Gradle),
+            owner: Some("/home/user/.gradle/caches".into()),
+            waits_for: WaitsFor::Unpinning,
         }],
         advisories: vec![Advisory {
             about: About::NixGcRoots(RootsIn::Workspace),

@@ -2,11 +2,11 @@
 // it goes, in which order. How it goes is in `vault`.
 use super::{
     Pass,
-    vault::{Measured, Removing, Seen, Vault, directory},
+    vault::{Measured, Record, Removing, Seen, Vault, directory},
 };
 use crate::{
     caches,
-    model::{Candidate, Kind, Run, on_request, used_since},
+    model::{Candidate, Kind, Pins, Run, on_request, used_since},
     tree,
     units::{self, Unit},
 };
@@ -352,6 +352,7 @@ impl Pass<'_> {
         };
         let fingerprints = path.join("fingerprint");
         let order = Order {
+            of: band,
             whole,
             keep: &|file| kept(Kind::Cargo, &path, file),
             first: &|file| file.starts_with(&fingerprints),
@@ -379,6 +380,7 @@ impl Pass<'_> {
         let cargo = matches!(kind, Kind::Cargo | Kind::CargoShared);
         let (session, proc) = (kind == Kind::AgentScratch, self.proc);
         let order = Order {
+            of: candidate,
             // No tool comes back to a session for a lock or for its directory.
             whole: session,
             keep: &|path| kept(kind, root, path),
@@ -479,7 +481,13 @@ impl Pass<'_> {
             if self.stop() {
                 return Ok(removal);
             }
-            let taken = self.vault.take(path, near, &mut measured, still)?;
+            let record = Record {
+                path: path.into(),
+                cache: order.of.path.clone(),
+                kind: order.of.kind,
+                owner: order.of.project.clone(),
+            };
+            let taken = self.vault.take(&record, near, &mut measured, still)?;
             removal.changed = true;
             let (vault, run, stop) = self.removing();
             let mut count = Count { run, stop: &stop };
@@ -490,11 +498,24 @@ impl Pass<'_> {
         removal.complete = true;
         Ok(removal)
     }
-    // Finishes what an earlier cleanup has taken out. It was compared, and is nobody's
-    // any more.
+    // Finishes what an earlier cleanup has taken out, as far as this one could have taken it
+    // out itself: of these owners, nothing that is pinned, and of an agent session only what a
+    // person names and no process uses.
     pub(super) fn finish_leftovers(&mut self) -> Result<bool> {
+        let (pins, owners, proc) = (Pins::of(self.policy), self.owners, self.proc);
+        let unattended = self.run.trigger.unattended();
+        let may = |record: &Record, at: &Path| {
+            let asked = on_request(record.kind);
+            let in_use = || {
+                let processes = caches::Processes::read(proc);
+                processes.using(&record.path) || processes.inside(at)
+            };
+            owners.include(record.kind, &record.owner)
+                && !pins.hold(&record.cache)
+                && !(asked && (unattended || in_use()))
+        };
         let (vault, run, stop) = self.removing();
-        vault.finish(&mut Count { run, stop: &stop })
+        vault.finish(&may, &mut Count { run, stop: &stop })
     }
     fn removing(&mut self) -> (&Vault, &mut Run, impl Fn() -> bool + use<'_>) {
         let (cancel, expired, deadline) = (self.cancel, self.expired, self.deadline);
@@ -504,6 +525,8 @@ impl Pass<'_> {
 }
 // What of a tree goes, and in which order.
 struct Order<'o> {
+    // What it is, and whose.
+    of: &'o Candidate,
     // All of it, with its own directory.
     whole: bool,
     keep: &'o dyn Fn(&Path) -> bool,

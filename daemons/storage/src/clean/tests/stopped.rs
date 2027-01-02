@@ -72,26 +72,24 @@ fn a_full_disk_does_not_stop_deletion_or_turn_it_into_a_failure() {
     assert_eq!(recorded.iter().filter(|r| r.id == "dead").count(), 1);
 }
 
-// Everything that is on its way, as callers see it.
-fn leftovers(config: &Config) -> Vec<storage_api::model::Leftover> {
-    crate::clean::settle(&Owner::assumed(config))
-}
-
 #[test]
 fn what_was_taken_out_is_deleted_by_the_next_cleanup_and_by_nothing_else() {
     let (_temp, config, modules) = node_modules();
-    fs::hard_link(modules.join("pkg/a.js"), modules.join("pkg/lib/z.js")).unwrap();
+    fs::hard_link(modules.join("pkg/b.js"), modules.join("pkg/lib/z.js")).unwrap();
     let run = interrupt(&config, &modules);
     assert!(run.timed_out && run.cancelled);
     assert_eq!((run.removed, &run.partial), (1, &vec![modules.clone()]));
     // It is out of its cache whole, and not deleted to the end.
     assert_eq!((files(&modules), on_its_way(&config)), (0, 4));
-    let left = leftovers(&config);
+    let left = left_over(&config);
     assert_eq!(left.len(), 1);
     assert_eq!(left[0].path, Some(modules.join("pkg")));
-    assert!(left[0].at.join("lib/d.js").exists() && !left[0].kept);
+    assert_eq!(left[0].kind, Some(Kind::NodeModules));
+    assert_eq!(left[0].owner, Some(config.workspace_roots[0].clone()));
+    assert!(left[0].at.join("lib/d.js").exists());
+    assert_eq!(left[0].waits_for, WaitsFor::Cleanup);
     // Another daemon finds it, and leaves it. So does a cleanup that is not permitted.
-    assert_eq!(leftovers(&config), left);
+    assert_eq!(left_over(&config), left);
     let off = Config {
         policy: attended_only(&config.policy),
         ..config.clone()
@@ -100,12 +98,12 @@ fn what_was_taken_out_is_deleted_by_the_next_cleanup_and_by_nothing_else() {
     let unattended =
         |config: &Config, trigger| run_at(config, &snapshot, trigger, now(), &|_| false).removed;
     assert_eq!(unattended(&off, Trigger::Shutdown), 0);
-    assert_eq!(leftovers(&config), left);
+    assert_eq!(left_over(&config), left);
     // The next one deletes it first, whether it finds anything else or not.
     let run = manual(&config, &|_| true);
     assert_eq!((run.removed, run.cancelled), (4, false), "{run:?}");
     assert_eq!(on_its_way(&config), 0);
-    assert!(leftovers(&config).is_empty());
+    assert!(left_over(&config).is_empty());
     assert!(modules.is_dir(), "the cache root itself is kept");
 }
 fn run_at(
@@ -201,7 +199,7 @@ fn what_somebody_writes_into_what_is_finished_later_goes_back() {
     let before = theirs();
     assert!(before.0 == 0 && before.1 >= 3, "{before:?}");
     manual(&config, &idle);
-    assert!(leftovers(&config).is_empty());
+    assert!(left_over(&config).is_empty());
     assert_eq!(theirs(), (before.1, 0));
     assert_eq!(on_its_way(&config), 0);
 }
@@ -217,7 +215,7 @@ fn what_was_moved_and_never_compared_goes_back_after_a_crash() {
         fs::rename(&origin, stem.with_extension("held")).unwrap();
     };
     crash(0);
-    assert!(leftovers(&config).is_empty());
+    assert!(left_over(&config).is_empty());
     assert_eq!((files(&modules), on_its_way(&config)), (4, 0));
     assert_eq!(fs::read_dir(&removals).unwrap().count(), 0);
     // Something else is there by now. Both stay, and it says where.
@@ -225,9 +223,10 @@ fn what_was_moved_and_never_compared_goes_back_after_a_crash() {
     fs::create_dir(modules.join("pkg")).unwrap();
     fs::write(modules.join("pkg/new.js"), "new").unwrap();
     for _ in 0..2 {
-        let left = leftovers(&config);
+        let left = left_over(&config);
         assert_eq!(left.len(), 1);
-        assert!(left[0].kept && left[0].at.join("a.js").exists());
+        assert_eq!(left[0].waits_for, WaitsFor::Place);
+        assert!(left[0].at.join("a.js").exists());
         assert_eq!(left[0].path, Some(modules.join("pkg")));
         manual(&config, &idle);
     }

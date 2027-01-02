@@ -3,11 +3,17 @@
 // any more. There it is compared with what was measured, and only then deleted.
 //
 // A name in such a folder says how far that has come:
-//   <n>.from  a link to where it was
+//   <n>.of    a link whose text says what it is and whose
+//   <n>.in    a link to the cache that it was in
+//   <n>.from  a link to where it was. All three are there before anything is moved
 //   <n>.held  moved and not compared yet. It is not deleted: after a crash it goes back
-//   <n>.gone  compared. It is deleted, after a crash too
-use crate::state::Owner;
-use anyhow::{Context, Result, ensure};
+//   <n>.gone  compared. It is deleted, by a later cleanup too, if that one may
+//   <n>.upto  a link to the folder in it where its deletion was stopped
+use crate::{
+    model::{Kind, Pins, now, on_request},
+    state::Owner,
+};
+use anyhow::{Context, Error, Result, anyhow, ensure};
 use rustix::{
     fs::{
         AtFlags, CWD, Dir, Mode, OFlags, RenameFlags, ResolveFlags, StatxFlags, makedev, mkdirat,
@@ -19,15 +25,21 @@ use std::{
     collections::HashMap,
     ffi::{OsStr, OsString},
     fs::{File, Metadata},
-    os::unix::{ffi::OsStringExt as _, fs::MetadataExt as _},
+    os::unix::{
+        ffi::{OsStrExt as _, OsStringExt as _},
+        fs::MetadataExt as _,
+    },
     path::{Component, Path, PathBuf},
 };
-use storage_api::model::Leftover;
+use storage_api::model::{Leftover, WaitsFor};
 
 // The beginning of its name where it cannot be in the state folder, because the cache is
 // on another mount.
 const ELSEWHERE: &str = ".she3list-storage-removals-";
+const OF: &str = "of";
+const IN: &str = "in";
 const FROM: &str = "from";
+const UPTO: &str = "upto";
 const HELD: &str = "held";
 const GONE: &str = "gone";
 const MOUNTED: &str = "Something is mounted in the artifact";
@@ -61,17 +73,20 @@ fn folder_flags() -> OFlags {
     OFlags::DIRECTORY | OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC
 }
 
+// Seconds and nanoseconds.
+type Time = (i64, i64);
+
 // What the disk says about one entry.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Seen {
     pub(crate) inode: (u64, u64),
     size: u64,
-    modified: (i64, i64),
-    changed: (i64, i64),
+    modified: Time,
+    changed: Time,
     links: u64,
     mode: u32,
     blocks: u64,
-    born: (i64, i64),
+    born: Time,
     // Two mounts of one file system are two mounts.
     pub(crate) mount: u64,
 }
@@ -190,6 +205,124 @@ impl<'t> Measured<'t> {
     }
 }
 
+// How it is known that an entry of what was taken out is what was compared.
+enum Known<'k, 't> {
+    // It was just measured at this path.
+    Measured(&'k Path, &'k mut Measured<'t>),
+    // An earlier cleanup has left it.
+    Since(Since),
+}
+// Nothing is left of what an earlier cleanup had measured but the time. Everything that it
+// compared has not changed since before the move, and that shows in the ctime, which nobody
+// can set: a write, a new name and a move all change it. So an entry with a ctime from then or
+// later is somebody's, also when its other times are old.
+//
+// Our own deletions change the ctime too: that of the folder, and that of the other names of a
+// file. The folders are written down when a removal stops. The files are not, so what is left of
+// a file with several names, one of which has gone by then, counts as somebody's and goes back.
+struct Since {
+    // When it was written down, just before the move.
+    at: Time,
+    // The folder where the deletion was stopped, and when. Until then it had deleted something
+    // there and in the folders around it, and nowhere else.
+    upto: Option<(PathBuf, Time)>,
+    // Files with several names, as this removal of one of them left them.
+    relinked: HashMap<(u64, u64), Seen>,
+}
+impl Known<'_, '_> {
+    // A folder in it, which may be entered and go.
+    fn folder(&self, below: &Path, seen: &Seen) -> bool {
+        match self {
+            Self::Measured(path, measured) => {
+                let found = measured.entries.get(joined(path, below).as_path());
+                found.is_some_and(|it| (it.dev(), it.ino()) == seen.inode)
+            }
+            // What it was moved out of itself is not looked at: it has its name from us.
+            Self::Since(since) => {
+                let stopped = |(upto, when): &(PathBuf, Time)| {
+                    upto.starts_with(below) && seen.changed < *when
+                };
+                nowhere(below)
+                    || seen.changed < since.at
+                    || since.upto.as_ref().is_some_and(stopped)
+            }
+        }
+    }
+    fn file(&self, below: &Path, seen: &Seen) -> bool {
+        match self {
+            Self::Measured(path, measured) if nowhere(below) => measured.same_but_moved(path, seen),
+            Self::Measured(path, measured) => measured.same(&joined(path, below), seen),
+            // The move has changed its ctime.
+            Self::Since(since) if nowhere(below) => seen.modified < since.at,
+            Self::Since(since) => {
+                let relinked = since.relinked.get(&seen.inode);
+                seen.changed < since.at || relinked.is_some_and(|it| it.same(seen))
+            }
+        }
+    }
+    fn relink(&mut self, now: Seen) {
+        let relinked = match self {
+            Self::Measured(_, measured) => &mut measured.relinked,
+            Self::Since(since) => &mut since.relinked,
+        };
+        relinked.insert(now.inode, now);
+    }
+}
+fn nowhere(below: &Path) -> bool {
+    below.as_os_str().is_empty()
+}
+// Without a `/` at the end for what is nowhere below it.
+fn joined(path: &Path, below: &Path) -> PathBuf {
+    match nowhere(below) {
+        true => path.into(),
+        false => path.join(below),
+    }
+}
+
+// What is taken out: whose it is, and what.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct Record {
+    pub(super) path: PathBuf,
+    // All of what the plan had selected. It is this that a pin holds, as it does before.
+    pub(super) cache: PathBuf,
+    pub(super) kind: Kind,
+    pub(super) owner: PathBuf,
+}
+impl Record {
+    fn text(&self) -> OsString {
+        let mut text = OsString::from(format!("{:?} ", self.kind));
+        text.push(&self.owner);
+        text
+    }
+    fn read(of: &OsStr, cache: PathBuf, path: PathBuf) -> Option<Self> {
+        let of = of.as_bytes();
+        let end = of.iter().position(|byte| *byte == b' ')?;
+        let (kind, owner) = (&of[..end], OsStr::from_bytes(&of[end + 1..]));
+        let kind = |it: &&Kind| format!("{it:?}").as_bytes() == kind;
+        Some(Self {
+            path,
+            cache,
+            kind: *KINDS.iter().find(kind)?,
+            owner: owner.into(),
+        })
+    }
+}
+const KINDS: [Kind; 13] = [
+    Kind::Node,
+    Kind::NodeModules,
+    Kind::Gradle,
+    Kind::Python,
+    Kind::Playwright,
+    Kind::CargoRegistry,
+    Kind::Cargo,
+    Kind::CargoShared,
+    Kind::CargoAux,
+    Kind::CargoUnits,
+    Kind::CargoIncremental,
+    Kind::Logs,
+    Kind::AgentScratch,
+];
+
 // One folder of this daemon, open for as long as the cleanup goes on.
 struct Place {
     folder: File,
@@ -228,12 +361,62 @@ impl Place {
         stems.sort();
         stems
     }
+    fn link(&self, stem: &str, state: &str) -> Option<OsString> {
+        let link = readlinkat(&self.folder, name(stem, state), Vec::new()).ok()?;
+        Some(OsString::from_vec(link.into_bytes()))
+    }
     fn origin(&self, stem: &str) -> Option<PathBuf> {
-        let link = readlinkat(&self.folder, name(stem, FROM), Vec::new()).ok()?;
-        Some(OsString::from_vec(link.into_bytes()).into())
+        self.link(stem, FROM).map(Into::into)
+    }
+    fn record(&self, stem: &str) -> Option<Record> {
+        let cache = self.link(stem, IN)?;
+        Record::read(&self.link(stem, OF)?, cache.into(), self.origin(stem)?)
+    }
+    // Before anything is moved. Where it was is written last: that is from when on everything
+    // in it that changes is somebody's.
+    fn write_down(&self, stem: &str, record: &Record) -> Result<()> {
+        let write = || -> Result<()> {
+            symlinkat(record.text(), &self.folder, name(stem, OF))?;
+            symlinkat(&record.cache, &self.folder, name(stem, IN))?;
+            symlinkat(&record.path, &self.folder, name(stem, FROM))?;
+            ensure!(
+                self.record(stem).as_ref() == Some(record),
+                "It was not read back"
+            );
+            Ok(())
+        };
+        write()
+            .inspect_err(|_| self.forget(stem))
+            .context("What it is cannot be written down")
     }
     fn forget(&self, stem: &str) {
-        let _ = unlinkat(&self.folder, name(stem, FROM), AtFlags::empty());
+        for state in [UPTO, FROM, IN, OF] {
+            let _ = unlinkat(&self.folder, name(stem, state), AtFlags::empty());
+        }
+    }
+    // What an earlier cleanup has left is known by the time at which it took it. Nothing is
+    // when the clock has not come to that yet.
+    fn since(&self, stem: &str) -> Option<Since> {
+        let at = Seen::at(&self.folder, name(stem, FROM)).ok()?.changed;
+        let upto = || {
+            let path = PathBuf::from(self.link(stem, UPTO)?);
+            let when = Seen::at(&self.folder, name(stem, UPTO)).ok()?.changed;
+            Some((path.strip_prefix(".").ok()?.to_owned(), when))
+        };
+        (at.0 <= i64::try_from(now()).ok()?).then(|| Since {
+            at,
+            upto: upto(),
+            relinked: HashMap::new(),
+        })
+    }
+    // Where a deletion was stopped. Without it the next one takes the folders in which this one
+    // has deleted something for changed by somebody, and they go back.
+    fn stopped_in(&self, stem: &str, below: &Path) {
+        let _ = unlinkat(&self.folder, name(stem, UPTO), AtFlags::empty());
+        // Later than the last deletion, also for a clock that goes in steps.
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        let below = Path::new(".").join(below);
+        let _ = symlinkat(below, &self.folder, name(stem, UPTO));
     }
     fn rename(&self, stem: &str, from: &str, to: &str) -> Result<()> {
         let (from, to) = (name(stem, from), name(stem, to));
@@ -247,6 +430,15 @@ impl Place {
         renameat_with(&self.folder, held, parent, original, RenameFlags::NOREPLACE)?;
         self.forget(stem);
         Ok(())
+    }
+    // The same by what is written down about it. The place where it was may be another one now.
+    fn put_back_there(&self, stem: &str) -> Result<()> {
+        let origin = self.origin(stem).context("It is not known where it was")?;
+        let (parent, name) = origin
+            .parent()
+            .zip(origin.file_name())
+            .context("Artifact name")?;
+        self.put_back(stem, &directory(parent)?, name)
     }
     // What has arrived is what was measured: every entry of it, nothing besides, and
     // all of it on this mount.
@@ -281,124 +473,143 @@ impl Place {
         }
         Ok(top)
     }
-    // Deletes what was compared, from the bottom up. With `measured` every entry is
-    // looked at once more, and one that is another by now stays. Without, one stays that
-    // was written or made after the link to where all of it was, which is from before the
-    // move: everything that was compared is older.
+    // Deletes what was compared, one folder after the other, each with all that is in it.
+    // Every entry is looked at once more, and one that is not what was compared stays, with
+    // the folders that it is in.
     fn destroy(
         &self,
         stem: &str,
-        mut measured: Option<(&Path, &mut Measured)>,
+        known: &mut Known,
         report: &mut dyn Removing,
     ) -> Result<Destroyed> {
-        let gone = PathBuf::from(name(stem, GONE));
+        let (gone, nowhere) = (OsString::from(name(stem, GONE)), PathBuf::new());
+        // Why something stays, for the first that does.
+        let mut left: Option<Error> = None;
+        let mut touched = false;
+        let mut open: Vec<Opened> = vec![];
         let top = Seen::at(&self.folder, &gone)?;
-        let moved_at = Seen::at(&self.folder, name(stem, FROM)).ok();
-        let moved_at = moved_at.filter(|_| measured.is_none()).map(|it| it.changed);
-        let mut left = false;
         if !top.is_dir() {
             if report.stop() {
                 return Ok(Destroyed::Stopped);
             }
-            let path = measured.as_ref().map(|(path, _)| path.to_path_buf());
-            let entry = (&self.folder, gone.as_os_str(), true);
-            left |= later(&top, moved_at)
-                || !self.unlink(entry, path.as_deref(), &mut measured, report)?;
-        } else {
-            let mut folders = vec![PathBuf::new()];
-            let mut next = 0;
-            while let Some(below) = folders.get(next).cloned() {
-                next += 1;
-                let folder = beneath(&self.folder, &gone.join(&below))?;
-                for name in names(&folder)? {
-                    if report.stop() {
-                        return Ok(Destroyed::Stopped);
-                    }
-                    let below = below.join(&name);
-                    let seen = Seen::at(&folder, &name)?;
-                    if seen.is_dir() {
-                        folders.push(below);
-                        continue;
-                    }
-                    if later(&seen, moved_at) {
-                        left = true;
-                        continue;
-                    }
-                    let path = measured.as_ref().map(|(path, _)| path.join(&below));
-                    let entry = (&folder, name.as_os_str(), false);
-                    left |= !self.unlink(entry, path.as_deref(), &mut measured, report)?;
-                }
+            if let Err(error) = self.unlink((&self.folder, &gone), top, &nowhere, known, report) {
+                return Ok(Destroyed::Left(error));
             }
-            // A directory that has something in it stays, whatever that is.
-            for below in folders.iter().rev() {
-                let path = gone.join(below);
-                let path = path.components().as_path();
-                let (parent, name) = (path.parent(), path.file_name());
-                let (parent, name) = parent.zip(name).context("Artifact name")?;
-                let folder = match parent.as_os_str().is_empty() {
-                    true => self.folder.try_clone()?,
-                    false => beneath(&self.folder, parent)?,
-                };
-                left |= unlinkat(&folder, name, AtFlags::REMOVEDIR).is_err();
+        } else {
+            match self.enter(&self.folder, &gone, nowhere, known) {
+                Ok(folder) => open.push(folder),
+                Err(error) => return Ok(Destroyed::Left(error)),
             }
         }
-        if left {
-            return Ok(Destroyed::Left);
+        while let Some(here) = open.last_mut() {
+            let Some(name) = here.names.next() else {
+                // It goes when nothing stays in it, and when it still is the one that was
+                // entered.
+                let done = open.pop();
+                let Some(done) = done else { break };
+                let (folder, name) = match (open.last(), done.below.file_name()) {
+                    (Some(around), Some(name)) => (&around.folder, name),
+                    _ => (&self.folder, gone.as_os_str()),
+                };
+                let go = || -> Result<()> {
+                    ensure!(Seen::at(folder, name)?.inode == done.inode, CHANGED);
+                    unlinkat(folder, name, AtFlags::REMOVEDIR)?;
+                    Ok(())
+                };
+                match go() {
+                    Ok(()) => touched = true,
+                    Err(error) => _ = left.get_or_insert(error),
+                }
+                continue;
+            };
+            if report.stop() {
+                // What is somebody's goes back now, and not when somebody cleans again.
+                if let Some(why) = left {
+                    return Ok(Destroyed::Left(why));
+                }
+                if touched {
+                    self.stopped_in(stem, &here.below);
+                }
+                return Ok(Destroyed::Stopped);
+            }
+            let below = here.below.join(&name);
+            let went = match Seen::at(&here.folder, &name) {
+                Ok(seen) if seen.is_dir() => match self.enter(&here.folder, &name, below, known) {
+                    Ok(folder) => {
+                        open.push(folder);
+                        continue;
+                    }
+                    Err(error) => Err(error),
+                },
+                Ok(seen) => self.unlink((&here.folder, &name), seen, &below, known, report),
+                Err(error) => Err(error),
+            };
+            match went {
+                Ok(()) => touched = true,
+                Err(error) => _ = left.get_or_insert(error),
+            }
+        }
+        if let Some(why) = left {
+            return Ok(Destroyed::Left(why));
         }
         self.forget(stem);
         Ok(Destroyed::Whole)
     }
-    // One file. False when it is not what was compared, or cannot go.
+    // A folder in what was taken out, if it is one of those that were compared.
+    fn enter(&self, around: &File, name: &OsStr, below: PathBuf, known: &Known) -> Result<Opened> {
+        let folder = beneath(around, Path::new(name))?;
+        let seen = Seen::of(&folder)?;
+        ensure!(seen.mount == self.mount, MOUNTED);
+        ensure!(known.folder(&below, &seen), CHANGED);
+        Ok(Opened {
+            names: names(&folder)?.into_iter(),
+            inode: seen.inode,
+            folder,
+            below,
+        })
+    }
+    // One file, as it was just seen. An error when it is not what was compared, or cannot go.
     fn unlink(
         &self,
-        (folder, name, moved): (&File, &OsStr, bool),
-        path: Option<&Path>,
-        measured: &mut Option<(&Path, &mut Measured)>,
+        (folder, name): (&File, &OsStr),
+        seen: Seen,
+        below: &Path,
+        known: &mut Known,
         report: &mut dyn Removing,
-    ) -> Result<bool> {
-        let seen = Seen::at(folder, name)?;
-        let as_compared = match (path, measured.as_ref()) {
-            (Some(path), Some((_, measured))) if moved => measured.same_but_moved(path, &seen),
-            (Some(path), Some((_, measured))) => measured.same(path, &seen),
-            _ => true,
-        };
-        if seen.mount != self.mount || !as_compared {
-            return Ok(false);
-        }
+    ) -> Result<()> {
+        ensure!(seen.mount == self.mount, MOUNTED);
+        ensure!(known.file(below, &seen), CHANGED);
         // Another name of it changes with this one, and is still what was measured.
         let handle = (seen.links > 1).then(|| {
             let flags = OFlags::PATH | OFlags::CLOEXEC | OFlags::NOFOLLOW;
             openat(folder, name, flags, Mode::empty()).map(File::from)
         });
         let handle = handle.transpose()?;
-        match unlinkat(folder, name, AtFlags::empty()) {
-            Ok(()) => {}
-            // Somebody has mounted something on it.
-            Err(Errno::BUSY) => return Ok(false),
-            Err(error) => return Err(error.into()),
-        }
+        unlinkat(folder, name, AtFlags::empty())?;
         report.removed(if seen.links == 1 {
             seen.blocks * 512
         } else {
             0
         });
-        if let (Some(handle), Some((_, measured))) = (handle, measured) {
-            let now = Seen::of(&handle)?;
-            measured.relinked.insert(now.inode, now);
+        if let Some(handle) = handle {
+            known.relink(Seen::of(&handle)?);
         }
-        Ok(true)
+        Ok(())
     }
 }
-// By its times, and not by its ctime: another name of it may have gone since then.
-fn later(seen: &Seen, moved_at: Option<(i64, i64)>) -> bool {
-    moved_at.is_some_and(|at| seen.modified > at || seen.born > at)
+// A folder that is being deleted, with the names in it that nobody has looked at yet.
+struct Opened {
+    folder: File,
+    inode: (u64, u64),
+    below: PathBuf,
+    names: std::vec::IntoIter<OsString>,
 }
 enum Destroyed {
     Whole,
-    // The cleanup had to stop. The next one goes on with it.
+    // The cleanup had to stop. The next one that may goes on with it.
     Stopped,
-    // Something in it is not to be deleted.
-    Left,
+    // Something in it is not to be deleted, or cannot be.
+    Left(Error),
 }
 // Who wants it gone: told of every file, and asked before every one.
 pub(super) trait Removing {
@@ -425,6 +636,8 @@ fn names(folder: &File) -> Result<Vec<OsString>> {
 pub(super) struct Vault {
     // The first is the one in the state folder.
     places: Vec<Place>,
+    // Folders beside a cache whose disk is not there now.
+    away: Vec<PathBuf>,
     id: String,
     count: usize,
 }
@@ -433,16 +646,20 @@ impl Vault {
         let path = holder.removals();
         let home = Place::new(directory(&path)?, path, None)?;
         let records: Vec<_> = home.names()?;
-        let mut places = vec![home];
+        let (mut places, mut away) = (vec![home], vec![]);
         for record in records {
-            if record.to_string_lossy().starts_with("at-")
-                && let Some(place) = recorded(&places[0].folder, record)
-            {
-                places.push(place);
+            if !record.to_string_lossy().starts_with("at-") {
+                continue;
+            }
+            match recorded(&places[0].folder, record) {
+                Ok(Some(place)) => places.push(place),
+                Ok(None) => {}
+                Err(path) => away.push(path),
             }
         }
         Ok(Self {
             places,
+            away,
             id: id.into(),
             count: 0,
         })
@@ -471,7 +688,9 @@ impl Vault {
     fn record(&self, parent: &File, path: PathBuf) -> Result<Place> {
         let name = path.file_name().context("Folder name")?;
         let folder = beneath(parent, Path::new(name))?;
-        let (home, record) = (&self.places[0].folder, identity(&Seen::of(&folder)?));
+        let home = &self.places[0].folder;
+        let (ours, parent) = (Seen::of(&folder)?, Seen::of(parent)?);
+        let record = OsString::from(format!("at-{}-{}", identity(&ours), identity(&parent)));
         symlinkat(&path, home, &record)?;
         home.sync_all()?;
         Place::new(folder, path, Some(record))
@@ -480,11 +699,12 @@ impl Vault {
     // `still` has the last word, with the place where it is now.
     pub(super) fn take(
         &mut self,
-        path: &Path,
+        record: &Record,
         near: &Path,
         measured: &mut Measured,
         still: &dyn Fn(&Path) -> Result<()>,
     ) -> Result<Taken> {
+        let path = record.path.as_path();
         let (parent, original) = measured.parent(path)?;
         let before = Seen::at(&parent, original)?;
         ensure!(measured.same(path, &before), CHANGED);
@@ -493,9 +713,7 @@ impl Vault {
         self.count += 1;
         let (taken, place) = (Taken { place, stem }, &self.places[place]);
         let stem = taken.stem.as_str();
-        // Without room for the link it is still not deleted before it is compared. After
-        // a crash in between, it only does not find its way back by itself.
-        let _ = symlinkat(path, &place.folder, name(stem, FROM));
+        place.write_down(stem, record)?;
         let (held, flags) = (name(stem, HELD), RenameFlags::NOREPLACE);
         if let Err(error) = renameat_with(&parent, original, &place.folder, held, flags) {
             place.forget(stem);
@@ -528,80 +746,130 @@ impl Vault {
         report: &mut dyn Removing,
     ) -> Result<bool> {
         let (place, stem) = (&self.places[taken.place], taken.stem.as_str());
-        match place.destroy(stem, Some((path, measured)), report)? {
+        match place.destroy(stem, &mut Known::Measured(path, measured), report)? {
             Destroyed::Whole => Ok(true),
             Destroyed::Stopped => Ok(false),
             // Somebody still had it open, and has changed it here.
-            Destroyed::Left => {
+            Destroyed::Left(why) => {
                 place.rename(stem, GONE, HELD)?;
-                let parent = measured.parent(path);
-                let changed = anyhow::anyhow!(CHANGED);
-                Err(match parent {
-                    Ok((parent, original)) => back(place, stem, (&parent, original), changed),
-                    Err(_) => changed.context(kept(place, stem)),
+                Err(match measured.parent(path) {
+                    Ok((parent, original)) => back(place, stem, (&parent, original), why),
+                    Err(_) => why.context(kept(place, stem)),
                 })
             }
         }
     }
-    // Whether there is anything that an earlier cleanup has not deleted to the end.
-    pub(super) fn unfinished(&self) -> bool {
+    // Whether an earlier cleanup has left anything, whoever may have it.
+    pub(super) fn has_left(&self) -> bool {
         self.places.iter().any(|it| !it.stems(GONE).is_empty())
     }
-    // Goes on with what an earlier cleanup has compared and not deleted to the end.
-    // False when this one had to stop too.
-    pub(super) fn finish(&self, report: &mut dyn Removing) -> Result<bool> {
-        for place in &self.places {
-            for stem in place.stems(GONE) {
-                if report.stop() {
-                    return Ok(false);
-                }
-                match place.destroy(&stem, None, report)? {
-                    Destroyed::Whole => {}
-                    Destroyed::Stopped => return Ok(false),
-                    // Somebody has written there. It goes back, like what was not compared.
-                    Destroyed::Left => place.rename(&stem, GONE, HELD)?,
+    // What an earlier cleanup has compared and not deleted to the end, as far as this one may
+    // have it. Without a record of what it was, nobody may.
+    fn unfinished(&self, may: &dyn Fn(&Record, &Path) -> bool) -> Vec<(&Place, String)> {
+        let of = |place| move |stem| (place, stem);
+        let all =
+            (self.places.iter()).flat_map(|place| place.stems(GONE).into_iter().map(of(place)));
+        all.filter(|(place, stem)| {
+            let at = place.path.join(name(stem, GONE));
+            place.record(stem).is_some_and(|record| may(&record, &at))
+        })
+        .collect()
+    }
+    // Goes on with that. False when this cleanup had to stop too.
+    pub(super) fn finish(
+        &self,
+        may: &dyn Fn(&Record, &Path) -> bool,
+        report: &mut dyn Removing,
+    ) -> Result<bool> {
+        for (place, stem) in self.unfinished(may) {
+            if report.stop() {
+                return Ok(false);
+            }
+            let destroyed = match place.since(&stem) {
+                Some(since) => place.destroy(&stem, &mut Known::Since(since), report)?,
+                None => Destroyed::Left(anyhow!("It is from a time that is still to come")),
+            };
+            match destroyed {
+                Destroyed::Whole => {}
+                Destroyed::Stopped => return Ok(false),
+                // It goes back, like what was not compared.
+                Destroyed::Left(why) => {
+                    place.rename(&stem, GONE, HELD)?;
+                    tracing::info!("{}: {why:#}", kept(place, &stem));
+                    return_home(place, &stem);
                 }
             }
         }
         Ok(true)
     }
-    // Puts back what was moved and never compared.
+    // Puts back what was moved and never compared, and what nobody can say anything about.
     fn put_back(&self) {
         for place in &self.places {
-            for stem in place.stems(HELD) {
-                let back = || -> Result<()> {
-                    let origin = place.origin(&stem).context("It is not known from where")?;
-                    let (parent, name) = origin
-                        .parent()
-                        .zip(origin.file_name())
-                        .context("Artifact name")?;
-                    place.put_back(&stem, &directory(parent)?, name)
-                };
-                if let Err(error) = back() {
+            for stem in place.stems(GONE) {
+                if place.record(&stem).is_none()
+                    && let Err(error) = place.rename(&stem, GONE, HELD)
+                {
                     tracing::error!("{}: {error:#}", kept(place, &stem));
                 }
             }
+            for stem in place.stems(HELD) {
+                return_home(place, &stem);
+            }
             let (held, gone) = (place.stems(HELD), place.stems(GONE));
-            for stem in place.stems(FROM) {
+            let written = [OF, IN, FROM, UPTO];
+            for stem in written.iter().flat_map(|it| place.stems(it)) {
                 if !held.contains(&stem) && !gone.contains(&stem) {
                     place.forget(&stem);
                 }
             }
         }
     }
-    fn leftovers(&self) -> Vec<Leftover> {
-        let mut found = vec![];
+    fn leftovers(&self, pins: &Pins) -> Vec<Leftover> {
+        let mut found: Vec<_> = (self.away.iter())
+            .map(|path| Leftover {
+                path: None,
+                at: path.clone(),
+                kind: None,
+                owner: None,
+                waits_for: WaitsFor::Disk,
+            })
+            .collect();
         for place in &self.places {
-            for (state, kept) in [(GONE, false), (HELD, true)] {
-                found.extend(place.stems(state).into_iter().map(|stem| Leftover {
-                    path: place.origin(&stem),
-                    at: place.path.join(name(&stem, state)),
-                    kept,
+            for state in [HELD, GONE] {
+                found.extend(place.stems(state).into_iter().map(|stem| {
+                    let record = place.record(&stem);
+                    let waits_for = match &record {
+                        Some(record) if state == GONE => waits_for(record, pins),
+                        _ => WaitsFor::Place,
+                    };
+                    Leftover {
+                        path: place.origin(&stem),
+                        at: place.path.join(name(&stem, state)),
+                        kind: record.as_ref().map(|it| it.kind),
+                        owner: record.map(|it| it.owner),
+                        waits_for,
+                    }
                 }));
             }
         }
+        // What goes by itself is what may be left out.
+        found.sort_by_key(|it| it.waits_for == WaitsFor::Cleanup);
         found.truncate(MOST_LEFTOVERS);
         found
+    }
+}
+fn waits_for(record: &Record, pins: &Pins) -> WaitsFor {
+    if pins.hold(&record.cache) {
+        WaitsFor::Unpinning
+    } else if on_request(record.kind) {
+        WaitsFor::Request
+    } else {
+        WaitsFor::Cleanup
+    }
+}
+fn return_home(place: &Place, stem: &str) {
+    if let Err(error) = place.put_back_there(stem) {
+        tracing::error!("{}: {error:#}", kept(place, stem));
     }
 }
 const MOST_LEFTOVERS: usize = 64;
@@ -646,32 +914,47 @@ fn back(
         Err(_) => why.context(kept(place, stem)),
     }
 }
-// Names a folder for as long as it exists, also after a restart of the machine.
-fn identity(seen: &Seen) -> OsString {
+// Names a folder for as long as it exists, also after a restart of the machine: the number of
+// its device may be another one then.
+fn identity(seen: &Seen) -> String {
     let (seconds, nanos) = seen.born;
-    format!("at-{}-{seconds}-{nanos}", seen.inode.1).into()
+    format!("{}-{seconds}-{nanos}", seen.inode.1)
 }
-// A folder elsewhere that the state folder knows, if it is still that one.
-fn recorded(home: &File, record: OsString) -> Option<Place> {
-    let link = readlinkat(home, &record, Vec::new()).ok()?;
-    let path = PathBuf::from(OsString::from_vec(link.into_bytes()));
-    // What it is in may only not be mounted now.
-    let parent = directory(path.parent()?).ok()?;
-    let folder = beneath(&parent, Path::new(path.file_name()?)).ok();
-    let ours = folder.filter(|it| Seen::of(it).is_ok_and(|seen| identity(&seen) == record));
-    let Some(folder) = ours else {
-        let _ = unlinkat(home, &record, AtFlags::empty());
-        return None;
+// A folder elsewhere that the state folder knows. None when it is gone, and its path when that
+// cannot be said: the folder that it was in is not there, or is another one, as the place is
+// where a disk was mounted.
+fn recorded(home: &File, record: OsString) -> Result<Option<Place>, PathBuf> {
+    let link = readlinkat(home, &record, Vec::new()).map(|it| it.into_bytes());
+    let path = PathBuf::from(OsString::from_vec(link.unwrap_or_default()));
+    let look = || -> Result<Option<Place>> {
+        let (parent, name) = (path.parent().zip(path.file_name())).context("Folder name")?;
+        let parent = directory(parent)?;
+        let recorded = record.to_string_lossy();
+        let is = |it: &Seen| recorded.starts_with(&format!("at-{}-", identity(it)));
+        match Seen::at(&parent, name) {
+            Ok(seen) if is(&seen) => {
+                let folder = beneath(&parent, Path::new(name))?;
+                ensure!(is(&Seen::of(&folder)?), CHANGED);
+                return Place::new(folder, path.clone(), Some(record.clone())).map(Some);
+            }
+            Ok(_) => {}
+            Err(error) if error.downcast_ref() == Some(&Errno::NOENT) => {}
+            Err(error) => return Err(error),
+        }
+        let around = format!("-{}", identity(&Seen::of(&parent)?));
+        ensure!(recorded.ends_with(&around), "Its disk is away");
+        unlinkat(home, &record, AtFlags::empty())?;
+        Ok(None)
     };
-    Place::new(folder, path, Some(record)).ok()
+    look().map_err(|_| path.clone())
 }
 
 // Between two cleanups: puts back what was never compared, and says what is left.
-pub(crate) fn settle(holder: &Owner) -> Vec<Leftover> {
+pub(crate) fn settle(holder: &Owner, pins: &Pins) -> Vec<Leftover> {
     match Vault::open(holder, "settle") {
         Ok(vault) => {
             vault.put_back();
-            vault.leftovers()
+            vault.leftovers(pins)
         }
         Err(error) => {
             tracing::error!("what removals have left is not known: {error:#}");

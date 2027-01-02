@@ -4,8 +4,8 @@ use crate::{
     clean::{self, Cleanup, Owners},
     course::{Course, Deadline},
     model::{
-        Config, Inventory, Policy, Run, Snapshot, Trigger, now, plan, replan, resolved, revision,
-        seconds,
+        Config, Inventory, Pins, Policy, Run, Snapshot, Trigger, now, plan, replan, resolved,
+        revision, seconds,
     },
     scan,
     state::{self, Owner, Standing},
@@ -112,9 +112,9 @@ impl View {
         let standing = state::policy(holder);
         Self {
             snapshot: preview(holder, &standing, at),
-            standing,
             history: state::history(holder),
-            leftovers: clean::settle(holder),
+            leftovers: clean::settle(holder, &Pins::of(&standing.policy)),
+            standing,
             running: None,
             error: None,
             ending: false,
@@ -174,6 +174,7 @@ fn planned_under(snapshot: &Snapshot, standing: &Standing) -> bool {
 pub(crate) struct Storage {
     // Nobody else reads or writes the state, or deletes anything, while this lives.
     holder: Owner,
+
     view: Mutex<View>,
     busy: watch::Sender<bool>,
     deadline: Deadline,
@@ -236,6 +237,7 @@ impl Storage {
         config.validate()?;
         let holder = state::own(config)?;
         let at = clock();
+
         let view = View {
             quiet_since: state::quiet_since(&holder, at),
             ..View::read(&holder, at)
@@ -243,6 +245,7 @@ impl Storage {
         Ok(Arc::new(Self {
             view: Mutex::new(view),
             holder,
+
             busy: watch::Sender::new(false),
             deadline: Deadline::new(expire)?,
             limits,
@@ -273,6 +276,7 @@ impl Storage {
             inventory: snapshot.as_ref().map(|it| it.revision.clone()),
             last_run: view.history.first().map(|run| run.id.clone()),
             at_shutdown: None,
+
             leftovers: view.leftovers.clone(),
             // As the scan measured it: never read from the disk here.
             advisories: (snapshot.as_ref()).map_or_else(Vec::new, |it| it.advisories.clone()),
@@ -322,6 +326,7 @@ impl Storage {
         let owners = valid_owners(asked.owners)?;
         let mut view = self.view();
         view.free(NotCleaned::Running)?;
+
         // What is in the files, and not what was there when the daemon read them last:
         // the plan that was looked at, of the policy that holds.
         view.standing = state::policy(&self.holder);
@@ -331,7 +336,11 @@ impl Storage {
             view.snapshot = preview(&self.holder, &standing, (self.clock)());
             return Err(Refused::Said(NotCleaned::PreviewChanged));
         };
-        let known = |owner: &PathBuf| reviewed.candidates.iter().any(|c| c.project == *owner);
+        // What is left of an agent session is in no inventory, and only its name reaches it.
+        let known = |owner: &PathBuf| {
+            reviewed.candidates.iter().any(|c| c.project == *owner)
+                || (view.leftovers.iter()).any(|it| it.owner.as_ref() == Some(owner))
+        };
         if let Some(owner) = owners.iter().flatten().find(|owner| !known(owner)) {
             let owner = owner.clone();
             return Err(Refused::Said(NotCleaned::UnknownOwner { owner }));
@@ -379,6 +388,8 @@ impl Storage {
         // Keep measured identities for the end of the session, but let whoever shows
         // the inventory acknowledge a newly planned revision before a cleanup.
         view.snapshot = preview(&self.holder, &view.standing, (self.clock)());
+        // What is left waits for something else when its place is pinned now, or no longer.
+        view.leftovers = clean::settle(&self.holder, &Pins::of(&view.standing.policy));
         saved.map_err(refusal)?;
         Ok(policy)
     }

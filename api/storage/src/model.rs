@@ -36,7 +36,8 @@ pub struct State {
     /// inventory shows as eligible: things are older by now, and what was in use when it was
     /// measured is looked at again then. `None`: it is off, or nothing was measured.
     pub at_shutdown: Option<Selection>,
-    /// What cleanups have taken out of caches and not deleted to the end. At most 64.
+    /// What cleanups have taken out of caches and not deleted to the end. At most 64, and
+    /// those that wait for more than a cleanup first.
     pub leftovers: Vec<Leftover>,
     /// Advice about what the daemon measures and never deletes, as the last inventory found
     /// it.
@@ -75,13 +76,34 @@ pub struct Selection {
 /// Something that is not in its cache any more, and still on the disk.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Leftover {
-    /// Where it was. `None`: that could not be written down.
+    /// Where it was. `None`: that is not known, or is written on a disk that is away.
     pub path: Option<PathBuf>,
     /// Where it is now.
     pub at: PathBuf,
-    /// It is not what was measured, and could not be put back because something else is
-    /// there. Nobody deletes it. Otherwise the next cleanup does, before anything else.
-    pub kept: bool,
+    /// What it was. `None` as for `path`.
+    pub kind: Option<Kind>,
+    /// The `project` that it was of. A cleanup that names owners reaches it by this one.
+    pub owner: Option<PathBuf>,
+    pub waits_for: WaitsFor,
+}
+
+/// What has to happen before something is deleted that is not in its cache any more, or is
+/// back in it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum WaitsFor {
+    /// The next cleanup of its owner or of everybody, which the policy permits or a person
+    /// asks for. It is deleted before anything else.
+    Cleanup,
+    /// A person who names its owner: it is of an agent session.
+    Request,
+    /// The owner to keep it no longer: the place where it was is pinned.
+    Unpinning,
+    /// Its old place, where something else is by now, or which is not known. It is not what was
+    /// measured, or nobody had compared it yet. The daemon never deletes it, and puts it back
+    /// when that can be done.
+    Place,
+    /// The disk that it is on, which is not mounted where it was.
+    Disk,
 }
 
 /// A file system.

@@ -27,7 +27,7 @@ use storage_api::{
     StorageDaemon,
     model::{
         BegunBy, Candidate, Category, Doing, Held, Kind, Policy, Reason, Run, State, Trigger,
-        Usage, Work,
+        Usage, WaitsFor, Work,
     },
     params::{CleanParams, MOST_OWNERS},
     refusals::{Busy, NotCleaned},
@@ -44,6 +44,10 @@ const SESSION: &str = "0b5e7c1a-1111-4222-8333-944455556666";
 /// Files that take longer to remove than it takes to see that the first one has gone.
 const MANY: usize = 20_000;
 
+/// For a piece of work, which looks at every process of this machine: on a busy one that takes
+/// a while.
+const WORK: Duration = Duration::from_secs(90);
+
 /// Ends with the test, also with one that fails.
 struct Process(Child);
 
@@ -58,7 +62,7 @@ impl Process {
             if let Some(status) = self.0.try_wait()? {
                 return Ok(status);
             }
-            ensure!(started.elapsed() < PATIENCE, "it does not end");
+            ensure!(started.elapsed() < WORK, "it does not end");
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
     }
@@ -212,7 +216,7 @@ impl Home {
         let usual = self.command(None);
         let calls = fault.split(':').next().unwrap();
         let environment = usual.get_envs();
-        // It is the parent of the daemon, and hands a signal on to it.
+        // It is the parent of the daemon, and ends with it.
         let mut command = strace();
         command
             .args([format!("--trace={calls}"), format!("--inject={fault}")])
@@ -367,7 +371,7 @@ impl Home {
 }
 
 async fn settled(peer: &mut Peer) -> Result<State> {
-    settled_within(peer, PATIENCE).await
+    settled_within(peer, WORK).await
 }
 
 async fn settled_within(peer: &mut Peer, patience: Duration) -> Result<State> {
@@ -615,7 +619,7 @@ async fn work_goes_on_without_its_caller_until_somebody_cancels_it() -> Result<(
 }
 
 #[tokio::test]
-async fn a_cleanup_that_is_cancelled_stops_and_the_next_one_finishes_what_it_took() -> Result<()> {
+async fn a_cleanup_that_is_cancelled_stops_and_one_that_names_the_same_finishes_it() -> Result<()> {
     let home = Home::new()?;
     home.fill_agent_session()?;
     let (daemon, mut peer) = home.start().await?;
@@ -631,23 +635,36 @@ async fn a_cleanup_that_is_cancelled_stops_and_the_next_one_finishes_what_it_too
     assert_eq!(run.partial, [home.agent_session()]);
     assert_eq!(state.leftovers.len(), 1);
     let leftover = &state.leftovers[0];
-    assert!(!leftover.kept && leftover.path == Some(home.agent_session()));
-    // Nothing more goes until somebody asks for a cleanup, whatever that one is of. What is
-    // where the session was since then is a new one, and stays.
-    let new = home.agent_session().join("scratchpad/new.md");
-    home.write("new", &new, 1)?;
-    let asked = CleanParams {
+    assert_eq!(leftover.path, Some(home.agent_session()));
+    assert_eq!(leftover.waits_for, WaitsFor::Request);
+    // Nothing more goes with a cleanup of somebody else's.
+    let asked = measured(&home, &mut peer).await?;
+    let other = CleanParams {
         owners: Some(vec![home.path("Projects/1")]),
-        ..measured(&home, &mut peer).await?
+        ..asked.clone()
     };
+    peer.call::<Clean>(&other).await?.unwrap();
+    let state = settled(&mut peer).await?;
     assert_eq!(home.left_of_agent_session()?, left);
+    // A pin on where it was holds it, and that shows at once.
+    let pin = Policy {
+        excluded_projects: vec![home.agent_session()],
+        ..Policy::default()
+    };
+    peer.call::<SetPolicy>(&pin).await?.unwrap();
+    let pinned = state_of(&mut peer).await?;
+    assert_eq!(pinned.leftovers[0].waits_for, WaitsFor::Unpinning);
+    assert_eq!(pinned.leftovers[0].at, state.leftovers[0].at);
+    peer.call::<SetPolicy>(&Policy::default()).await?.unwrap();
+    // No inventory has the session any more. It can be named all the same, and then it goes.
+    let asked = measured(&home, &mut peer).await?;
+    let inventory = peer.call::<Inventory>(&()).await?.unwrap().unwrap();
+    let session = home.agent_session();
+    assert!(!inventory.candidates.iter().any(|it| it.path == session));
     peer.call::<Clean>(&asked).await?.unwrap();
     let state = settled(&mut peer).await?;
-    assert_eq!(
-        (home.left_of_agent_session()?, state.leftovers),
-        (0, vec![])
-    );
-    assert!(new.exists());
+    let left = home.left_of_agent_session()?;
+    assert_eq!((left, state.leftovers), (0, vec![]));
     end(daemon).await
 }
 
@@ -678,12 +695,13 @@ async fn a_stop_during_a_cleanup_ends_it_and_begins_no_other_one() -> Result<()>
     assert_eq!(off, Ok(Policy::default()));
     end(daemon).await?;
     assert_eq!(home.left_of_agent_session()?, left);
-    // The next end that may clean finishes it.
+    // Nor does the next end that may clean touch it: it is of an agent session.
     let _systemd = home.systemd(Says::Job(Some("stop"))).await?;
     let (daemon, mut peer) = home.start().await?;
     peer.call::<SetPolicy>(&armed).await?.unwrap();
     end(daemon).await?;
-    assert_eq!(home.left_of_agent_session()?, 0);
+    assert_eq!(home.history()?.len(), 2);
+    assert_eq!(home.left_of_agent_session()?, left);
     Ok(())
 }
 
@@ -716,6 +734,25 @@ async fn what_is_put_in_a_place_while_the_call_that_empties_it_is_held_up_stays(
     fs::rename(new, &notes)?;
     settled(&mut peer).await?;
     assert_eq!(fs::read_to_string(notes)?, "mine");
+    daemon.0.kill()?;
+    Ok(())
+}
+
+/// Without a record of what it was, nobody could say later whose it is. So it does not go.
+#[tokio::test]
+async fn nothing_is_taken_out_when_there_is_no_room_to_write_down_what_it_was() -> Result<()> {
+    let home = Home::new()?;
+    let Some(mut daemon) = home.spawn_with("symlinkat,symlink:error=ENOSPC")? else {
+        return Ok(());
+    };
+    let mut peer = home.peer().await?;
+    let asked = measured(&home, &mut peer).await?;
+    peer.call::<Clean>(&asked).await?.unwrap();
+    settled(&mut peer).await?;
+    let run = peer.call::<History>(&()).await?.unwrap().remove(0);
+    assert_eq!((run.removed, run.skipped), (0, 1), "{run:?}");
+    assert!(home.agent_session().join("scratchpad/notes.md").exists());
+    assert_eq!(fs::read_dir(home.state().join("removals"))?.count(), 0);
     daemon.0.kill()?;
     Ok(())
 }

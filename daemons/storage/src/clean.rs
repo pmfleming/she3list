@@ -352,6 +352,7 @@ impl Checkpoint<'_> {
 struct Pass<'a> {
     config: &'a Config,
     policy: &'a Policy,
+    owners: Owners<'a>,
     activity: &'a dyn Fn(Kind) -> bool,
     expired: &'a dyn Fn(Instant) -> bool,
     available: &'a dyn Fn(&Path) -> Result<u64>,
@@ -391,6 +392,7 @@ impl<'a> Pass<'a> {
         let mut pass = Self {
             config: holder.config(),
             policy,
+            owners: cleanup.owners,
             activity: cleanup.activity,
             expired: cleanup.expired,
             available: cleanup.available,
@@ -479,10 +481,10 @@ impl<'a> Pass<'a> {
         run
     }
     // What an earlier cleanup has taken out of a cache and not deleted to the end. It was
-    // compared with what was measured, and is in no cache any more, so nothing is asked about
-    // it again. A pressure run does it while space is short.
+    // compared with what was measured and is in no cache any more, but it still is whose it
+    // was, and what it was. A pressure run does it while space is short.
     fn finish_earlier(&mut self) {
-        if !self.vault.unfinished() || self.stop() || self.reached() {
+        if !self.vault.has_left() || self.stop() || self.reached() {
             return;
         }
         match self.finish_leftovers() {
@@ -578,8 +580,9 @@ impl<'a> Pass<'a> {
             Ok(_) => {
                 self.run.partial.push(path.clone());
                 self.run.note(format!(
-                    "{}: partially removed when cleanup stopped; the next cleanup finishes \
-                     what was taken out, and what is left in its place waits for the next scan",
+                    "{}: partially removed when cleanup stopped; what was taken out waits for \
+                     the next cleanup that may have it, and what is left in its place waits for \
+                     the next scan",
                     path.display()
                 ));
             }

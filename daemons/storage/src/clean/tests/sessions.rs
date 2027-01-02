@@ -327,10 +327,9 @@ fn a_named_session_is_unlinked_without_following_anything_out_of_it() {
     assert_eq!(stopped.partial, vec![session.clone()], "{stopped:?}");
     assert_eq!((stopped.removed, session.exists()), (1, false));
     assert_eq!(on_its_way(&scratch.config), before - 1);
-    // Somebody has named it. What is left of it goes with the next cleanup, whoever asks.
-    scratch.run(&snapshot, Trigger::Manual, &[OTHER]);
-    assert_eq!(on_its_way(&scratch.config), 0);
-    assert!(!scratch.session(OTHER).exists());
+    // What is left of it goes when it is named again, and its links are not followed then either.
+    scratch.run(&snapshot, Trigger::Manual, &[SESSION]);
+    assert_eq!((on_its_way(&scratch.config), session.exists()), (0, false));
     for (name, contents) in OUTSIDE {
         assert_eq!(fs::read_to_string(outside.join(name)).unwrap(), contents);
     }

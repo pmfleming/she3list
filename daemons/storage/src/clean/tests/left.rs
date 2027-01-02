@@ -1,0 +1,352 @@
+// What a removal that was stopped has taken out: what of it goes later, and what does not.
+use super::*;
+use rustix::fs::{AtFlags, Mode, RenameFlags, linkat, mkdirat, renameat_with};
+
+const THEIRS: &str = "theirs";
+// How many files with their text there are in the cache's home, outside of what is on its
+// way, and how many among that.
+fn theirs(config: &Config) -> (usize, usize) {
+    let removals = state::removals(config);
+    let text = |path: &&PathBuf| fs::read_to_string(path).is_ok_and(|it| it == THEIRS);
+    let all = tree_files(&config.home);
+    let (within, outside): (Vec<_>, Vec<_>) = all
+        .iter()
+        .filter(text)
+        .partition(|path| path.starts_with(&removals));
+    (outside.len(), within.len())
+}
+// Something of somebody's that is older than any removal.
+fn old_things(config: &Config) -> PathBuf {
+    let old = config.home.join("old");
+    fs::create_dir_all(old.join("full")).unwrap();
+    fs::create_dir_all(old.join("empty")).unwrap();
+    for name in ["file", "linked", "full/file"] {
+        fs::write(old.join(name), THEIRS).unwrap();
+    }
+    // So old that no clock takes it for something of now.
+    for name in ["file", "linked", "full/file", "full", "empty"] {
+        let file = File::open(old.join(name)).unwrap();
+        file.set_modified(std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000))
+            .unwrap();
+    }
+    std::thread::sleep(Duration::from_millis(30));
+    old
+}
+
+#[test]
+fn what_is_moved_later_into_what_was_taken_out_goes_back_however_old_it_is() {
+    type Moves = fn(&Path, &File);
+    fn rename(from: PathBuf, folder: &File, name: &str) {
+        let (here, flags) = (rustix::fs::CWD, RenameFlags::NOREPLACE);
+        renameat_with(here, from, folder, name, flags).unwrap();
+    }
+    let cases: [(&str, Moves); 6] = [
+        ("a file", |old, folder| {
+            rename(old.join("file"), folder, "new")
+        }),
+        ("another name of a file", |old, folder| {
+            let none = AtFlags::empty();
+            linkat(rustix::fs::CWD, old.join("linked"), folder, "new", none).unwrap();
+        }),
+        ("a folder", |old, folder| {
+            rename(old.join("full"), folder, "new")
+        }),
+        ("an empty folder", |old, folder| {
+            rename(old.join("empty"), folder, "new")
+        }),
+        ("a folder that was just changed", |old, folder| {
+            fs::write(old.join("full/more"), "").unwrap();
+            fs::remove_file(old.join("full/more")).unwrap();
+            rename(old.join("full"), folder, "new");
+        }),
+        ("a new folder", |_, folder| {
+            mkdirat(folder, "new", Mode::RWXU).unwrap()
+        }),
+    ];
+    // In the folder that was taken out, and in one inside it.
+    for place in ["pkg", "pkg/lib"] {
+        for (case, moves) in cases {
+            let (_temp, config, modules) = node_modules();
+            let folder = File::open(modules.join(place)).unwrap();
+            let old = old_things(&config);
+            assert_eq!(interrupt(&config, &modules).removed, 1);
+            moves(&old, &folder);
+            let before = theirs(&config);
+            let run = manual(&config, &idle);
+            assert_eq!(
+                theirs(&config),
+                (before.0 + before.1, 0),
+                "{case} in {place}"
+            );
+            let new = modules.join(place).join("new");
+            assert!(new.exists(), "{case} in {place}: {run:?}");
+            assert_eq!(on_its_way(&config), 0, "{case} in {place}");
+        }
+    }
+}
+
+#[test]
+fn a_new_folder_made_in_what_is_being_deleted_stays() {
+    for place in ["pkg", "pkg/lib"] {
+        for step in 1.. {
+            let (_temp, config, modules) = node_modules();
+            let folder = File::open(modules.join(place)).unwrap();
+            let at = now() + 31 * DAY;
+            let snapshot = measured(&config, at, &idle);
+            let (steps, made) = (Cell::new(0), Cell::new(None));
+            let expired = |_| {
+                if steps.replace(steps.get() + 1) == step {
+                    made.set(Some(mkdirat(&folder, "new", Mode::RWXU).is_ok()));
+                }
+                false
+            };
+            let run = run(&config, &snapshot, Trigger::Manual, at, &idle, &expired);
+            let Some(made) = made.get() else { break };
+            let there = modules.join(place).join("new").is_dir();
+            assert_eq!(there, made, "{place}, {step}: {run:?}");
+        }
+    }
+}
+
+#[test]
+fn what_has_no_record_of_where_it_was_is_never_deleted() {
+    let (_temp, config, modules) = node_modules();
+    interrupt(&config, &modules);
+    for entry in fs::read_dir(state::removals(&config)).unwrap().flatten() {
+        if entry.path().extension().is_some_and(|it| it != "gone") {
+            fs::remove_file(entry.path()).unwrap();
+        }
+    }
+    let left = on_its_way(&config);
+    assert_eq!(left, 3);
+    for _ in 0..2 {
+        manual(&config, &idle);
+        assert_eq!(on_its_way(&config), left);
+    }
+    let left = left_over(&config);
+    assert_eq!((left.len(), left[0].waits_for), (1, WaitsFor::Place));
+    assert_eq!(on_its_way(&config), 3);
+    // Where it was is known, and not all of the rest: then it goes back there.
+    let (_temp, config, modules) = node_modules();
+    interrupt(&config, &modules);
+    for entry in fs::read_dir(state::removals(&config)).unwrap().flatten() {
+        if entry.path().extension().is_some_and(|it| it == "of") {
+            fs::remove_file(entry.path()).unwrap();
+        }
+    }
+    manual(&config, &idle);
+    assert_eq!(on_its_way(&config), 3);
+    assert!(left_over(&config).is_empty());
+    assert_eq!((on_its_way(&config), files(&modules)), (0, 3));
+}
+
+// Packages with folders in them, three deep.
+fn deep() -> (tempfile::TempDir, Config, PathBuf) {
+    let (temp, config, modules) = node_modules();
+    for folder in ["lib/x/y", "lib/z", "more/x"] {
+        let folder = modules.join("pkg").join(folder);
+        fs::create_dir_all(&folder).unwrap();
+        for name in ["1.js", "2.js"] {
+            fs::write(folder.join(name), name).unwrap();
+        }
+    }
+    (temp, config, modules)
+}
+
+#[test]
+fn a_removal_that_was_stopped_anywhere_is_finished_whole() {
+    for step in 1.. {
+        let (_temp, config, modules) = deep();
+        let at = now() + 31 * DAY;
+        let snapshot = measured(&config, at, &idle);
+        let stop_after = |steps: usize| {
+            let asked = Cell::new(0);
+            move |_: Instant| asked.replace(asked.get() + 1) >= steps
+        };
+        let (before, expired) = (files(&modules), stop_after(step));
+        let first = run(&config, &snapshot, Trigger::Manual, at, &idle, &expired);
+        // And stopped again, before it has done anything and a while later.
+        let mut removed = first.removed;
+        for steps in [2, 4, 5] {
+            let expired = stop_after(steps);
+            removed += run(&config, &snapshot, Trigger::Manual, at, &idle, &expired).removed;
+        }
+        if !modules.join("pkg").exists() {
+            removed += manual(&config, &idle).removed;
+            assert_eq!(removed, before, "{step}");
+            assert!(!modules.join("pkg").exists(), "{step}: something went back");
+            assert_eq!(fs::read_dir(state::removals(&config)).unwrap().count(), 0);
+        }
+        if !first.cancelled {
+            break;
+        }
+    }
+}
+
+#[test]
+fn another_name_of_what_has_gone_goes_back_when_the_removal_was_stopped_between_them() {
+    let (_temp, config, modules) = node_modules();
+    let (one, other) = (modules.join("pkg/a.js"), modules.join("pkg/lib/z.js"));
+    fs::hard_link(&one, &other).unwrap();
+    assert_eq!(interrupt(&config, &modules).removed, 1);
+    // Nobody knows any more that it was this daemon that has changed it.
+    let run = manual(&config, &idle);
+    assert_eq!((run.removed, files(&modules)), (3, 1), "{run:?}");
+    assert!(other.exists() && left_over(&config).is_empty());
+}
+
+#[test]
+fn what_somebody_has_changed_goes_back_also_when_the_removal_is_stopped_then() {
+    use std::io::Write as _;
+    let (_temp, config, modules) = node_modules();
+    let open = File::options().write(true).open(modules.join("pkg/a.js"));
+    let mut open = open.unwrap();
+    let at = now() + 31 * DAY;
+    let snapshot = measured(&config, at, &idle);
+    // Written before it is looked at for the last time, and stopped at the next file.
+    let steps = Cell::new(0);
+    let expired = |_| {
+        if !modules.join("pkg").exists() {
+            steps.set(steps.get() + 1);
+            if steps.get() == 1 {
+                open_write(&open);
+            }
+        }
+        steps.get() > 2
+    };
+    fn open_write(mut file: &File) {
+        file.set_len(0).unwrap();
+        file.write_all(THEIRS.as_bytes()).unwrap();
+    }
+    let run = run(&config, &snapshot, Trigger::Manual, at, &idle, &expired);
+    open.flush().unwrap();
+    assert!(run.cancelled, "{run:?}");
+    assert_eq!(theirs(&config), (1, 0), "{run:?}");
+    assert!(modules.join("pkg/a.js").exists());
+}
+
+// A cleanup of this session that a person ends in the middle of it.
+fn stopped_session() -> (Scratch, usize) {
+    let scratch = Scratch::new();
+    let session = scratch.session(SESSION);
+    for name in 0..5 {
+        fs::write(session.join("tasks").join(name.to_string()), "task").unwrap();
+    }
+    let snapshot = scratch.measured(now());
+    let before = files(&session);
+    let expired = |_| !session.exists() && on_its_way(&scratch.config) < before;
+    let named = [session.clone()];
+    let holder = Owner::assumed(&scratch.config);
+    let cleanup = Cleanup {
+        owners: Owners::Only(&named),
+        activity: &idle,
+        expired: &expired,
+        available: &plenty,
+        proc: &scratch.proc,
+        ..Cleanup::live(&holder)
+    };
+    let cancel = AtomicBool::new(false);
+    let policy = &scratch.config.policy;
+    let run = cleanup.run(policy, &snapshot, Trigger::Manual, &cancel, 60, now());
+    assert_eq!(run.unwrap().removed, 1);
+    let left = on_its_way(&scratch.config);
+    assert_eq!(left, before - 1);
+    (scratch, left)
+}
+
+#[test]
+fn what_is_left_of_an_agent_session_goes_only_when_it_is_named_again() {
+    let (scratch, left) = stopped_session();
+    let snapshot = scratch.measured(now());
+    let waits = left_over(&scratch.config);
+    assert_eq!(waits.len(), 1);
+    assert_eq!(waits[0].waits_for, WaitsFor::Request);
+    assert_eq!(waits[0].owner, Some(scratch.session(SESSION)));
+    for trigger in [
+        Trigger::Shutdown,
+        Trigger::Housekeeping,
+        Trigger::Pressure,
+        Trigger::Manual,
+    ] {
+        scratch.run(&snapshot, trigger, &[]);
+        assert_eq!(on_its_way(&scratch.config), left, "{trigger:?}");
+    }
+    // Nor with another one.
+    scratch.run(&snapshot, Trigger::Manual, &[OTHER]);
+    assert!(!scratch.session(OTHER).exists());
+    assert_eq!(on_its_way(&scratch.config), left);
+    // Nor while a process has it open where it is now.
+    let (process, at) = (scratch.proc.join("456"), &waits[0].at);
+    fs::create_dir(&process).unwrap();
+    fs::write(process.join("cmdline"), "bash\0").unwrap();
+    std::os::unix::fs::symlink(at.join("tasks"), process.join("cwd")).unwrap();
+    scratch.run(&snapshot, Trigger::Manual, &[SESSION]);
+    assert_eq!(on_its_way(&scratch.config), left);
+    fs::remove_dir_all(&process).unwrap();
+    scratch.run(&snapshot, Trigger::Manual, &[SESSION]);
+    assert_eq!(on_its_way(&scratch.config), 0);
+}
+
+#[test]
+fn a_pin_holds_what_is_left_of_what_was_there() {
+    let (mut scratch, left) = stopped_session();
+    let session = scratch.session(SESSION);
+    for pin in [
+        session.clone(),
+        session.join("tasks/1"),
+        scratch.root.clone(),
+    ] {
+        scratch.config.policy.excluded_projects = vec![pin];
+        let snapshot = scratch.measured(now());
+        scratch.run(&snapshot, Trigger::Manual, &[SESSION]);
+        assert_eq!(on_its_way(&scratch.config), left);
+        let waits = left_over(&scratch.config);
+        assert_eq!(waits[0].waits_for, WaitsFor::Unpinning);
+    }
+    // The same for a cache, that every trigger may take.
+    let (_temp, config, modules) = node_modules();
+    interrupt(&config, &modules);
+    let left = on_its_way(&config);
+    let mut pinned = config.clone();
+    // Around it, and another package of the same cache, which is left out whole then.
+    fs::create_dir(modules.join("other")).unwrap();
+    for pin in [modules.parent().unwrap().into(), modules.join("other")] {
+        pinned.policy.excluded_projects = vec![pin];
+        let snapshot = measured(&pinned, now(), &idle);
+        for trigger in [Trigger::Manual, Trigger::Shutdown] {
+            run(&pinned, &snapshot, trigger, now(), &idle, &|_| false);
+            assert_eq!(on_its_way(&config), left, "{trigger:?}");
+        }
+    }
+    let snapshot = measured(&config, now(), &idle);
+    run(&config, &snapshot, Trigger::Shutdown, now(), &idle, &|_| {
+        false
+    });
+    assert_eq!(on_its_way(&config), 0);
+}
+
+#[test]
+fn what_is_left_of_one_owner_is_not_finished_for_another() {
+    let (_temp, config, modules) = node_modules();
+    interrupt(&config, &modules);
+    let left = on_its_way(&config);
+    let snapshot = measured(&config, now(), &idle);
+    let only = |owner: PathBuf| {
+        let owners = [owner];
+        let holder = Owner::assumed(&config);
+        let cleanup = Cleanup {
+            owners: Owners::Only(&owners),
+            activity: &idle,
+            available: &plenty,
+            ..Cleanup::live(&holder)
+        };
+        let cancel = AtomicBool::new(false);
+        let trigger = Trigger::Manual;
+        let run = cleanup.run(&config.policy, &snapshot, trigger, &cancel, 30, now());
+        run.unwrap()
+    };
+    only(config.home.join("Work"));
+    assert_eq!(on_its_way(&config), left);
+    only(config.home.join("Projects"));
+    assert_eq!(on_its_way(&config), 0);
+}

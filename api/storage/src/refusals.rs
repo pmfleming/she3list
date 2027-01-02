@@ -24,6 +24,7 @@ pub enum NotCleaned {
     /// The inventory that was looked at is not the one there is now. Show that one, and let
     /// the person decide again.
     PreviewChanged,
-    /// No candidate of the inventory has this `project`.
+    /// No candidate of the inventory has this `project`, and nothing that an earlier cleanup has
+    /// left.
     UnknownOwner { owner: PathBuf },
 }

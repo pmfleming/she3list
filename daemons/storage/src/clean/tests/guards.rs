@@ -270,9 +270,10 @@ fn a_cache_on_another_mount_goes_by_way_of_a_folder_beside_it() {
         let ours = names.filter(|it| super::super::elsewhere(&it.file_name()));
         ours.map(|it| it.path()).collect::<Vec<_>>()
     };
-    let left = crate::clean::settle(&Owner::assumed(&config));
+    let left = left_over(&config);
     assert_eq!((left.len(), beside().len()), (1, 1));
-    assert!(left[0].at.starts_with(&beside()[0]) && !left[0].kept);
+    assert!(left[0].at.starts_with(&beside()[0]));
+    assert_eq!(left[0].waits_for, WaitsFor::Cleanup);
     assert!(measured(&config, at, &idle).candidates.is_empty());
     // The next cleanup deletes it, and the folder with it.
     let run = manual(&config, &idle);
@@ -397,4 +398,57 @@ fn a_file_that_is_mounted_in_a_cache_keeps_all_of_it() {
             assert!(!moved.get());
         }
     }
+}
+
+#[test]
+fn what_is_on_a_disk_that_is_away_for_a_while_is_known_when_it_comes_back() {
+    let test = "what_is_on_a_disk_that_is_away_for_a_while_is_known_when_it_comes_back";
+    if !where_mounts_are_private(test) {
+        return;
+    }
+    let (_temp, config, modules) = node_modules();
+    // The projects are on another mount, which has all of them.
+    let (projects, disk) = (config.workspace_roots[0].clone(), config.home.join("disk"));
+    fs::rename(&projects, &disk).unwrap();
+    fs::create_dir(&projects).unwrap();
+    let come = || mount(&["--bind", disk.to_str().unwrap()], &projects);
+    let go = || {
+        let gone = std::process::Command::new("umount").arg(&projects).output();
+        assert!(gone.unwrap().status.success());
+    };
+    come();
+    assert_eq!(interrupt(&config, &modules).removed, 1);
+    let settle = || left_over(&config);
+    assert_eq!(settle().len(), 1);
+    let known = |path: &Path| path.join("web").exists();
+    // At the place where the disk was there is an empty folder, or not even that.
+    for without in [false, true] {
+        go();
+        assert!(!known(&projects));
+        if without {
+            fs::remove_dir(&projects).unwrap();
+        }
+        let away = settle();
+        assert_eq!(away.len(), 1, "it is forgotten");
+        assert_eq!(away[0].waits_for, WaitsFor::Disk);
+        manual(&config, &idle);
+        if without {
+            fs::create_dir(&projects).unwrap();
+        }
+        come();
+        assert_eq!(settle()[0].waits_for, WaitsFor::Cleanup);
+    }
+    let run = manual(&config, &idle);
+    assert_eq!(run.removed, 3, "{run:?}");
+    assert!(settle().is_empty());
+    assert_eq!(fs::read_dir(state::removals(&config)).unwrap().count(), 0);
+    // A folder that is really gone, where its disk is, is forgotten.
+    fs::create_dir(modules.join("pkg")).unwrap();
+    fs::write(modules.join("pkg/a.js"), "a.js").unwrap();
+    fs::write(modules.join("pkg/b.js"), "b.js").unwrap();
+    assert_eq!(interrupt(&config, &modules).removed, 1);
+    let beside = settle()[0].at.parent().unwrap().to_owned();
+    fs::remove_dir_all(beside).unwrap();
+    assert!(settle().is_empty());
+    assert_eq!(fs::read_dir(state::removals(&config)).unwrap().count(), 0);
 }
