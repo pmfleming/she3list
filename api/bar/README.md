@@ -11,7 +11,7 @@ The general pattern is in [`../README.md`](../README.md). This file has what is 
 
 | Daemon | Module | Methods | Streams |
 |---|---|---|---|
-| `bar-daemon` | `status` | `bar.snapshot`, `media.*` (3), `audio.*` (3), `brightness.*` (2), `theme.*` (2), `search.*` (3) | `media.changed`, `audio.changed`, `brightness.changed`, `osd-hardware.changed`, `theme.changed` |
+| `bar-daemon` | `status` | `bar.snapshot`, `media.*` (3), `audio.*` (3), `brightness.*` (2), `theme.*` (2) | `media.changed`, `audio.changed`, `brightness.changed`, `osd-hardware.changed`, `theme.changed` |
 | `activity-daemon` | `activity` | `activity.*` (3), `locations.*` (3), `location.*` (5), `todos.*` (3), `agenda.*` (8) | `activity.changed`, `timezone.changed` |
 | `power-daemon` | `power` | `power.snapshot`, `battery.*` (11), `powerProfile.*` (4), `powerSleep.*` (8) | `battery.changed`, `battery.operation`, `power-profile.changed`, `power-sleep.changed`, `sleep-policy.changed` |
 | `compositor-daemon` | `compositor` | `compositor.snapshot`, `workspace.*` (8), `displayPolicy.set`, `displayFocus.*` (2), `displayLayout.*` (3), `displayProfiles.set` | `workspaces.changed`, `workarea.changed`, `compositor.changed`, `display-policy.changed` |
@@ -21,7 +21,7 @@ What is asked about updates is not here: the update daemon answers it.
 
 | In a module | What |
 |---|---|
-| `status` | `media`, `audio`, `brightness`, `theme`, `search` |
+| `status` | `media`, `audio`, `brightness`, `theme` |
 | `activity` | `location`, `weather`, `sky`, `calendar`, `agenda` |
 | `power` | `battery`, `operations`, `profile`, `sleep` |
 | `compositor` | `workspaces`, `displays` with `output`, `layout`, `profiles` and `focus` |
@@ -66,7 +66,6 @@ for every method and every stream.
 * **Types that are also files.** The sleep policy, and layouts and profiles of displays, are read
   from files of the daemon with `deny_unknown_fields`. A field that they lose is a file that is not
   read any more.
-* **Search** has no caller: a user interface in Rust can call `shelllist-search` itself.
 
 ## Library and binary
 

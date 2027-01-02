@@ -5,7 +5,7 @@ own, the [binary one](#the-sockets), and answers only its own methods and stream
 
 | Executable / user service | Responsibilities | Session bus name |
 | --- | --- | --- |
-| `bar-daemon` | Media, audio, brightness, hardware OSD, theme, search | none |
+| `bar-daemon` | Media, audio, brightness, hardware OSD, theme | none |
 | `notification-daemon` | Notification server, history, privacy and toast routing | `org.freedesktop.Notifications`, for all programs |
 | `power-daemon` | Battery, profiles, sleep, lid and critical-battery policy | none |
 | `compositor-daemon` | Workspace lifecycle, display policy, geometry and preferences | none |
@@ -177,8 +177,7 @@ session.
 Of the players, the sound, the screen and the colours it is the same once more. A player has two
 seconds to say that it has done something, and after that the answer is `Unconfirmed`. The lights of
 the keyboard are only looked for while somebody watches `osd-hardware.changed`. `theme.resolve` only
-shows colours, and `theme.configure` tells them to everybody. A list for `search.query` belongs to
-the connection that gave it, and goes with it.
+shows colours, and `theme.configure` tells them to everybody.
 
 ### What is still JSON
 

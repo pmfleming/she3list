@@ -19,7 +19,6 @@ use bar_api::{
             MediaState, ModeRequest, NotChosen, NotOperated, Operate, Operated, Operation,
             PlaybackStatus, SetMode,
         },
-        search::{self, Catalog, Item, Keep, MOST_BYTES, MOST_ITEMS, Name, NotRanked, Query, Rank},
         theme::{self, Colour, ThemeChanged, ThemeRequest},
     },
 };
@@ -66,22 +65,6 @@ fn operation(player: &str, action: Action) -> Operation {
     Operation {
         player_id: Some(player.into()),
         action,
-    }
-}
-
-fn catalog(items: Vec<Item>) -> Catalog {
-    Catalog {
-        owner: "launcher".into(),
-        revision: 1,
-        items,
-    }
-}
-
-fn query(text: &str) -> Query {
-    Query {
-        owner: "launcher".into(),
-        revision: 1,
-        text: text.into(),
     }
 }
 
@@ -140,29 +123,12 @@ async fn every_declared_method_and_stream_reaches_its_typed_handler() -> Result<
     let seen = ask!(theme::Resolve, TEAL).map_err(no)?;
     assert_eq!(ask!(theme::Configure, TEAL).map_err(no)?, seen);
 
-    let item = |key: &str, title: &str| Item {
-        key: key.into(),
-        title: title.into(),
-        ..Item::default()
-    };
-    let list = catalog(vec![item("a", "Café"), item("b", "Beta")]);
-    ask!(Keep, list).map_err(no)?;
-    let found = ask!(Rank, query("cafe")).map_err(no)?;
-    assert_eq!(found.keys, ["a"]);
-    let name = Name {
-        owner: "launcher".into(),
-    };
-    ask!(search::Release, name).map_err(no)?;
-    let none = Err(Refused::Said(NotRanked::NoCatalog));
-    assert_eq!(peer.call::<Rank>(&query("cafe")).await?, none);
-
     let mut declared = [
         names(status::Method::ALL, status::Method::name),
         names(media::Method::ALL, media::Method::name),
         names(audio::Method::ALL, audio::Method::name),
         names(brightness::Method::ALL, brightness::Method::name),
         names(theme::Method::ALL, theme::Method::name),
-        names(search::Method::ALL, search::Method::name),
     ]
     .concat();
     declared.sort_unstable();
@@ -183,8 +149,7 @@ async fn every_declared_method_and_stream_reaches_its_typed_handler() -> Result<
         + media::Stream::ALL.len()
         + audio::Stream::ALL.len()
         + brightness::Stream::ALL.len()
-        + theme::Stream::ALL.len()
-        + search::Stream::ALL.len();
+        + theme::Stream::ALL.len();
     assert_eq!(streams, 5);
     drop(peer);
     terminate(&mut daemon).await
@@ -312,55 +277,6 @@ async fn a_second_daemon_ends_before_it_touches_anything() -> Result<()> {
     let status = timeout(PATIENCE, second.wait()).await??;
     assert!(!status.success());
     peer.call::<Snapshot>(&()).await?.map_err(no)?;
-    terminate(&mut daemon).await
-}
-
-/// The largest list that a caller may give goes through, and every one of its entries comes back.
-#[tokio::test]
-async fn the_largest_list_is_kept_and_ranked() -> Result<()> {
-    let session = Session::new().await?;
-    let mut daemon = start(&session)?;
-    let mut peer = session.peer(BarDaemon).await?;
-    let most = MOST_ITEMS as usize;
-    let text = MOST_BYTES / most - size_of::<Item>() - 8;
-    let items = (0..most).map(|number| Item {
-        key: format!("{number:08}"),
-        title: "é".repeat(text / 2),
-        ..Item::default()
-    });
-    let list = catalog(items.collect());
-    assert!(Keep::write_params(&list)?.length() > 1024 * 1024);
-    peer.call::<Keep>(&list).await?.map_err(no)?;
-    let mut keys = peer.call::<Rank>(&query("")).await?.map_err(no)?.keys;
-    keys.sort_unstable();
-    assert!(keys.iter().eq(list.items.iter().map(|item| &item.key)));
-    terminate(&mut daemon).await
-}
-
-/// Two callers use the same name for a list. Each finds only what is in its own.
-#[tokio::test]
-async fn a_list_belongs_to_the_caller_that_gave_it() -> Result<()> {
-    let session = Session::new().await?;
-    let mut daemon = start(&session)?;
-    let mut one = session.peer(BarDaemon).await?;
-    let mut other = session.peer(BarDaemon).await?;
-    let list = |key: &str| {
-        catalog(vec![Item {
-            key: key.into(),
-            title: "Café".into(),
-            ..Item::default()
-        }])
-    };
-    one.call::<Keep>(&list("one")).await?.map_err(no)?;
-    let none = Err(Refused::Said(NotRanked::NoCatalog));
-    assert_eq!(other.call::<Rank>(&query("cafe")).await?, none);
-    other.call::<Keep>(&list("other")).await?.map_err(no)?;
-    let found = one.call::<Rank>(&query("cafe")).await?.map_err(no)?;
-    assert_eq!(found.keys, ["one"]);
-    drop(one);
-    let found = other.call::<Rank>(&query("cafe")).await?.map_err(no)?;
-    assert_eq!(found.keys, ["other"]);
-    drop(other);
     terminate(&mut daemon).await
 }
 

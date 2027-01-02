@@ -11,7 +11,6 @@ pub mod audio;
 pub mod brightness;
 pub mod examples;
 pub mod media;
-pub mod search;
 pub mod theme;
 
 use crate::published::Published;

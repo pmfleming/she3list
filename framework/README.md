@@ -10,10 +10,10 @@ Shared Rust infrastructure for the seven daemons in `daemons/`: `app`, `bar`, `b
 | `sample-api` | A made-up api on the binary socket, to copy for a new one; the framework tests its macros in it |
 | `shelllist-daemon-tokio` | The listener for the binary socket (`frames`), D-Bus/JSONL transport, subscriptions, connection-scoped owner monitoring, task groups, bounded blocking lanes, resume detection and async file helpers |
 | `shelllist-hyprland` | Optional bounded Hyprland IPC, typed monitor-command encoding, work-area and compositor-preference interpretation |
-| `shelllist-search` | Prepared catalogs and deterministic Unicode, fuzzy and typo-tolerant result ranking; execution and caller lifetimes belong to the consuming daemon |
+| `shelllist-search` | Prepared catalogs and deterministic Unicode, fuzzy and typo-tolerant result ranking; execution and caller lifetimes belong to whoever uses it |
 | `shelllist-local-build` | Native snapshot/build CLI and source-policy tests; not a daemon dependency |
 
-Domain schemas, validation, persistence policy and effects stay in their owning daemons. `shelllist-search` provides shared fuzzy/typo ranking; bar-daemon owns ephemeral transport-scoped catalogs and query execution. Shelllist retains selection, keyboard navigation and unsaved field drafts. Hyprland does not become a core/Tokio dependency: app/bar consume its crate directly, bar owns shared cache/subscriber lifetimes, and Shelllist owns placement/animation. See [Hyprland APIs](crates/shelllist-hyprland/README.md) and [server lifecycle guarantees](docs/server-infrastructure.md).
+Domain schemas, validation, persistence policy and effects stay in their owning daemons. `shelllist-search` provides fuzzy/typo ranking, and no daemon uses it now. Shelllist retains selection, keyboard navigation and unsaved field drafts. Hyprland does not become a core/Tokio dependency: app/bar consume its crate directly, bar owns shared cache/subscriber lifetimes, and Shelllist owns placement/animation. See [Hyprland APIs](crates/shelllist-hyprland/README.md) and [server lifecycle guarantees](docs/server-infrastructure.md).
 
 ## Current-source development
 

@@ -10,7 +10,7 @@ use bar_api::{
         location::{NotLocated, NotSaved, NotSearched},
     },
     notifications::{NotTaken, active::NotHandled, history, settings::NotSet},
-    status::{audio, brightness, media, search},
+    status::{audio, brightness, media},
 };
 use bar_location_api::{MOST_LABEL, Place, Validate as _, WrongPlace};
 use shelllist_daemon_core::{
@@ -154,8 +154,6 @@ impl Words for media::NotOperated {}
 impl Words for media::NotChosen {}
 impl Words for audio::NotAdjusted {}
 impl Words for brightness::NotSet {}
-impl Words for search::NotKept {}
-impl Words for search::NotRanked {}
 impl Words for Never {}
 
 /// What a method answers for `error`.

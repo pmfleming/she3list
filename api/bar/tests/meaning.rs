@@ -16,7 +16,7 @@ use bar_api::{
         PowerDaemon, battery, examples, operations, profile,
         sleep::{self, Action},
     },
-    status::{self, BarDaemon, audio, brightness, media, search, theme},
+    status::{self, BarDaemon, audio, brightness, media, theme},
 };
 use shelllist_daemon_core::{
     ExecutionMode,
@@ -409,47 +409,19 @@ fn what_the_compositor_daemon_keeps_is_read_as_before() {
     assert!(serde_json::from_value::<layout::Setting>(more).is_err());
 }
 
-/// A change goes on when its caller goes away. To keep a list for a caller is no change: it
-/// goes with that caller.
+/// A change goes on when its caller goes away.
 #[test]
 fn every_method_of_the_bar_daemon_says_what_it_does() {
-    let reads = [
-        "bar.snapshot",
-        "theme.resolve",
-        "search.catalog",
-        "search.query",
-        "search.release",
-    ];
+    let reads = ["bar.snapshot", "theme.resolve"];
     macro_rules! policies {
         ($($module:ident),+) => {
             [$($module::Method::ALL.iter().map(|it| (it.name(), it.policy())).collect::<Vec<_>>()),+]
         };
     }
-    for (name, policy) in policies!(status, media, audio, brightness, theme, search).concat() {
+    for (name, policy) in policies!(status, media, audio, brightness, theme).concat() {
         let read = policy.expect("a policy").execution == ExecutionMode::Read;
         assert_eq!(read, reads.contains(&name), "{name}");
     }
-}
-
-/// As many entries as a list may have, with as much text as the daemon keeps of them.
-#[test]
-fn the_largest_list_fits_its_request_and_its_answer() {
-    let most = search::MOST_ITEMS as usize;
-    let text = search::MOST_BYTES / most - size_of::<search::Item>() - 8;
-    let item = search::Item {
-        key: "12345678".into(),
-        title: "x".repeat(text),
-        ..search::Item::default()
-    };
-    let list = search::Catalog {
-        owner: "x".repeat(search::MOST_OWNER as usize),
-        revision: u64::MAX,
-        items: vec![item; most],
-    };
-    assert!(search::Keep::write_params(&list).is_ok());
-    let keys = vec!["x".repeat(search::MOST_BYTES / most); most];
-    let answer = search::Rank::write_answer(&Ok(search::Found { keys })).unwrap();
-    assert!(answer.length() < search::Rank::MOST_ANSWER);
 }
 
 /// A theme as it is written everywhere else.

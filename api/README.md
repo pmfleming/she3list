@@ -18,7 +18,7 @@ are more than one field.
 | Folder | Crate | Daemon |
 |---|---|---|
 | `api/app` | `app-api` | `daemons/app` |
-| `api/bar` | `bar-api` | the five session daemons of `daemons/bar`, with 97 methods and 18 streams, see [who answers what](bar/README.md) |
+| `api/bar` | `bar-api` | the five session daemons of `daemons/bar`, with 94 methods and 18 streams, see [who answers what](bar/README.md) |
 | `api/bt` | `bt-api` | `daemons/bt` |
 | `api/clip` | `clip-api` | `daemons/clip` |
 | `api/nm` | `nm-api` | `daemons/nm` |

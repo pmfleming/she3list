@@ -869,7 +869,6 @@ dependencies = [
  "shelllist-daemon-core",
  "shelllist-daemon-tokio",
  "shelllist-hyprland",
- "shelllist-search",
  "tempfile",
  "tokio",
  "tracing",

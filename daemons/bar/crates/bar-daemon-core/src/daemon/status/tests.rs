@@ -24,7 +24,6 @@ pub(super) struct Bench {
     _folder: tempfile::TempDir,
     socket: PathBuf,
     pub(super) state: StateStore,
-    pub(super) catalogs: Catalogs,
     stop: oneshot::Sender<()>,
     serving: JoinHandle<Result<()>>,
 }
@@ -41,7 +40,6 @@ impl Bench {
         });
         let brightness = BrightnessService::with_root(state.clone(), "/nonexistent".into());
         let daemon = BarDaemon::new(state.clone(), MediaService::default(), brightness);
-        let catalogs = daemon.catalogs.clone();
         let (stop, stopped) = oneshot::channel();
         let limits = FrameLimits::default();
         let serving = tokio::spawn(listener.serve(Arc::new(daemon), limits, async {
@@ -51,7 +49,6 @@ impl Bench {
             _folder: folder,
             socket,
             state,
-            catalogs,
             stop,
             serving,
         })

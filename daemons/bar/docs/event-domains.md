@@ -62,7 +62,7 @@ the real programs.
 ## Process ownership
 
 Notifications, power, compositor integration and activity run in separate session
-processes. Media/audio/brightness, hardware OSD, theme and search remain
+processes. Media/audio/brightness, hardware OSD and theme remain
 in bar-daemon. Each process has a distinct socket, service lifetime,
 monitor set and publication clocks. See the table in README.md. Owner assembly
 crates select their providers. Policy remains in the native-free

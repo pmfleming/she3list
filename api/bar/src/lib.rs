@@ -7,7 +7,7 @@
 //!
 //! | Daemon | As a type | Its messages |
 //! |---|---|---|
-//! | `bar-daemon` | [`BarDaemon`] | [`status`]: media, sound, brightness, colours, search |
+//! | `bar-daemon` | [`BarDaemon`] | [`status`]: media, sound, brightness, colours |
 //! | `notification-daemon` | [`NotificationDaemon`] | [`notifications`]: what is shown, history, center |
 //! | `power-daemon` | [`PowerDaemon`] | [`power`]: batteries, power profile, sleep |
 //! | `compositor-daemon` | [`CompositorDaemon`] | [`compositor`]: workspaces, work area, displays |
@@ -91,7 +91,7 @@ shelllist_daemon_core::on_socket! {
         notifications, notifications::active, notifications::settings, notifications::history,
         notifications::center,
         compositor, compositor::displays, compositor::workspaces,
-        status, status::media, status::audio, status::brightness, status::theme, status::search,
+        status, status::media, status::audio, status::brightness, status::theme,
     ];
     sources: ["src"];
 }

@@ -7,7 +7,6 @@ use bar_api::status::{
     audio::{self, AudioState, MuteRequest, NotAdjusted},
     brightness::{self, BrightnessState, NotSet, PercentRequest},
     media::{self, Choice, MediaState, ModeRequest, NotChosen, NotOperated, Operated, Operation},
-    search::{self, Catalog, Found, Name, NotKept, NotRanked, Query},
     theme::{self, ThemeRequest, ThemeRoles},
 };
 use bar_native_api::{AudioCommand, AudioControl, AudioFailure};
@@ -17,22 +16,16 @@ use shelllist_daemon_core::{
 };
 use shelllist_daemon_tokio::{
     Shutdown,
-    frames::{Asker, Caller, FrameLimits, FrameListener, States, say},
+    frames::{Asker, FrameLimits, FrameListener, States, say},
 };
 
 use super::{tasks::MonitorTasks, work::Work};
 use crate::{
-    activity::refusal::{Cause, refused},
-    brightness::BrightnessService,
-    media::MediaService,
-    state::StateStore,
+    activity::refusal::Cause, brightness::BrightnessService, media::MediaService, state::StateStore,
 };
 
-mod catalogs;
 #[cfg(test)]
 mod tests;
-
-use catalogs::Catalogs;
 
 /// Longer than every wait of a method for a player, for the sound server or for a helper.
 const END: Duration = Duration::from_secs(30);
@@ -43,16 +36,14 @@ struct BarDaemon {
     audio: Option<Arc<AudioControl>>,
     brightness: BrightnessService,
     media: MediaService,
-    catalogs: Catalogs,
     work: Work,
 }
 
 shelllist_daemon_tokio::serve_tables! {
     service: BarDaemon;
     daemon: api::BarDaemon;
-    tables: [api, api::media, api::audio, api::brightness, api::theme, api::search];
+    tables: [api, api::media, api::audio, api::brightness, api::theme];
     enter: entered;
-    gone: release;
 }
 
 impl BarDaemon {
@@ -62,17 +53,12 @@ impl BarDaemon {
             state,
             brightness,
             media,
-            catalogs: Catalogs::default(),
             work: Work::default(),
         }
     }
 
     async fn entered(&self) -> Option<impl Sized + use<>> {
         self.work.begin()
-    }
-
-    async fn release(&self, caller: &Caller) {
-        self.catalogs.forget(caller.id());
     }
 
     async fn sound(&self, command: AudioCommand) -> Answer<AudioState, NotAdjusted> {
@@ -213,25 +199,6 @@ impl theme::Handler for BarDaemon {
 
     async fn theme_changed(&self, (): (), _: Asker) -> Answer<States<theme::ThemeChanged>, Never> {
         self.state.watch().await
-    }
-}
-
-impl search::Handler for BarDaemon {
-    type Caller = Asker;
-
-    async fn keep(&self, catalog: Catalog, asker: Asker) -> Answer<(), NotKept> {
-        let kept = self.catalogs.keep(asker.caller(), catalog).await;
-        kept.map_err(refused)
-    }
-
-    async fn rank(&self, query: Query, asker: Asker) -> Answer<Found, NotRanked> {
-        let found = self.catalogs.rank(asker.caller().id(), query).await;
-        found.map_err(refused)
-    }
-
-    async fn release(&self, name: Name, asker: Asker) -> Answer<(), Never> {
-        self.catalogs.release(asker.caller().id(), name.owner);
-        Ok(())
     }
 }
 

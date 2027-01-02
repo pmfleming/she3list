@@ -6,6 +6,9 @@ All notable changes to bar-daemon are documented here. The project follows Keep 
 
 ### Changed
 
+- Remove `search.catalog`, `search.query` and `search.release` from `bar-daemon`: nobody called them.
+  What ranks is still in `shelllist-search`, which a later launcher can use itself.
+
 - Take no name on the session bus for `activity-daemon`. The lock of its store keeps a second program
   from writing the agenda.
 
