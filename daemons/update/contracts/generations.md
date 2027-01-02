@@ -1,6 +1,6 @@
 # Generation reads
 
-`updates.listGenerations` and `updates.getGeneration` are session read APIs.
+`session::Generations` and `session::Generation` are session read APIs.
 Both accept a bounded query with generation, page, offset, query and revision.
 List replies contain items, total, next_offset and a revision of profile identities.
 Detail pages are system, local, applications, libraries and changes. A stale
@@ -15,7 +15,7 @@ The app catalog supplies labels; it never replaces historical package facts.
 
 Rebuild captures local source fingerprints into the system's local-sources.json.
 Library/dependency store paths are captured after building into a system-keyed
-worker-owned record; unavailable names and versions remain null. Existing rebuild
+worker-owned record; a library is its store path. Existing rebuild
 logs may add exact-system operation evidence, but never authorize activation.
 Read APIs do not fetch, evaluate, build, create storage or change policy.
 

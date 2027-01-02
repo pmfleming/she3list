@@ -101,6 +101,8 @@ pub(crate) struct Nm {
     wireless_telemetry: Arc<dyn WirelessTelemetry>,
     radio_restore: Mutex<RadioRestoreState>,
     profile_transaction: Mutex<()>,
+    /// The profiles of ended hotspots that NetworkManager did not let go.
+    left_hotspots: Mutex<Vec<OwnedObjectPath>>,
     statistics: statistics::StatisticsRefresh,
     scan_schedule: scan_schedule::ScanScheduler,
 }
@@ -187,6 +189,7 @@ impl Nm {
             wireless_telemetry,
             radio_restore: Mutex::new(RadioRestoreState::default()),
             profile_transaction: Mutex::new(()),
+            left_hotspots: Mutex::new(Vec::new()),
             statistics: statistics::StatisticsRefresh::default(),
             scan_schedule: scan_schedule::ScanScheduler::default(),
         })
@@ -297,6 +300,12 @@ impl Nm {
         recover_lock(&self.profile_transaction)
     }
 
+    /// A path is not used again as long as this NetworkManager runs, and its successor has none
+    /// of them.
+    pub(super) fn left_hotspots(&self) -> MutexGuard<'_, Vec<OwnedObjectPath>> {
+        recover_lock(&self.left_hotspots)
+    }
+
     pub(super) fn radio_restore_state(&self) -> MutexGuard<'_, RadioRestoreState> {
         recover_lock(&self.radio_restore)
     }
@@ -357,6 +366,28 @@ impl Nm {
             }
             Err(error) => Err(error),
         }
+    }
+
+    /// Sets a property. A NetworkManager that stops takes none any more, and does not say why in
+    /// this answer. Its answer to a method does, so that is asked before a caller is told to wait
+    /// for the next one.
+    pub(super) fn set_property<T>(&self, of: &Proxy<'_>, name: &str, value: T) -> zbus::Result<()>
+    where
+        T: serde::Serialize + zbus::Type,
+    {
+        let Err(error) = of.set_property(name, value) else {
+            return Ok(());
+        };
+        if crate::error::takes_no_property(&error) {
+            let root = self.root_proxy();
+            let asked = root.call::<_, _, Vec<OwnedObjectPath>>("GetDevices", &());
+            if let Err(away) = asked.map(drop)
+                && crate::error::networkmanager_is_away(&away)
+            {
+                return Err(away);
+            }
+        }
+        Err(error.into())
     }
 
     pub(super) fn settings_proxy(&self) -> Proxy<'static> {

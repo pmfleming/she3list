@@ -1,6 +1,7 @@
 //! Bounded display-only run history. Never authorizes a deployment.
-use crate::{InvalidRecord, JobState, JobStatus, Phase};
-use serde::{Deserialize, Serialize};
+use crate::{
+    ComponentResult, InvalidRecord, JobState, Lane, Outcome, RunRecord, Stored, valid_run_id,
+};
 
 pub const HISTORY_VERSION: u32 = 1;
 pub const HISTORY_MAX_BYTES: usize = 64 * 1024;
@@ -40,14 +41,14 @@ pub fn retain(records: &[&RunRecord], now: u64) -> Vec<bool> {
 /// Problem runs whose newer and older neighbours of the same lane and
 /// operation failed identically. Streak endpoints are never middles.
 fn streak_middles(records: &[&RunRecord]) -> Vec<bool> {
-    let mut by_job: std::collections::HashMap<(&str, &str), Vec<usize>> = Default::default();
+    let mut by_job: std::collections::HashMap<(Lane, &str), Vec<usize>> = Default::default();
     for (index, record) in records.iter().enumerate() {
         by_job
-            .entry((record.lane.as_str(), record.job.operation.as_str()))
+            .entry((record.lane, record.job.operation.as_str()))
             .or_default()
             .push(index);
     }
-    let signatures: Vec<_> = records.iter().map(|r| r.problem_signature()).collect();
+    let signatures: Vec<_> = records.iter().map(|it| problem_signature(it)).collect();
     let mut middles = vec![false; records.len()];
     for indices in by_job.values() {
         for window in indices.windows(3) {
@@ -64,7 +65,7 @@ struct Budget {
     now: u64,
     meaningful: usize,
     quiet: usize,
-    lanes: Vec<String>,
+    lanes: Vec<Lane>,
 }
 impl Budget {
     fn keep(&mut self, record: &RunRecord, repeat: bool) -> bool {
@@ -72,13 +73,13 @@ impl Budget {
         if at < self.now.saturating_sub(HISTORY_DAYS * 86400) {
             return false;
         }
-        let routine = record.routine();
+        let routine = routine(record);
         if !routine && !repeat {
             self.meaningful += 1;
             return self.meaningful <= MEANINGFUL_LIMIT;
         }
         if routine && !self.lanes.contains(&record.lane) {
-            self.lanes.push(record.lane.clone());
+            self.lanes.push(record.lane);
             return true;
         }
         self.quiet += 1;
@@ -86,71 +87,30 @@ impl Budget {
     }
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum NotificationOwner {
-    #[default]
-    Legacy,
-    Desktop,
+fn valid(part: &ComponentResult) -> bool {
+    let within = |text: &Option<String>, max: usize| text.as_ref().is_none_or(|t| t.len() <= max);
+    !part.name.trim().is_empty()
+        && part.name.len() <= 128
+        && !part.phase.is_empty()
+        && part.phase.len() <= 64
+        && within(&part.before, 4096)
+        && within(&part.after, 4096)
+        && within(&part.error, 8192)
+        && part.incident.as_ref().is_none_or(|text| {
+            !text.trim().is_empty() && text.len() <= 2048 && !text.chars().any(char::is_control)
+        })
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ComponentResult {
-    pub name: String,
-    pub before: Option<String>,
-    pub after: Option<String>,
-    pub changed: bool,
-    pub phase: String,
-    pub error: Option<String>,
-    pub incident: Option<String>,
-}
+impl Stored for RunRecord {
+    const WHAT: &'static str = "update history record";
+    const MAX_BYTES: usize = HISTORY_MAX_BYTES;
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct RunRecord {
-    pub schema_version: u32,
-    pub lane: String,
-    pub notification_owner: NotificationOwner,
-    pub job: JobStatus,
-    pub components: Vec<ComponentResult>,
-}
-
-impl ComponentResult {
-    fn valid(&self) -> bool {
-        let within =
-            |text: &Option<String>, max: usize| text.as_ref().is_none_or(|t| t.len() <= max);
-        !self.name.trim().is_empty()
-            && self.name.len() <= 128
-            && !self.phase.is_empty()
-            && self.phase.len() <= 64
-            && within(&self.before, 4096)
-            && within(&self.after, 4096)
-            && within(&self.error, 8192)
-            && self.incident.as_ref().is_none_or(|text| {
-                !text.trim().is_empty() && text.len() <= 2048 && !text.chars().any(char::is_control)
-            })
-    }
-}
-
-pub fn valid_run_id(id: &str) -> bool {
-    id.as_bytes().first().is_some_and(u8::is_ascii_alphanumeric)
-        && id.len() <= 160
-        && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
-}
-impl RunRecord {
-    const WIRE: crate::WireFormat<Self> = crate::WireFormat {
-        limit: HISTORY_MAX_BYTES,
-        oversized: "Update history record too large",
-        malformed: "Malformed update history record",
-        encoding: "Cannot encode update history",
-        validate: Self::validate,
-    };
-    pub fn validate(&self) -> Result<(), InvalidRecord> {
+    fn validate(&self) -> Result<(), InvalidRecord> {
         self.job.validate()?;
         if self.schema_version != HISTORY_VERSION
             || !valid_run_id(&self.job.id)
-            || !["system", "ai-tools", "ai-tools-stale"].contains(&self.lane.as_str())
             || self.components.len() > 32
-            || !self.components.iter().all(ComponentResult::valid)
+            || !self.components.iter().all(valid)
             || self.job.started_at == 0
             || (self.job.status != JobState::Running && self.job.finished_at.is_none())
         {
@@ -158,113 +118,102 @@ impl RunRecord {
         }
         Ok(())
     }
-    pub fn decode(bytes: &[u8]) -> Result<Self, InvalidRecord> {
-        Self::WIRE.decode(bytes)
+}
+
+/// A check that the worker began itself, that changed nothing and has nothing to tell. A
+/// rebuild by hand, a warning, an error and any change are never routine.
+#[must_use]
+pub fn routine(run: &RunRecord) -> bool {
+    run.job.status == JobState::Completed
+        && matches!(run.outcome(), Outcome::Current | Outcome::Skipped)
+        && run.job.operation != "manual-rebuild"
+        && run.job.error.is_none()
+        && run
+            .components
+            .iter()
+            .all(|it| !it.changed && it.error.is_none() && it.incident.is_none())
+}
+
+/// What makes the problems of two runs the same one: the outcome, the first line of the
+/// error, and each part that failed with its incident. `None` for a run without a problem.
+#[must_use]
+pub fn problem_signature(run: &RunRecord) -> Option<String> {
+    let outcome = run.outcome();
+    if !outcome.is_problem() {
+        return None;
     }
-    pub fn encode(&self) -> Result<Vec<u8>, InvalidRecord> {
-        Self::WIRE.encode(self)
-    }
-    pub fn outcome(&self) -> &'static str {
-        match self.job.status {
-            JobState::Running => "running",
-            JobState::Interrupted => "interrupted",
-            JobState::Failed => {
-                if self.components.iter().any(|c| c.changed) {
-                    "partial"
-                } else {
-                    "failed"
-                }
-            }
-            JobState::Completed => match self.job.phase {
-                Phase::Blocked | Phase::Stale => "blocked",
-                Phase::Staged => "staged",
-                Phase::Activated
-                    if self.lane == "system" || self.components.iter().any(|c| c.changed) =>
-                {
-                    "activated"
-                }
-                Phase::Ready => "ready",
-                Phase::Available => "available",
-                Phase::Queued => "queued",
-                Phase::Skipped => "skipped",
-                Phase::Approved => "approved",
-                Phase::Current | Phase::Activated => "current",
-                _ => "completed",
-            },
+    let first = run.job.error.as_deref().unwrap_or_default().lines().next();
+    let mut signature = format!("{outcome}\n{}", first.unwrap_or_default());
+    for part in &run.components {
+        if part.error.is_some() || part.incident.is_some() || part.phase == "failed" {
+            signature.push_str(&format!(
+                "\n{}:{}:{}",
+                part.name,
+                part.phase,
+                part.incident.as_deref().unwrap_or_default()
+            ));
         }
     }
-    /// A clean, worker-scheduled check that changed nothing. Manual rebuilds,
-    /// warnings, errors, incidents and any change are never routine.
-    pub fn routine(&self) -> bool {
-        self.job.status == JobState::Completed
-            && matches!(self.outcome(), "current" | "skipped")
-            && self.job.operation != "manual-rebuild"
-            && self.job.error.is_none()
-            && self
-                .components
-                .iter()
-                .all(|c| !c.changed && c.error.is_none() && c.incident.is_none())
-    }
-    /// What makes two problem runs "the same problem": outcome, the first line
-    /// of the job error, and each failed component with its incident.
-    /// `None` for runs that are not problems.
-    pub fn problem_signature(&self) -> Option<String> {
-        let outcome = self.outcome();
-        if !matches!(outcome, "failed" | "partial" | "blocked" | "interrupted") {
-            return None;
-        }
-        let mut signature = format!(
-            "{outcome}\n{}",
-            self.job
-                .error
-                .as_deref()
-                .unwrap_or_default()
-                .lines()
-                .next()
-                .unwrap_or_default()
-        );
-        for part in &self.components {
-            if part.error.is_some() || part.incident.is_some() || part.phase == "failed" {
-                signature.push_str(&format!(
-                    "\n{}:{}:{}",
-                    part.name,
-                    part.phase,
-                    part.incident.as_deref().unwrap_or_default()
-                ));
-            }
-        }
-        Some(signature)
-    }
-    pub fn title(&self) -> &'static str {
-        match self.outcome() {
-            "running" => "Update in progress",
-            "activated" if self.lane != "system" => "AI tools updated",
-            "activated" => "System update activated",
-            "staged" => "System staged for next boot",
-            "partial" => "Some tools updated; others need attention",
-            "failed" => "Update failed",
-            "interrupted" => "Update interrupted",
-            "blocked" => "Update needs attention",
-            "ready" => "Checked update ready",
-            "available" => "Tool update available",
-            "queued" => "System update queued",
-            "skipped" => "Update skipped",
-            "approved" => "Baseline approved",
-            "current" => "Check completed — no changes",
-            _ => "Update operation completed",
-        }
+    Some(signature)
+}
+
+#[must_use]
+pub fn title(run: &RunRecord) -> &'static str {
+    match run.outcome() {
+        Outcome::Running => "Update in progress",
+        Outcome::Activated if run.lane != Lane::System => "AI tools updated",
+        Outcome::Activated => "System update activated",
+        Outcome::Staged => "System staged for next boot",
+        Outcome::Partial => "Some tools updated; others need attention",
+        Outcome::Failed => "Update failed",
+        Outcome::Interrupted => "Update interrupted",
+        Outcome::BatteryLow => "Update stopped: the battery is low",
+        Outcome::Blocked => "Update needs attention",
+        Outcome::Ready => "Checked update ready",
+        Outcome::Available => "Tool update available",
+        Outcome::Queued => "System update queued",
+        Outcome::Skipped => "Update skipped",
+        Outcome::Approved => "Baseline approved",
+        Outcome::Current => "Check completed — no changes",
+        Outcome::Completed => "Update operation completed",
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{HISTORY_MAX_BYTES, JobState, Phase, RunRecord, valid_run_id};
+    use super::{HISTORY_MAX_BYTES, problem_signature, routine, valid_run_id};
+    use crate::{
+        ComponentResult, JobState, Lane, NotificationOwner, Outcome, Phase, RunRecord, Stored,
+    };
+    use update_api::examples;
+
+    fn part(name: &str, phase: &str) -> ComponentResult {
+        ComponentResult {
+            name: name.into(),
+            before: None,
+            after: None,
+            changed: false,
+            phase: phase.into(),
+            error: None,
+            incident: None,
+        }
+    }
+    fn updated() -> ComponentResult {
+        ComponentResult {
+            before: Some("1".into()),
+            after: Some("2".into()),
+            changed: true,
+            ..part("tool", "activated")
+        }
+    }
     fn record() -> RunRecord {
-        serde_json::from_value(serde_json::json!({
-            "schema_version":1,"lane":"ai-tools","notification_owner":"desktop","components":[],
-            "job":{"schema_version":1,"id":"run-1","operation":"ai-update","status":"completed","phase":"activated",
-            "started_at":1,"updated_at":2,"finished_at":2,"pid":1,"boot_id":"boot","process_start":"1","exit_code":0,"error":null}
-        })).unwrap()
+        let mut run = examples::run();
+        (run.lane, run.notification_owner) = (Lane::AiTools, NotificationOwner::Desktop);
+        run.components.clear();
+        run.job.operation = "ai-update".into();
+        (run.job.status, run.job.phase) = (JobState::Completed, Phase::Activated);
+        (run.job.started_at, run.job.finished_at, run.job.error) = (1, Some(2), None);
+        run
     }
     #[test]
     fn routine_checks_keep_a_short_tail_without_evicting_meaningful_runs() {
@@ -276,22 +225,19 @@ mod tests {
             record.job.finished_at = Some(finished);
         };
         let mut check = record(); // completed, no components: "current"
-        assert!(check.routine());
-        for (field, routine) in [("error", false), ("manual", false), ("skipped", true)] {
+        assert!(routine(&check));
+        for (field, quiet) in [("error", false), ("manual", false), ("skipped", true)] {
             let mut candidate = record();
             match field {
                 "error" => candidate.job.error = Some("warning".into()),
                 "manual" => candidate.job.operation = "manual-rebuild".into(),
                 _ => candidate.job.phase = Phase::Skipped,
             }
-            assert_eq!(candidate.routine(), routine, "{field}");
+            assert_eq!(routine(&candidate), quiet, "{field}");
         }
         let mut changed = record();
-        changed.components = serde_json::from_value(serde_json::json!([
-            {"name":"tool","before":"1","after":"2","changed":true,"phase":"activated","error":null}
-        ]))
-        .unwrap();
-        assert!(!changed.routine());
+        changed.components = vec![updated()];
+        assert!(!routine(&changed));
 
         // Newest first: a flood of recent routine checks, then meaningful runs.
         let mut records = Vec::new();
@@ -319,7 +265,7 @@ mod tests {
         // Age limits: routine after ROUTINE_DAYS (except newest per lane), all after HISTORY_DAYS.
         at(&mut check, now - (ROUTINE_DAYS + 1) * day);
         let mut stale = check.clone();
-        stale.lane = "ai-tools-stale".into();
+        stale.lane = Lane::AiToolsStale;
         let mut ancient = changed.clone();
         at(&mut ancient, now - (HISTORY_DAYS + 1) * day);
         let records = [&check, &check, &stale, &ancient];
@@ -379,14 +325,16 @@ mod tests {
         );
         // Distinct incidents are different problems even with the same job error.
         let mut a = failure(now, "x");
-        a.components = serde_json::from_value(serde_json::json!([
-            {"name":"pi","phase":"failed","before":null,"after":null,"changed":false,"error":"e","incident":"pi:build:a"}
-        ])).unwrap();
+        a.components = vec![ComponentResult {
+            error: Some("e".into()),
+            incident: Some("pi:build:a".into()),
+            ..part("pi", "failed")
+        }];
         let mut b = a.clone();
         b.components[0].incident = Some("pi:build:b".into());
-        assert_ne!(a.problem_signature(), b.problem_signature());
+        assert_ne!(problem_signature(&a), problem_signature(&b));
         assert!(
-            record().problem_signature().is_none(),
+            problem_signature(&record()).is_none(),
             "successes have no signature"
         );
     }
@@ -396,21 +344,18 @@ mod tests {
         let mut record = record();
         assert_eq!(
             record.outcome(),
-            "current",
+            Outcome::Current,
             "an old activation is not a new change"
         );
-        record.components = serde_json::from_value(serde_json::json!([
-            {"name":"tool","before":"1","after":"2","changed":true,"phase":"activated","error":null}
-        ]))
-        .unwrap();
-        assert_eq!(record.outcome(), "activated");
+        record.components = vec![updated()];
+        assert_eq!(record.outcome(), Outcome::Activated);
         record.job.status = JobState::Failed;
-        assert_eq!(record.outcome(), "partial");
+        assert_eq!(record.outcome(), Outcome::Partial);
         record.job.status = JobState::Completed;
         for (phase, outcome) in [
-            (Phase::Ready, "ready"),
-            (Phase::Staged, "staged"),
-            (Phase::Queued, "queued"),
+            (Phase::Ready, Outcome::Ready),
+            (Phase::Staged, Outcome::Staged),
+            (Phase::Queued, Outcome::Queued),
         ] {
             record.job.phase = phase;
             assert_eq!(record.outcome(), outcome);
@@ -424,9 +369,10 @@ mod tests {
     #[test]
     fn component_incidents_are_optional_but_bounded_and_printable() {
         let mut record = record();
-        record.components = serde_json::from_value(serde_json::json!([
-            {"name":"pi","phase":"failed","before":null,"after":null,"changed":false,"error":"build failed"}
-        ])).unwrap();
+        record.components = vec![ComponentResult {
+            error: Some("build failed".into()),
+            ..part("pi", "failed")
+        }];
         assert!(
             record.encode().is_ok(),
             "old records need no incident field"

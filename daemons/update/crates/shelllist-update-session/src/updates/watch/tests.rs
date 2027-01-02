@@ -50,8 +50,6 @@ fn manual_ledger_watch_does_not_descend_into_build_caches() {
 async fn worker_watch_ignores_checkout_io_but_observes_published_history() {
     let state = tempfile::tempdir().unwrap();
     let closure = tempfile::tempdir().unwrap();
-    let history = state.path().join("history");
-    fs::create_dir(&history).unwrap();
     let checkout = state.path().join("checkout");
     fs::create_dir(&checkout).unwrap();
     for i in 0..DEFAULT_WATCH_LIMIT {
@@ -60,7 +58,7 @@ async fn worker_watch_ignores_checkout_io_but_observes_published_history() {
     symlink(closure.path(), state.path().join("candidate-system")).unwrap();
     let mut watch = Watch::new();
     watch.refresh(state.path());
-    assert!(watches_inode(&history));
+    assert!(watches_inode(state.path()));
     assert!(!watches_inode(&checkout));
     assert!(!watches_inode(closure.path()));
     fs::write(checkout.join("build.log"), b"unrelated output").unwrap();
@@ -70,7 +68,7 @@ async fn worker_watch_ignores_checkout_io_but_observes_published_history() {
             .await
             .is_err()
     );
-    fs::write(history.join("run.json"), b"published").unwrap();
+    fs::write(state.path().join("updates-turso-v1.db-wal"), b"published").unwrap();
     tokio::time::timeout(Duration::from_secs(2), watch.wait(false))
         .await
         .unwrap();
@@ -103,22 +101,6 @@ fn rebuild_storms_back_off_and_unrelated_directories_cannot_disable_watches() {
     assert!(watch.watcher.is_some());
     assert!(watches_inode(state.path()));
     assert!(!watches_inode(&state.path().join("0")));
-}
-
-#[tokio::test]
-async fn new_subdirectories_are_registered_after_bounded_recovery() {
-    let state = tempfile::tempdir().unwrap();
-    let mut watch = Watch::new();
-    watch.refresh(state.path());
-    let child = state.path().join("history");
-    fs::create_dir(&child).unwrap();
-    tokio::time::timeout(Duration::from_secs(2), watch.wait(false))
-        .await
-        .unwrap();
-    watch.refresh(state.path());
-    assert!(watch.watcher.is_none());
-    watch.refresh_at(state.path(), watch.recovery.deadline());
-    assert!(watches_inode(&child));
 }
 
 #[test]
@@ -155,7 +137,9 @@ fn event_policy_distinguishes_ledger_changes_and_topology() {
         EventKind::Modify(ModifyKind::Name(RenameMode::Both)),
     ] {
         let event = Event::new(kind).add_path(directory.path().join("history"));
-        assert!(worker.topology_changed(&event)); // Includes a removed registered directory.
+        assert!(!worker.topology_changed(&event), "nothing in it is watched");
+        let event = Event::new(kind).add_path(directory.path().to_owned());
+        assert!(worker.topology_changed(&event));
     }
     let rename = Event::new(EventKind::Modify(ModifyKind::Name(RenameMode::To)));
     assert!(worker.topology_changed(&rename.clone().add_path(directory.path().to_owned())));
@@ -164,10 +148,8 @@ fn event_policy_distinguishes_ledger_changes_and_topology() {
         ("updates-turso-v1.db", true),
         ("updates-turso-v1.db-wal", true),
         ("updates-turso-v1.db.lock", false),
-        ("jobs/system.json", true),
-        ("delayed/readiness.json", true),
+        ("pending.json", false),
         ("delayed/queue.json", false),
-        ("history/run.json", true),
         ("history/retention.lock", false),
         ("checkout/history.json", false),
         ("checkout", false),

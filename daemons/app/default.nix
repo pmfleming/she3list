@@ -14,6 +14,7 @@
     members = [
       "daemons/app"
       "api/app"
+      "api/update"
       # Not `store`: that would take the stub of the member `store/stress` away.
       "store/src"
       "store/logic"
@@ -29,6 +30,7 @@
       ./benches
       ./packaging/systemd
       ../../api/app
+      ../../api/update
       ../../store/Cargo.toml
       ../../store/README.md
       ../../store/src

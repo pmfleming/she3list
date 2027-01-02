@@ -352,6 +352,19 @@ async fn a_look_at_the_reserve_during_which_it_was_made_anew_says_nothing() {
         half()
     });
     assert_eq!(during_work.no_reserve, None);
+    // Also when that broke off in the middle, and perhaps with the reserve given up.
+    let during_a_fault = storage.state_with(|| {
+        let work = Work {
+            doing: Doing::Cleanup,
+            begun_by: BegunBy::Person,
+        };
+        storage.begin(&mut storage.view(), work, |_, _| panic!("made to fail"));
+        while storage.view().running.is_some() {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        half()
+    });
+    assert_eq!(during_a_fault.no_reserve, None);
     assert_eq!(storage.state_with(half).no_reserve, half());
 }
 

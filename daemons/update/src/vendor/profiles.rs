@@ -1,5 +1,5 @@
 //! Per-tool state; mutation requires the tool lock. Out-links never move.
-use super::model::{Hold, Release, Tool, ToolPhase, ToolState, Version};
+use super::model::{Comparison, Hold, Release, Tool, ToolPhase, ToolState, Version, command};
 use crate::{
     config::Config,
     fs::{atomic_link, private_directory, read_json, remove, sync_dir, write_json},
@@ -79,7 +79,7 @@ impl Profiles<'_> {
             .config
             .ai_state_directory
             .join("current/bin")
-            .join(tool.command());
+            .join(command(tool));
         std::iter::once(&legacy)
             .chain(self.config.vendor.bootstrap.get(&tool))
             .find(|path| path.is_file())
@@ -112,25 +112,23 @@ impl Profiles<'_> {
             now(),
             self.config.stale_seconds,
         );
-        state.comparison = self
-            .comparison(&state, installed.as_ref())
-            .map(str::to_owned);
+        state.comparison = self.comparison(&state, installed.as_ref());
         Ok(state)
     }
     /// How the installed tool relates to the observed latest release.
-    fn comparison(&self, state: &ToolState, installed: Option<&Release>) -> Option<&'static str> {
+    fn comparison(&self, state: &ToolState, installed: Option<&Release>) -> Option<Comparison> {
         let target = state.latest_release.as_ref()?;
         if target.tool != state.tool || state.latest_version.as_ref() != Some(&target.version) {
             return None;
         }
         let target_version = target.version.parse::<Version>().ok()?;
         let Some(version) = state.installed_version.as_ref() else {
-            return Some("available");
+            return Some(Comparison::Available);
         };
         Some(
             match version.parse::<Version>().ok()?.cmp(&target_version) {
-                std::cmp::Ordering::Less => "newer",
-                std::cmp::Ordering::Greater => "ahead",
+                std::cmp::Ordering::Less => Comparison::Newer,
+                std::cmp::Ordering::Greater => Comparison::Ahead,
                 std::cmp::Ordering::Equal => {
                     // Bootstrap versions alone cannot prove an artifact is current.
                     let receipt = installed?;
@@ -138,9 +136,9 @@ impl Profiles<'_> {
                     if receipt == target
                         && fingerprint == target.fingerprint(&self.config.vendor).ok()?
                     {
-                        "current"
+                        Comparison::Current
                     } else {
-                        "rebuild"
+                        Comparison::Rebuild
                     }
                 }
             },

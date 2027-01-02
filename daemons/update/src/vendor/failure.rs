@@ -1,5 +1,6 @@
 //! Failed builds are keyed by immutable packaging inputs, not just a version.
 use serde::{Deserialize, Serialize};
+use update_api::software;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BuildFailure {
@@ -13,6 +14,18 @@ pub struct BuildFailure {
     pub retry_at: Option<u64>,
 }
 impl BuildFailure {
+    /// What the others need to know of it.
+    pub fn report(self) -> software::BuildFailure {
+        software::BuildFailure {
+            derivation: self.derivation,
+            error: self.error,
+            deterministic: self.deterministic,
+            first_failed_at: self.first_failed_at,
+            last_failed_at: self.last_failed_at,
+            attempts: self.attempts,
+            retry_at: self.retry_at,
+        }
+    }
     pub fn blocked(&self, fingerprint: &str, now: u64) -> bool {
         self.fingerprint == fingerprint && self.retry_at.is_none_or(|at| now < at)
     }

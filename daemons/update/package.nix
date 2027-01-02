@@ -59,6 +59,7 @@ let
       };
       deployment_lock = deploymentLockFile;
       active_system = "/run/current-system";
+      booted_system = "/run/booted-system";
       system_profile = "/nix/var/nix/profiles/system";
       delay_seconds = 3 * 24 * 60 * 60;
       check_seconds = 24 * 60 * 60;
@@ -75,7 +76,10 @@ let
       "testSupport"
     ];
     src = workspace.source {
-      members = [ "daemons/update" ];
+      members = [
+        "api/update"
+        "daemons/update"
+      ];
       files = lib.fileset.unions [
         ./Cargo.toml
         ./build.rs
@@ -87,6 +91,9 @@ let
         ./nix/session-module.nix
         ./nix/system-updates.nix
         ./nix/tool-updates.nix
+        ../../api/update
+        # The bus that the tests of the session daemon start for themselves.
+        ../app/tests/support/private_bus.rs
       ];
     };
     cargoLock = { inherit lockFile; };
@@ -125,8 +132,9 @@ let
       fixture=$(find target -type f -path '*/release/examples/test-effects' -print -quit)
       test -n "$fixture"
       cp "$fixture" "$testSupport/bin/update-worker-test-effects"
+      cp "$(dirname "$fixture")/ask-root" "$testSupport/bin/update-worker-ask-root"
       env -i PATH=/missing $out/bin/update-worker check-runtime
-      env -i PATH=/missing $out/bin/ai-tools status --json > /dev/null
+      env -i PATH=/missing $out/bin/ai-tools status > /dev/null
     '';
     # Building the package runs the complete Rust suite, including the embedded
     # runtime probe and shared-helper regression. Do not run duplicate oracles.

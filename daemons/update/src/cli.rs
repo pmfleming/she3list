@@ -32,7 +32,7 @@ fn print(value: impl std::fmt::Display) -> Result<i32> {
     println!("{value}");
     Ok(0)
 }
-const HELP: &str = "update-worker: generation-read JSON | package-policy JSON | check-packages | package-status --json | resolve-packages | verify-package-plan FILE | rollback-generation /nix/store/SYSTEM | retain-current | capture-generation SYSTEM | status [--json] | application-status --json | source preflight ROOT | source prepare ROOT DEST MANIFEST | source verify ROOT MANIFEST | source archive ROOT DEST [REVISION] | host-name | check | check-all [daily] | update PLAN | recover | reboot | approve-current /absolute/manifest [/absolute/deployed.lock] | ai-update | ai-stale | check-applications | check-runtime | export-state";
+const HELP: &str = "update-worker: read | check-packages | resolve-packages | verify-package-plan FILE | rollback-generation /nix/store/SYSTEM | retain-current | capture-generation SYSTEM | status | source preflight ROOT | source prepare ROOT DEST MANIFEST | source verify ROOT MANIFEST | source archive ROOT DEST [REVISION] | host-name | check | check-all [daily] | build-pending | update PLAN | recover | reboot | approve-current /absolute/manifest [/absolute/deployed.lock] | ai-update | ai-stale | check-applications | check-runtime";
 
 pub async fn worker(args: &[String]) -> Result<i32> {
     let words: Vec<&str> = args.iter().map(String::as_str).collect();
@@ -57,50 +57,30 @@ async fn inspect(words: &[&str], args: &[String]) -> Result<Option<i32>> {
     let code = match words {
         [] | ["--help"] => print(HELP),
         ["--version"] => print(concat!("update-worker ", env!("CARGO_PKG_VERSION"))),
-        ["package-policy", params] => package_policy(params),
-        ["generation-read", params] => generation_read(params).await,
-        ["package-status", "--json"] => {
-            let ledger = crate::availability::Ledger::load(&config()?.packages_directory())?;
-            print(serde_json::to_string(&ledger)?)
-        }
+        ["read"] => read(config()?).await,
         ["source", ..] => print(manifest::command(&config()?, &args[1..]).await?),
         // The flake attribute a rebuild builds: configuration, never caller input.
         ["host-name"] => print(config()?.host_name),
-        ["status"] | ["status", "--json"] => crate::status::print(&config()?, args.len() == 2)
-            .await
-            .map(|()| 0),
-        ["application-status", "--json"] => {
-            let config = config()?;
-            // Metadata-only input for the user-owned application catalog. No system
-            // commands, release checks, evaluation, installation or privilege needed.
-            print(serde_json::json!({"schema_version":1,
-                "applications":crate::application_releases::report(&config),
-                "tools":vendor::reports(&config)}))
-        }
+        ["status"] => crate::status::print(&config()?).await.map(|()| 0),
         _ => return Ok(None),
     };
     code.map(Some)
 }
 
-async fn generation_read(params: &str) -> Result<i32> {
-    let query = serde_json::from_str(params)?;
-    print(crate::generations::read(&config()?, query).await?)
+/// For the program that started it, over the connection on its standard input.
+pub async fn read(config: Config) -> Result<i32> {
+    log_to_stderr();
+    crate::reader::serve(config, crate::connection::accepted()?).await?;
+    Ok(0)
 }
 
-fn package_policy(params: &str) -> Result<i32> {
-    #[derive(serde::Deserialize)]
-    #[serde(deny_unknown_fields)]
-    struct Query {
-        package: String,
-        store_path: Option<String>,
-    }
-    let query: Query = serde_json::from_str(params)?;
-    let config = config()?;
-    print(crate::policy_service::view(
-        &config,
-        &query.package,
-        query.store_path.as_deref(),
-    )?)
+/// The journal has what an answer does not say. The standard output may be the connection.
+fn log_to_stderr() {
+    tracing_subscriber::fmt()
+        .with_writer(std::io::stderr)
+        .with_ansi(false)
+        .with_max_level(tracing::Level::WARN)
+        .init();
 }
 
 /// Root commands outside the job lanes. Each owns its own locks.
@@ -112,8 +92,8 @@ async fn administer(words: &[&str]) -> Result<Option<i32>> {
         ]
         | ["retain-current" | "policy-service" | "resolve-packages" | "check-packages"]
         | [
-            "export-state" | "check-applications" | "reboot" | "action-service"
-            | "recover-deployment",
+            "check-applications" | "reboot" | "action-service" | "recover-deployment"
+            | "build-pending",
         ] => words,
         _ => return Ok(None),
     };
@@ -126,14 +106,22 @@ async fn administer(words: &[&str]) -> Result<Option<i32>> {
 /// its own cleanup (an activation, a recovery journal, process groups) and
 /// releases its locks before the worker exits with 143.
 pub async fn administer_as(config: &Config, command: &[&str]) -> Result<i32> {
-    if command == ["policy-service"] {
-        // Synchronous and subprocess-free; every write is an atomic replacement
-        // under locks the kernel releases. Default signal death is a clean
-        // stop, and a stalled client must not be able to defer it.
-        crate::policy_service::serve(config)?;
-        return Ok(0);
-    }
     let runner = config.runner();
+    match command {
+        ["action-service"] => {
+            return answer(&runner, async |runner, stream| {
+                crate::actions::serve(config, runner, stream).await
+            })
+            .await;
+        }
+        ["policy-service"] => {
+            return answer(&runner, async |runner, stream| {
+                crate::policy_service::serve(config, runner, stream).await
+            })
+            .await;
+        }
+        _ => {}
+    }
     let result = runner.supervise(admit(config, &runner, command)).await?;
     if runner.cancelled.load(std::sync::atomic::Ordering::SeqCst) {
         if let Err(error) = result {
@@ -142,6 +130,21 @@ pub async fn administer_as(config: &Config, command: &[&str]) -> Result<i32> {
         return Ok(143);
     }
     result
+}
+
+/// A program of root that answers one connection. A signal only tells it to end: whoever is
+/// connected hears that from it, a call that is under way is answered, and that is an end
+/// like any other. A caller that is stalled cannot make it stay, see [`limits`].
+///
+/// [`limits`]: crate::connection::limits
+async fn answer(
+    runner: &crate::process::Runner,
+    serve: impl AsyncFnOnce(&crate::process::Runner, tokio::net::UnixStream) -> Result<()>,
+) -> Result<i32> {
+    log_to_stderr();
+    let serving = async { serve(runner, crate::connection::accepted()?).await };
+    runner.supervise(serving).await??;
+    Ok(0)
 }
 
 async fn admit(config: &Config, runner: &crate::process::Runner, command: &[&str]) -> Result<i32> {
@@ -159,6 +162,7 @@ async fn admit(config: &Config, runner: &crate::process::Runner, command: &[&str
             crate::rollback::recover(config, runner).await?;
             done(crate::rollback::retain_previous(config, runner, &config.active_system).await)
         }
+        ["build-pending"] => done(crate::background::build(config, runner).await),
         ["recover-deployment"] => {
             // The interactive rebuild holds the deployment lock, before it
             // captures sources or resolves a new plan.
@@ -171,9 +175,7 @@ async fn admit(config: &Config, runner: &crate::process::Runner, command: &[&str
             let inputs = observe_inputs(config, runner).await;
             Ok(i32::from(!ledger.errors.is_empty() || !inputs))
         }
-        ["export-state"] => done(crate::storage::export(config)),
         ["reboot"] => done(crate::update::reboot(config, runner).await),
-        ["action-service"] => done(crate::actions::serve(config, runner).await),
         ["check-applications"] => crate::application_releases::check(config).await,
         _ => anyhow::bail!("unsupported administrative command"),
     }
@@ -225,7 +227,7 @@ async fn observe_inputs(config: &Config, runner: &crate::process::Runner) -> boo
 pub async fn ai(args: &[String]) -> Result<i32> {
     if args == ["--help"] || args.is_empty() {
         println!(
-            "ai-tools: update|check [claude|codex|antigravity|pi|t3|all] | rollback TOOL | resume TOOL | retry TOOL | stale | status [--json]"
+            "ai-tools: update|check [claude|codex|antigravity|pi|t3|all] | rollback TOOL | resume TOOL | retry TOOL | stale | status"
         );
         return Ok(if args.is_empty() { 2 } else { 0 });
     }
@@ -241,8 +243,8 @@ pub async fn ai(args: &[String]) -> Result<i32> {
         }
     };
     let config = config()?;
-    if let Operation::Status(json) = operation {
-        print_status(&config, json)?;
+    if operation == Operation::Status {
+        print_status(&config);
         return Ok(0);
     }
     privileged()?;
@@ -256,13 +258,8 @@ pub async fn ai(args: &[String]) -> Result<i32> {
     }
     worker::execute(&config, Job::Vendor(operation)).await
 }
-fn print_status(config: &Config, json: bool) -> Result<()> {
-    let states = vendor::reports(config);
-    if json {
-        println!("{}", serde_json::to_string_pretty(&states)?);
-        return Ok(());
-    }
-    for state in states {
+fn print_status(config: &Config) {
+    for state in vendor::reports(config) {
         let stamp = |value: Option<u64>| value.map_or("never".into(), |v| v.to_string());
         println!(
             "{:7} installed={} latest={} phase={}{}\n        checked={} activated={} (Unix seconds)",
@@ -281,7 +278,6 @@ fn print_status(config: &Config, json: bool) -> Result<()> {
             println!("        {error}");
         }
     }
-    Ok(())
 }
 pub fn exit(result: Result<i32>) -> ! {
     let code = result.unwrap_or_else(|error| {
@@ -292,7 +288,7 @@ pub fn exit(result: Result<i32>) -> ! {
 }
 
 /// Dedicated socket-activated reader: no worker dispatch or caller configuration.
-pub fn observation_reader() -> Result<i32> {
+pub async fn observation_reader() -> Result<i32> {
     ensure!(
         std::env::args_os().len() == 1,
         "Observation reader takes no arguments"
@@ -309,10 +305,18 @@ pub fn observation_reader() -> Result<i32> {
             == Path::new(shelllist_update_store::public::DATABASE),
         "Unsupported observation directory"
     );
-    shelllist_update_store::public::serve(
-        &config.state_directory,
-        std::io::stdin().lock(),
-        std::io::stdout().lock(),
-    )?;
-    Ok(0)
+    observe(&config).await
+}
+
+/// What the reader does once it knows that it is root and where the ledger is.
+pub async fn observe(config: &Config) -> Result<i32> {
+    use crate::connection::{Door, limits, may_ask, told_to_end};
+    answer(&config.runner(), async |runner, stream| {
+        let door = Door::Reads;
+        ensure!(may_ask(config, door, &stream)?, "This caller may not read");
+        let directory = &config.state_directory;
+        let stop = told_to_end(runner);
+        shelllist_update_store::public::serve(directory, stream, limits(door), stop).await
+    })
+    .await
 }

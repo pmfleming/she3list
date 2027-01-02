@@ -46,7 +46,8 @@ pub struct FileHealth {
     pub without_log: bool,
     /// The log of another database lay beside it, one that was there before. This process has
     /// deleted it without a question, because nothing of that one may be kept
-    /// ([`Copies::Never`]). This is so until another database takes its place.
+    /// ([`Copies::Never`]). This is so from the deletion on, also while a question about the
+    /// other database is open, and until another one takes its place.
     pub deleted_log: bool,
     /// Logs that lay beside it and were not its own. None of them was read, and what is in
     /// them may be nowhere else, so the store keeps each for seven days. All of them go

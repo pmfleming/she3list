@@ -18,16 +18,12 @@ System updates-turso-v1.db contains bounded validated runs with indexed identity
 lane, start/retention timestamps and running state; latest jobs are committed in
 the same transaction. Release observations are keyed by validated source identity.
 Namespace markers distinguish a completed migration (including an empty cache)
-from legacy data not yet imported. Corrupt/newer databases never trigger a silent
+from one that was never begun. Corrupt/newer databases never trigger a silent
 fallback to old observations. History keeps 90 days/1,000 terminal runs plus live
 processes; abandoned running records do not evade retention.
 
-First producer publication imports existing bounded history and current jobs in
-one transaction. Repeated imports do not replay old data. Invalid history inputs
-remain on disk with bounded import diagnostics; unsupported schemas fail closed.
-Release caches migrate on their next successful save. Legacy JSON outputs remain
-compatibility exports throughout this rollout; they do not override migrated
-namespaces. Publication failures cannot change a verified deployment outcome.
+Nothing is imported from files of earlier versions. They stay on disk untouched, and
+nothing reads them. Publication failures cannot change a verified deployment outcome.
 
 User notification cursor/incident bookkeeping uses update-session-turso-v1.db.
 Manual rebuild completion is imported under the reporter's history lock into
@@ -35,14 +31,5 @@ nixos-rebuild/manual-turso-v1.db by update-ledger. Source reports are retained;
 live PID markers and bounded private log bytes remain files. Manual provenance
 never establishes privileged deployment authority.
 
-For downgrade, stop update services/timers and the session service. Recover any
-pending deployment journal with its matching worker. `update-worker export-state`
-requires root, rejects active family/state/release locks and pending recovery,
-and writes a new rollback-export directory. Only exports with complete.json are
-usable. Export imports any not-yet-migrated history/jobs and validates the
-authoritative release cache, including its legacy source before migration.
-Restore the exported history/jobs/release cache as a matched set under
-writer exclusion; retain retired files and the Turso database for audit. User
-manual reports and notification cursor JSON remain compatibility exports. Never
-copy a live database file without its WAL or delete approvals to make rollback
+Never copy a live database file without its WAL, or delete approvals to make a rollback
 pass. Migration commands and read APIs never activate a system generation.

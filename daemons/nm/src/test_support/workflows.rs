@@ -47,6 +47,7 @@ enum No {
     #[zbus(error)]
     ZBus(zbus::Error),
     ConnectionNotActive(String),
+    PermissionDenied(String),
     #[zbus(name = "Device.NotAllowed")]
     NotAllowed(String),
     #[zbus(name = "Device.Failed")]
@@ -59,11 +60,12 @@ pub(crate) struct State {
     pub(crate) on_activate: Option<Arc<dyn Fn(ConnectionSettings) + Send + Sync>>,
     ap: String,
     pub(crate) rsn_flags: u32,
-    hotspot: bool,
+    /// The Wi-Fi device is an access point itself.
+    pub(crate) hotspot: bool,
     vpn: bool,
     pub(crate) settings: ConnectionSettings,
     /// Other profiles with the same settings, see [`FakeNm::save_profiles`].
-    others: Vec<OwnedObjectPath>,
+    pub(crate) others: Vec<OwnedObjectPath>,
     pub(crate) persist: Option<String>,
     pub(crate) activations: Vec<String>,
     pub(crate) deactivated: Vec<String>,
@@ -77,8 +79,14 @@ pub(crate) struct State {
     pub(crate) scans: Option<bool>,
     /// The Wi-Fi device is not ready.
     pub(crate) unavailable: bool,
+    /// Somebody else has just let it scan, so it does not scan again yet.
+    pub(crate) has_just_scanned: bool,
     /// A connection ends by itself in the moment before it is asked to.
     pub(crate) ends_by_itself: bool,
+    /// The same as soon as somebody has seen that it is connected.
+    pub(crate) ends_once_seen: bool,
+    /// This user may not end a connection.
+    pub(crate) keeps_connections: bool,
     last_scan: i64,
     /// The connection leads to a sign-in page instead of the internet.
     pub(crate) captive: bool,
@@ -89,14 +97,31 @@ pub(crate) struct State {
     pub(crate) cancellation: Arc<AtomicBool>,
     /// `Some` keeps back what the settings of a profile are, and counts who waits.
     pub(crate) unanswered: Option<usize>,
+    /// This user may not read them.
+    pub(crate) hides_profiles: bool,
+    /// Nor this property of a hotspot.
+    pub(crate) hides: Option<&'static str>,
+    /// How often the profiles were listed.
+    pub(crate) lists: usize,
+    /// The profile has just gone.
+    pub(crate) profile_is_gone: bool,
+    /// The active connection has just ended, and names no profile any more.
+    pub(crate) names_no_profile: bool,
     /// Somebody cancels while a profile that did not connect is taken away again.
     pub(crate) cancelled_on_delete: bool,
     /// NetworkManager goes away in the same moment.
     pub(crate) gone_on_delete: bool,
+    /// This user may not delete a profile.
+    pub(crate) keeps_profiles: bool,
     /// How often the counters of the device are read, in milliseconds. 0 is never.
     pub(crate) refresh_rate: u32,
     /// This user may not change a radio.
     pub(crate) denied: bool,
+    /// It takes no change of a property any more, which is the first thing that it does when it
+    /// stops. To read one goes on.
+    pub(crate) no_sets: bool,
+    /// It stops, and has no answer to a method.
+    pub(crate) stopping: bool,
     wireless_enabled: bool,
     wwan_enabled: bool,
     /// Who registered as an agent for secrets.
@@ -123,18 +148,32 @@ impl State {
         path(ACTIVE)
     }
 
-    fn allowed(&self) -> zbus::fdo::Result<()> {
+    fn allowed(&self, property: &str) -> zbus::fdo::Result<()> {
         if self.denied {
+            return Err(zbus::fdo::Error::AccessDenied("not for this user".into()));
+        }
+        if self.no_sets {
+            let why = format!("Cannot authenticate setting property {property}");
+            return Err(zbus::fdo::Error::AuthFailed(why));
+        }
+        Ok(())
+    }
+
+    fn readable(&self, property: &str) -> zbus::fdo::Result<()> {
+        if self.hides == Some(property) {
             return Err(zbus::fdo::Error::AccessDenied("not for this user".into()));
         }
         Ok(())
     }
 
-    fn active_state(&self) -> u32 {
+    fn active_state(&mut self) -> u32 {
         match self.current {
             Some(Outcome::Connected) => 2,
             Some(Outcome::CancelOnSuccess) => {
                 self.cancellation.store(true, Ordering::Release);
+                if self.ends_once_seen {
+                    (self.current, self.ends_by_itself) = (None, true);
+                }
                 2
             }
             Some(Outcome::CancelBeforeWait | Outcome::AwaitingSecrets) => 1,
@@ -187,6 +226,13 @@ impl FakeNm {
         Ok(())
     }
 
+    /// The object of the active connection is not there any more.
+    pub(crate) async fn forget_connection(&self) -> Result<()> {
+        let server = self.peer.server.inner().object_server();
+        server.remove::<Active, _>(ACTIVE).await?;
+        Ok(())
+    }
+
     fn with_peer(
         peer: TestPeer,
         script: impl IntoIterator<Item = Outcome>,
@@ -225,17 +271,28 @@ impl FakeNm {
             connectivity_checks: 0,
             scans: None,
             unavailable: false,
+            has_just_scanned: false,
             ends_by_itself: false,
+            ends_once_seen: false,
+            keeps_connections: false,
             last_scan: -1,
             captive: false,
             signed_in: false,
             second: false,
             cancellation: Arc::new(AtomicBool::new(false)),
             unanswered: None,
+            hides_profiles: false,
+            hides: None,
+            lists: 0,
+            profile_is_gone: false,
+            names_no_profile: false,
             cancelled_on_delete: false,
             gone_on_delete: false,
+            keeps_profiles: false,
             refresh_rate: 0,
             denied: false,
+            no_sets: false,
+            stopping: false,
             wireless_enabled: true,
             wwan_enabled: false,
             agent: None,
@@ -298,8 +355,12 @@ impl CommandRunner for FakeCommands {
 struct Manager(Arc<Mutex<State>>);
 #[zbus::interface(name = "org.freedesktop.NetworkManager")]
 impl Manager {
-    fn get_devices(&self) -> Vec<OwnedObjectPath> {
-        vec![path(DEVICE)]
+    fn get_devices(&self) -> zbus::fdo::Result<Vec<OwnedObjectPath>> {
+        if self.0.lock().unwrap().stopping {
+            let why = "NetworkManager is exiting";
+            return Err(zbus::fdo::Error::Failed(why.into()));
+        }
+        Ok(vec![path(DEVICE)])
     }
     fn check_connectivity(&self) -> u32 {
         self.0.lock().unwrap().connectivity_checks += 1;
@@ -345,7 +406,7 @@ impl Manager {
     #[zbus(property)]
     fn set_wireless_enabled(&self, enabled: bool) -> zbus::fdo::Result<()> {
         let mut state = self.0.lock().unwrap();
-        state.allowed()?;
+        state.allowed("WirelessEnabled")?;
         state.wireless_enabled = enabled;
         Ok(())
     }
@@ -356,7 +417,7 @@ impl Manager {
     #[zbus(property)]
     fn set_wwan_enabled(&self, enabled: bool) -> zbus::fdo::Result<()> {
         let mut state = self.0.lock().unwrap();
-        state.allowed()?;
+        state.allowed("WwanEnabled")?;
         state.wwan_enabled = enabled;
         Ok(())
     }
@@ -457,6 +518,9 @@ impl Manager {
                     "The connection was not active.".into(),
                 ));
             }
+            if state.keeps_connections {
+                return Err(No::PermissionDenied("not for this user".into()));
+            }
             state.deactivated.push(active.to_string());
             if active.as_str() == ACTIVE2 {
                 state.second = false;
@@ -486,8 +550,9 @@ struct Settings(Arc<Mutex<State>>);
 #[zbus::interface(name = "org.freedesktop.NetworkManager.Settings")]
 impl Settings {
     fn list_connections(&self) -> Vec<OwnedObjectPath> {
-        let state = self.0.lock().unwrap();
-        if state.settings.is_empty() {
+        let mut state = self.0.lock().unwrap();
+        state.lists += 1;
+        if state.settings.is_empty() || state.profile_is_gone {
             return vec![];
         }
         let others = state.others.iter().cloned();
@@ -503,11 +568,15 @@ impl Profile {
     }
     #[zbus(property(emits_changed_signal = "false"))]
     fn unsaved(&self) -> bool {
-        false
+        self.flags() != 0
     }
+    /// Not saved and volatile, as the one who made it wanted, or none.
     #[zbus(property(emits_changed_signal = "false"))]
     fn flags(&self) -> u32 {
-        0
+        match self.0.lock().unwrap().persist.as_deref() {
+            Some("volatile") => 0x1 | 0x4,
+            _ => 0,
+        }
     }
     #[zbus(property(emits_changed_signal = "false"))]
     fn filename(&self) -> &str {
@@ -522,14 +591,22 @@ impl Profile {
         self.update(settings);
         HashMap::new()
     }
-    async fn get_settings(&self) -> ConnectionSettings {
+    async fn get_settings(&self) -> zbus::fdo::Result<ConnectionSettings> {
         if let Some(waiting) = &mut self.0.lock().unwrap().unanswered {
             *waiting += 1;
         }
         while self.0.lock().unwrap().unanswered.is_some() {
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
-        self.0.lock().unwrap().settings.clone()
+        let state = self.0.lock().unwrap();
+        if state.profile_is_gone {
+            let why = "Object does not exist at path";
+            return Err(zbus::fdo::Error::UnknownMethod(why.into()));
+        }
+        if state.hides_profiles {
+            return Err(zbus::fdo::Error::AccessDenied("not for this user".into()));
+        }
+        Ok(state.settings.clone())
     }
     fn update(&self, settings: ConnectionSettings) {
         let mut state = self.0.lock().unwrap();
@@ -542,9 +619,12 @@ impl Profile {
             "Agent-owned secrets are not visible through profile GetSecrets".into(),
         ))
     }
-    async fn delete(&self, #[zbus(connection)] bus: &zbus::Connection) {
+    async fn delete(&self, #[zbus(connection)] bus: &zbus::Connection) -> zbus::fdo::Result<()> {
         let is_gone = {
             let mut state = self.0.lock().unwrap();
+            if state.keeps_profiles {
+                return Err(zbus::fdo::Error::AccessDenied("not for this user".into()));
+            }
             state.deleted += 1;
             state.settings.clear();
             if state.cancelled_on_delete {
@@ -555,6 +635,7 @@ impl Profile {
         if is_gone {
             bus.release_name(crate::nm::NM_DEST).await.unwrap();
         }
+        Ok(())
     }
 }
 struct Device(Arc<Mutex<State>>);
@@ -569,12 +650,10 @@ impl Device {
         "test-wifi"
     }
     #[zbus(property(emits_changed_signal = "false"))]
-    fn active_connection(&self) -> OwnedObjectPath {
-        if self.0.lock().unwrap().current.is_some() {
-            path(ACTIVE)
-        } else {
-            path("/")
-        }
+    fn active_connection(&self) -> zbus::fdo::Result<OwnedObjectPath> {
+        let state = self.0.lock().unwrap();
+        state.readable("ActiveConnection")?;
+        Ok(path(if state.current.is_some() { ACTIVE } else { "/" }))
     }
     #[zbus(property(emits_changed_signal = "false"))]
     fn available_connections(&self) -> Vec<OwnedObjectPath> {
@@ -625,6 +704,11 @@ impl Wireless {
                     "Scanning not allowed while unavailable".into(),
                 ));
             }
+            if state.has_just_scanned {
+                return Err(No::NotAllowed(
+                    "Scanning not allowed immediately following previous scan".into(),
+                ));
+            }
             match state.scans {
                 Some(true) => state.last_scan = crate::nm::boottime_ms().unwrap_or(1),
                 Some(false) => {}
@@ -643,8 +727,10 @@ impl Wireless {
         0x640
     }
     #[zbus(property(emits_changed_signal = "false"))]
-    fn mode(&self) -> u32 {
-        if self.0.lock().unwrap().hotspot { 3 } else { 2 }
+    fn mode(&self) -> zbus::fdo::Result<u32> {
+        let state = self.0.lock().unwrap();
+        state.readable("Mode")?;
+        Ok(if state.hotspot { 3 } else { 2 })
     }
     #[zbus(property(emits_changed_signal = "false"))]
     fn active_access_point(&self) -> OwnedObjectPath {
@@ -719,8 +805,10 @@ impl Active {
         self.1
     }
     #[zbus(property)]
-    fn connection(&self) -> OwnedObjectPath {
-        path(PROFILE)
+    fn connection(&self) -> zbus::fdo::Result<OwnedObjectPath> {
+        let state = self.0.lock().unwrap();
+        state.readable("Connection")?;
+        Ok(path(if state.names_no_profile { "/" } else { PROFILE }))
     }
     #[zbus(property)]
     fn devices(&self) -> Vec<OwnedObjectPath> {

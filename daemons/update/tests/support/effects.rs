@@ -1,5 +1,11 @@
 //! Rust-only subprocess doubles. Unexpected commands fail closed; nothing
 //! falls through to real Nix. Sidecar metadata confines effects to each fixture.
+#![expect(
+    clippy::disallowed_macros,
+    clippy::disallowed_methods,
+    clippy::disallowed_types,
+    reason = "it plays nix, systemctl and the vendors, which all answer in JSON"
+)]
 mod metadata;
 use anyhow::{Context, Result, bail, ensure};
 use serde::Deserialize;
@@ -322,8 +328,14 @@ impl Effect {
                         .collect::<std::collections::BTreeMap<_, _>>()
                 )?
             ),
+            // It says so only with how it ends.
+            "systemd-ac-power" if self.has("power-not-known") => return Ok(2),
+            "systemd-ac-power" => return Ok(i32::from(self.has("on-battery"))),
             "touch" => self.mark("effect")?,
-            "systemctl" => self.log_call(args)?,
+            "systemctl" => {
+                self.log_call(args)?;
+                self.pause("systemctl").await?;
+            }
             "activation" => {
                 self.mark("started")?;
                 self.marker("release").await?;
@@ -394,6 +406,8 @@ impl Effect {
             ["admin", command @ ..] => {
                 return update_worker::cli::administer_as(&config, command).await;
             }
+            ["read"] => return update_worker::cli::read(config).await,
+            ["observation-reader"] => return update_worker::cli::observe(&config).await,
             ["host-name"] => println!("{}", config.host_name),
             ["resolve-packages"] => println!(
                 "{}",
@@ -411,7 +425,7 @@ impl Effect {
                 update_worker::manifest::command(&config, &args[1..]).await?
             ),
             ["ai-tools", ..] => match Operation::parse(&args[1..])? {
-                Operation::Status(_) => println!(
+                Operation::Status => println!(
                     "{}",
                     serde_json::to_string_pretty(&update_worker::vendor::reports(&config))?
                 ),

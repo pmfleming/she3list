@@ -192,15 +192,6 @@ pub const METHODS: &[&str] = &[
     "notifications.snooze",
     "notifications.invokeAction",
     "notifications.reply",
-    "updates.refresh",
-    "updates.queryHistory",
-    "updates.getOverview",
-    "updates.listGenerations",
-    "updates.getGeneration",
-    "updates.getPackagePolicy",
-    "updates.setPackagePolicy",
-    "updates.readLog",
-    "updates.runAction",
 ];
 
 /// Only declared policies participate in deadline enforcement during migration.
@@ -323,15 +314,6 @@ pub fn registry() -> Value {
             method_entry("notifications.snooze"),
             method_entry("notifications.invokeAction"),
             method_entry("notifications.reply"),
-            { "name": "updates.refresh", "params": {}, "result": "updates" },
-            { "name": "updates.queryHistory", "params": { "query": "", "cursor": null, "run_id": null, "limit": 50, "lane": null, "outcome": null, "anchor_ids": [] }, "result": "history" },
-            { "name": "updates.getOverview", "params": {}, "result": "overview" },
-            {"name":"updates.listGenerations","params":{"offset":0,"revision":null,"query":"","page":""},"result":"generations"},
-            {"name":"updates.getGeneration","params":{"generation":1,"page":"system","offset":0,"query":"","revision":null},"result":"generation"},
-            {"name":"updates.getPackagePolicy","params":{"package":"","store_path":null},"result":"package_policy"},
-            {"name":"updates.setPackagePolicy","params":{"package":"","source":"stable","pin":null,"expected_revision":0},"result":"package_policy"},
-            { "name": "updates.readLog", "params": { "run_id": "boot-123-run" }, "result": "log" },
-            { "name": "updates.runAction", "params": { "action": "check-ai-tools", "tool": null }, "result": "action" }
         ],
         "streams": STREAMS.iter().map(|name| stream_metadata(name)).collect::<Vec<_>>()
     })
@@ -347,7 +329,7 @@ mod tests {
     use std::collections::BTreeSet;
 
     /// What has no type yet, see `api/bar/README.md`.
-    const LATER: &[&str] = &["search.", "updates.", "workspace."];
+    const LATER: &[&str] = &["search.", "workspace."];
 
     #[test]
     fn every_method_has_a_type_or_is_of_a_family_that_is_still_to_move() {

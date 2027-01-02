@@ -21,7 +21,7 @@ use shelllist_daemon_core::{
     api::{Daemon as _, Watch as _},
     socket::{Answer, Body, Ended, Event, Never, Refused, Secret},
 };
-use shelllist_daemon_tokio::frames::{Asker, FrameLimits, FrameListener, States};
+use shelllist_daemon_tokio::frames::{Asker, FrameLimits, FrameListener, States, serve_connection};
 use tokio::sync::{broadcast, oneshot};
 
 // The daemon.
@@ -166,4 +166,47 @@ async fn a_daemon_made_from_a_declaration_is_called_and_watched() {
     serving.await.unwrap().unwrap();
     std::fs::remove_dir_all(&folder).unwrap();
     used.unwrap();
+}
+
+/// As a program is that somebody starts with a connection: no socket, and one caller.
+#[tokio::test]
+async fn one_connection_is_served_without_a_listener() {
+    let serve = |stop: oneshot::Receiver<()>| {
+        let service = Arc::new(Sample {
+            lamp: Mutex::new(off()),
+            changed: broadcast::channel(64).0,
+        });
+        let (ours, theirs) = std::os::unix::net::UnixStream::pair().unwrap();
+        theirs.set_nonblocking(true).unwrap();
+        let theirs = tokio::net::UnixStream::from_std(theirs).unwrap();
+        let serving = serve_connection(theirs, service, FrameLimits::default(), async {
+            let _ = stop.await;
+        });
+        (ours, tokio::spawn(serving))
+    };
+
+    // It is over when the caller has left.
+    let (_stop, stopped) = oneshot::channel();
+    let (ours, serving) = serve(stopped);
+    let used = tokio::task::spawn_blocking(move || {
+        let mut daemon = BlockingCaller::over(SampleDaemon, ours, LONG).unwrap();
+        assert_eq!(daemon.call::<lamp::Get>(&(), LONG), Ok(off()));
+    });
+    used.await.unwrap();
+    serving.await.unwrap().unwrap();
+
+    // And when it is told to stop.
+    let (stop, stopped) = oneshot::channel();
+    let (ours, serving) = serve(stopped);
+    let used = tokio::task::spawn_blocking(move || {
+        let mut daemon = BlockingCaller::over(SampleDaemon, ours, LONG).unwrap();
+        let mut stop = Some(stop);
+        let end = daemon.watch::<lamp::Changed>(&(), LONG, |_| {
+            drop(stop.take());
+            ControlFlow::Continue(())
+        });
+        assert_eq!(end, Ok(Ended::Closing));
+    });
+    serving.await.unwrap().unwrap();
+    used.await.unwrap();
 }

@@ -3,7 +3,7 @@ use crate::{
     availability::{Ledger, Package},
     config::Config,
     fs,
-    policy::{Candidate, Lane, Policy, Selection, resolve},
+    policy::{Candidate, Lane, Policy, Selection, resolve, validate},
 };
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
@@ -73,7 +73,7 @@ pub fn effective_policies(config: &Config, saved: &Policies) -> Result<Vec<Polic
 }
 
 pub fn validate_policy(config: &Config, entry: &Package, p: &Policy) -> Result<()> {
-    p.validate()?;
+    validate(p)?;
     let original = &entry.policy;
     ensure!(
         p.package == original.package
