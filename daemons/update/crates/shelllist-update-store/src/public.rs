@@ -322,6 +322,7 @@ const BEGUN: &str = "begun";
 const BUILT: &str = "built";
 const FAILED: &str = "failed";
 const BATTERY_LOW: &str = "battery-low";
+const STOPPED: &str = "stopped";
 
 fn background_rows(build: &BackgroundBuild) -> Vec<(String, String)> {
     let (state, why) = match &build.state {
@@ -329,6 +330,7 @@ fn background_rows(build: &BackgroundBuild) -> Vec<(String, String)> {
         BuildState::Built => (BUILT, None),
         BuildState::Failed { why } => (FAILED, Some(why.clone())),
         BuildState::BatteryLow => (BATTERY_LOW, None),
+        BuildState::Stopped => (STOPPED, None),
     };
     let rows = [
         (PLAN, Some(build.plan.clone())),
@@ -355,6 +357,7 @@ fn local_background(path: &Path) -> Result<Option<BackgroundBuild>> {
         BUILT => BuildState::Built,
         FAILED => BuildState::Failed { why: word(WHY)? },
         BATTERY_LOW => BuildState::BatteryLow,
+        STOPPED => BuildState::Stopped,
         other => bail!("The state {other:?} of the build is not known"),
     };
     Ok(Some(BackgroundBuild {

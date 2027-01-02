@@ -47,6 +47,35 @@ pub enum PowerWarning {
     Accepted,
 }
 
+/// What the person wants from now on, and what they know of it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BuildChange {
+    pub settings: BuildSettings,
+    pub warning: StopWarning,
+}
+
+/// What a person who turns `in_background` off has been told about the build that runs.
+///
+/// It is another type than [`PowerWarning`], so that neither can be given for the other. Where
+/// nothing would be stopped it means nothing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum StopWarning {
+    /// Nothing. Root refuses with [`BuildRuns`](crate::refusals::NotSaved::BuildRuns) where the
+    /// person has to be warned first.
+    NotShown,
+    /// The warning was shown after such a refusal, and the person goes on.
+    Accepted,
+}
+
+/// What is kept from now on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BuildsSaved {
+    pub settings: BuildSettings,
+    /// The background build that ran was told to end. What became of it is in
+    /// [`UpdateState::background`](crate::overview::UpdateState::background), a moment later.
+    pub stops: bool,
+}
+
 /// The build that the computer began by itself last.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BackgroundBuild {
@@ -66,4 +95,7 @@ pub enum BuildState {
     Failed { why: String },
     /// It was stopped because the battery became low. It is begun again on mains power.
     BatteryLow,
+    /// The person turned `in_background` off while it ran. It is begun again when they turn
+    /// that on.
+    Stopped,
 }

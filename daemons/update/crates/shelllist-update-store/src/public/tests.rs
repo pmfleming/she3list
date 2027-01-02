@@ -151,6 +151,7 @@ fn what_became_of_a_build_by_itself_comes_back_in_the_same_words() {
         BuildState::Built,
         BuildState::Failed { why },
         BuildState::BatteryLow,
+        BuildState::Stopped,
     ] {
         let build = BackgroundBuild {
             plan: "0123456789abcdef".into(),

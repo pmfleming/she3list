@@ -18,6 +18,8 @@ let
     StateDirectory = "nixos-delayed-updates-v2";
     # Above the worker's own 6 h deadline and its 2 s TERM grace.
     TimeoutStartSec = "6h 5min";
+    # Who turns it off stops it, and that is no failure.
+    SuccessExitStatus = 143;
   };
 in
 {

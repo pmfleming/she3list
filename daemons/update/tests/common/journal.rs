@@ -2,7 +2,7 @@
 use super::Fixture;
 use std::{
     io::{BufRead as _, BufReader},
-    process::{Child, Stdio},
+    process::{Child, ExitStatus, Stdio},
     sync::mpsc::{Receiver, channel},
     time::Duration,
 };
@@ -54,8 +54,21 @@ impl Running {
         }
     }
 
+    /// What systemd does to a unit that is stopped.
+    pub fn is_told_to_end(&self) {
+        let pid = nix::unistd::Pid::from_raw(i32::try_from(self.child.id()).unwrap());
+        nix::sys::signal::kill(pid, nix::sys::signal::Signal::SIGTERM).unwrap();
+    }
+
     /// Everything that it has said, when it has ended, and well.
-    pub async fn ends(mut self) -> Vec<String> {
+    pub async fn ends(self) -> Vec<String> {
+        let (status, said) = self.end().await;
+        assert!(status.success(), "{status}: {said:#?}");
+        said
+    }
+
+    /// How it has ended, and everything that it has said.
+    pub async fn end(mut self) -> (ExitStatus, Vec<String>) {
         let end = tokio::time::Instant::now() + PATIENCE;
         let status = loop {
             if let Some(status) = self.child.try_wait().unwrap() {
@@ -68,8 +81,7 @@ impl Running {
             tokio::time::sleep(Duration::from_millis(5)).await;
         };
         self.said.extend(self.lines.iter());
-        assert!(status.success(), "{status}: {:#?}", self.said);
-        self.said
+        (status, self.said)
     }
 }
 

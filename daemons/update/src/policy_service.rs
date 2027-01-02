@@ -21,7 +21,7 @@ use std::{path::Path, sync::Arc};
 use tokio::net::UnixStream;
 use update_api::{
     UpdatePolicy,
-    building::BuildSettings,
+    building::{BuildChange, BuildsSaved},
     params::{Pin, PolicyChange, PolicyParams},
     policy::{self, Handler},
     refusals::{NoPolicy, NotSaved},
@@ -286,11 +286,14 @@ impl Handler for Service {
         self.saves(move |config| update(config, change)).await
     }
 
-    async fn set_builds(&self, chosen: BuildSettings, _: Asker) -> Answer<BuildSettings, NotSaved> {
-        let saved = self.saves(move |config| crate::building::choose(config, chosen));
-        let saved = saved.await?;
+    async fn set_builds(&self, change: BuildChange, _: Asker) -> Answer<BuildsSaved, NotSaved> {
+        if !self.allowed {
+            return Err(Refused::Said(NotSaved::NotYours));
+        }
+        let saved = crate::building::change(&self.config, &self.runner, change).await;
+        let saved = saved.map_err(refusal)?;
         // What waits is begun now, and not when the next check has ended.
-        if saved.in_background
+        if saved.settings.in_background
             && let Err(error) = crate::building::begin_waiting(&self.runner).await
         {
             // It is saved all the same, and the next check starts it.
@@ -316,7 +319,7 @@ mod tests {
     use std::time::Duration;
     use update_api::{
         UpdatePolicy,
-        building::BuildSettings,
+        building::{BuildChange, BuildSettings, StopWarning},
         params::{Pin, PolicyChange, PolicyParams},
         policy::{Set, SetBuilds},
         refusals::{NoPolicy, NotSaved},
@@ -458,15 +461,19 @@ mod tests {
             in_background: true,
             on_battery: false,
         };
-        let refused = ask::<SetBuilds>(&somebody_else, chosen).await;
+        let change = BuildChange {
+            settings: chosen,
+            warning: StopWarning::NotShown,
+        };
+        let refused = ask::<SetBuilds>(&somebody_else, change).await;
         assert!(matches!(
             refused,
             Err(NoAnswer::Refused(Refused::Said(NotSaved::NotYours)))
         ));
         let now = || building::chosen(&config).unwrap();
         assert_eq!(now(), BuildSettings::default(), "both are off");
-        let saved = ask::<SetBuilds>(&config, chosen).await;
-        assert_eq!(saved.unwrap(), chosen);
+        let saved = ask::<SetBuilds>(&config, change).await;
+        assert_eq!(saved.unwrap().settings, chosen);
         assert_eq!(now(), chosen);
     }
 }

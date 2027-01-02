@@ -20,7 +20,7 @@ use std::{
 use update_api::{
     UpdateActions, UpdateObservations, UpdatePolicy,
     actions::Begin,
-    building::{BuildSettings, Power, PowerWarning},
+    building::{BuildChange, BuildSettings, Power, PowerWarning, StopWarning},
     observations::Builds,
     params::Action,
     policy::{Set, SetBuilds},
@@ -30,11 +30,11 @@ use update_api::{
 const PATIENCE: Duration = Duration::from_secs(20);
 const OPENED_AGAIN: &str = "the ledger is opened again";
 const ACTIONS: &[&str] = &["admin", "action-service"];
-const POLICY: &[&str] = &["admin", "policy-service"];
+pub(super) const POLICY: &[&str] = &["admin", "policy-service"];
 const OBSERVATIONS: &[&str] = &["observation-reader"];
 
 /// As the unit does it: the connection is the first descriptor and the second.
-fn start(f: &Fixture, program: &[&str]) -> (UnixStream, Child) {
+pub(super) fn start(f: &Fixture, program: &[&str]) -> (UnixStream, Child) {
     let (ours, theirs) = UnixStream::pair().unwrap();
     let [first, more @ ..] = program else {
         unreachable!()
@@ -47,12 +47,12 @@ fn start(f: &Fixture, program: &[&str]) -> (UnixStream, Child) {
     (ours, command.spawn().unwrap())
 }
 
-fn over<D: Daemon>(daemon: D, stream: UnixStream) -> BlockingCaller<D> {
+pub(super) fn over<D: Daemon>(daemon: D, stream: UnixStream) -> BlockingCaller<D> {
     BlockingCaller::over(daemon, stream, PATIENCE).unwrap()
 }
 
 /// It ends by itself, and well.
-fn ends(mut child: Child) {
+pub(super) fn ends(mut child: Child) {
     let end = Instant::now() + PATIENCE;
     while Instant::now() < end {
         if let Some(status) = child.try_wait().unwrap() {
@@ -69,6 +69,10 @@ const CHOSEN: BuildSettings = BuildSettings {
     in_background: false,
     on_battery: true,
 };
+const CHANGE: BuildChange = BuildChange {
+    settings: CHOSEN,
+    warning: StopWarning::NotShown,
+};
 
 #[tokio::test]
 async fn whose_system_it_is_is_answered_by_all_three_and_each_ends_with_its_caller() {
@@ -84,8 +88,8 @@ async fn whose_system_it_is_is_answered_by_all_three_and_each_ends_with_its_call
 
     let (stream, child) = start(&f, POLICY);
     let mut root = over(UpdatePolicy, stream);
-    let saved = root.call::<SetBuilds>(&CHOSEN, PATIENCE).unwrap();
-    assert_eq!(saved, CHOSEN);
+    let saved = root.call::<SetBuilds>(&CHANGE, PATIENCE).unwrap();
+    assert_eq!((saved.settings, saved.stops), (CHOSEN, false));
     drop(root);
     ends(child);
 
@@ -131,7 +135,7 @@ async fn somebody_else_begins_nothing_decides_nothing_and_may_read() {
         };
         assert_eq!(why, NotSaved::NotYours);
     };
-    not_yours(root.call::<SetBuilds>(&CHOSEN, PATIENCE).unwrap_err());
+    not_yours(root.call::<SetBuilds>(&CHANGE, PATIENCE).unwrap_err());
     // Whoever it is hears nothing about the packages either: this one is not configured.
     not_yours(root.call::<Set>(&Set::example(), PATIENCE).unwrap_err());
     assert!(!f.config.packages_directory().join("policy.json").exists());

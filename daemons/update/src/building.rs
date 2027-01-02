@@ -2,11 +2,23 @@
 use crate::{
     battery,
     config::Config,
+    fs,
     process::{CommandFailure, Runner},
 };
-use anyhow::{Context, Result};
-use std::sync::atomic::{AtomicBool, Ordering};
-use update_api::building::{Battery, BuildSettings, Power, PowerWarning};
+use anyhow::{Context, Result, ensure};
+use nix::fcntl::Flock;
+use shelllist_daemon_tokio::frames::say;
+use std::{
+    fs::File,
+    sync::atomic::{AtomicBool, Ordering},
+    time::{Duration, Instant},
+};
+use update_api::{
+    building::{
+        Battery, BuildChange, BuildSettings, BuildsSaved, Power, PowerWarning, StopWarning,
+    },
+    refusals::NotSaved,
+};
 
 /// Who wants a build.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -123,6 +135,79 @@ pub fn chosen(config: &Config) -> Result<BuildSettings> {
 pub fn choose(config: &Config, chosen: BuildSettings) -> Result<BuildSettings> {
     shelllist_update_store::public::choose_builds(&config.ledger(), chosen)?;
     self::chosen(config)
+}
+
+/// Held by the build that the computer began by itself, for as long as it runs. The kernel lets
+/// go of it with the process, however that ends.
+const RUNS: &str = "update/build-runs.lock";
+/// Held for the moment in which somebody decides whether there is such a build: by the build
+/// that begins, and by whoever turns it off. So no build begins between the look and the word.
+const DECIDES: &str = "update/build-decides.lock";
+/// Nobody decides for longer. It is less than the time that root has for an answer.
+const A_MOMENT: Duration = Duration::from_secs(1);
+
+/// Lets one decide at a time.
+pub fn decide(config: &Config) -> Result<Flock<File>> {
+    fs::private_directory(&config.state_directory.join("update"))?;
+    let end = Instant::now() + A_MOMENT;
+    loop {
+        if let Some(decides) = fs::lock(&config.state_directory.join(DECIDES), true)? {
+            return Ok(decides);
+        }
+        ensure!(
+            Instant::now() < end,
+            "somebody else decides about the builds"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// The build begins, if it is still chosen and none runs. It runs until the lock is dropped.
+pub fn begins(config: &Config) -> Result<Option<Flock<File>>> {
+    let _decides = decide(config)?;
+    if !chosen(config)?.in_background {
+        return Ok(None);
+    }
+    fs::lock(&config.state_directory.join(RUNS), true)
+}
+
+/// Keeps what the person wants from now on. To turn building in the background off stops the
+/// build that runs, and needs a warning first. An update that a person began is another thing:
+/// it holds nothing that is looked at here.
+pub async fn change(config: &Config, runner: &Runner, change: BuildChange) -> Result<BuildsSaved> {
+    let (decides, before, saved) = {
+        let config = config.clone();
+        tokio::task::spawn_blocking(move || keep(&config, change)).await??
+    };
+    if saved.stops
+        && let Err(error) = runner.run("systemctl", &["--no-block", "stop", UNIT]).await
+    {
+        choose(config, before)?;
+        let text = format!("the build goes on: {error:#}");
+        tracing::warn!(error = text, "building in the background stays on");
+        return Err(say(NotSaved::NotStopped, text));
+    }
+    drop(decides);
+    Ok(saved)
+}
+
+/// Writes it down, and says whether a build has to be stopped for it, and what was so before.
+/// The build reads it when it is stopped, and so knows why.
+fn keep(config: &Config, change: BuildChange) -> Result<(Flock<File>, BuildSettings, BuildsSaved)> {
+    let decides = decide(config).map_err(|error| say(NotSaved::Busy, format!("{error:#}")))?;
+    // What cannot be read is written anew. A build that runs was begun where it was on.
+    let before = chosen(config).unwrap_or(BuildSettings {
+        in_background: true,
+        ..change.settings
+    });
+    let turned_off = before.in_background && !change.settings.in_background;
+    let stops = turned_off && fs::lock(&config.state_directory.join(RUNS), true)?.is_none();
+    if stops && change.warning != StopWarning::Accepted {
+        let text = "a build in the background runs, and would be stopped";
+        return Err(say(NotSaved::BuildRuns, text));
+    }
+    let settings = choose(config, change.settings)?;
+    Ok((decides, before, BuildsSaved { settings, stops }))
 }
 
 /// The unit that builds what is pending. It is started whenever there could be something to

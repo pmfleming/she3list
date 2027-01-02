@@ -18,7 +18,7 @@ use shelllist_update_session::{Config, NotificationService, System, run};
 use tokio::{net::UnixListener, sync::oneshot, task::JoinHandle};
 use update_api::{
     UpdateActions, UpdateDaemon, UpdatePolicy, actions,
-    building::{BuildSettings, Power},
+    building::{BuildChange, BuildsSaved, Power},
     examples,
     params::{Action, BegunBy, PolicyChange},
     policy,
@@ -57,7 +57,7 @@ struct Policy(Arc<Root<Saved, NotSaved>>);
 #[derive(Debug, PartialEq)]
 enum Saved {
     Policy(PolicyChange),
-    Builds(BuildSettings),
+    Builds(BuildChange),
 }
 
 mod begins {
@@ -87,9 +87,9 @@ impl policy::Handler for Policy {
         self.0.heard(Saved::Policy(change))?;
         Ok(examples::package_policy())
     }
-    async fn set_builds(&self, chosen: BuildSettings, _: Asker) -> Answer<BuildSettings, NotSaved> {
-        self.0.heard(Saved::Builds(chosen))?;
-        Ok(chosen)
+    async fn set_builds(&self, change: BuildChange, _: Asker) -> Answer<BuildsSaved, NotSaved> {
+        self.0.heard(Saved::Builds(change))?;
+        Ok(examples::builds_saved())
     }
 }
 
@@ -222,9 +222,10 @@ async fn what_a_person_decides_is_saved_by_root_and_refused_in_its_words() -> Re
     let change = SetPackagePolicy::example();
     let saved = peer.call::<SetPackagePolicy>(&change).await?;
     assert_eq!(saved, Ok(examples::package_policy()));
-    let chosen = SetBuilds::example();
-    assert_eq!(peer.call::<SetBuilds>(&chosen).await?, Ok(chosen));
-    let asked = [Saved::Policy(change.clone()), Saved::Builds(chosen)];
+    let builds = SetBuilds::example();
+    let saved = peer.call::<SetBuilds>(&builds).await?;
+    assert_eq!(saved, Ok(examples::builds_saved()));
+    let asked = [Saved::Policy(change.clone()), Saved::Builds(builds)];
     assert_eq!(*saves.asked.lock().unwrap(), asked);
     for why in [
         NotSaved::Deploying,
@@ -234,12 +235,14 @@ async fn what_a_person_decides_is_saved_by_root_and_refused_in_its_words() -> Re
         NotSaved::SourceNotAllowed,
         NotSaved::NoSuchRelease,
         NotSaved::NothingInstalled,
+        NotSaved::BuildRuns,
+        NotSaved::NotStopped,
         NotSaved::NotYours,
     ] {
         saves.refuses(Refused::Said(why));
         let refused = peer.call::<SetPackagePolicy>(&change).await?;
         assert_eq!(refused, Err(Refused::Said(why)));
-        let refused = peer.call::<SetBuilds>(&chosen).await?;
+        let refused = peer.call::<SetBuilds>(&builds).await?;
         assert_eq!(refused, Err(Refused::Said(why)));
     }
     drop(peer);

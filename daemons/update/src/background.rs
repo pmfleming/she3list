@@ -70,8 +70,8 @@ async fn may_begin(config: &Config, runner: &Runner) -> Result<bool> {
 /// again by itself. One that was stopped is, also where nobody could write that down because
 /// the computer lost its power.
 ///
-/// It is in no lane and holds no lock while it builds. An update need not wait for it, and
-/// looks at everything again.
+/// It is in no lane, and no update waits for it: each looks at everything again. The one lock
+/// that it holds says that it runs, for who turns it off.
 pub async fn build(config: &Config, runner: &Runner) -> Result<()> {
     if !may_begin(config, runner).await? {
         return Ok(());
@@ -103,7 +103,7 @@ pub async fn build(config: &Config, runner: &Runner) -> Result<()> {
             eprintln!("This plan is not tried again by itself: {why}");
             true
         }
-        Some(BuildState::Begun | BuildState::BatteryLow) | None => false,
+        Some(BuildState::Begun | BuildState::BatteryLow | BuildState::Stopped) | None => false,
     };
     for old in std::fs::read_dir(&ahead)? {
         let old = old?;
@@ -121,6 +121,10 @@ pub async fn build(config: &Config, runner: &Runner) -> Result<()> {
     let say = |state| {
         let (plan, since) = (set.id.clone(), now());
         keep_background(&ledger, Some(&BackgroundBuild { plan, state, since }))
+    };
+    // Until the end of this function.
+    let Some(_runs) = building::begins(config)? else {
+        return Ok(());
     };
     say(BuildState::Begun)?;
     fs::private_directory(&directory)?;
@@ -140,7 +144,14 @@ pub async fn build(config: &Config, runner: &Runner) -> Result<()> {
     };
     std::fs::remove_dir_all(&directory)?;
     match error.downcast_ref() {
-        // It stays "begun": it was stopped and is tried again.
+        // The person has turned it off, which [`building::change`] writes down before it stops
+        // anything. Else it stays "begun": it is tried again.
+        Some(Interruption::Cancelled)
+            if building::chosen(config).is_ok_and(|it| !it.in_background) =>
+        {
+            eprintln!("Building in the background was turned off; the build is stopped");
+            say(BuildState::Stopped)
+        }
         Some(Interruption::Cancelled) => Err(error),
         Some(Interruption::BatteryLow) => say(BuildState::BatteryLow),
         Some(Interruption::TimedOut) | None => {

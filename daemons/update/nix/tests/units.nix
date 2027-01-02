@@ -62,7 +62,7 @@ pkgs.testers.runNixOSTest {
         machine.fail(f"test -e {begun}")
 
     with subtest("The policy unit writes the choice and the reader's unit reads it"):
-        t.assertIn("on_battery: true", ask("on-battery yes"))
+        t.assertIn("on_battery: true", ask("builds off on"))
         t.assertIn("on_battery: true", ask("builds", "guest"))
         machine.succeed(f"test -e {TSHM}")
 
@@ -94,8 +94,8 @@ pkgs.testers.runNixOSTest {
 
     with subtest("Another account begins nothing and decides nothing"):
         t.assertIn("NotYours", ask(f"press-warned {plan}", "another-admin"))
-        t.assertIn("NotYours", ask("on-battery no", "another-admin"))
-        for words in [f"press-warned {plan}", "on-battery no"]:
+        t.assertIn("NotYours", ask("builds off off", "another-admin"))
+        for words in [f"press-warned {plan}", "builds off off"]:
             machine.fail(f"runuser -u guest -- ${worker.testSupport}/bin/update-worker-ask-root {words}")
         t.assertIn("on_battery: true", ask("builds", "guest"))
         machine.fail(f"test -e {begun}")

@@ -453,6 +453,8 @@ mod tests {
             (Some(stopped(1)), 1),
             (Some(begun), 1),
             (Some(stopped(3)), 2),
+            // The person who stopped it needs no word of it.
+            (Some(build(BuildState::Stopped, 4)), 2),
         ] {
             // Each time another one, as after a start.
             let mut publisher = publisher(&shown, directory.path());

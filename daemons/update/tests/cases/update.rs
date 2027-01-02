@@ -8,7 +8,9 @@ use std::{fs, time::Duration};
 use update_api::{
     UpdateActions, UpdatePolicy,
     actions::Begin,
-    building::{BuildSettings, BuildState, Power, PowerWarning},
+    building::{
+        BuildChange, BuildSettings, BuildState, BuildsSaved, Power, PowerWarning, StopWarning,
+    },
     generations::JobSeen,
     params::Action,
     pending::AttemptOutcome,
@@ -676,7 +678,8 @@ async fn the_setting_begins_what_waits_when_it_is_turned_on() {
             on_battery,
         };
         let calls = f.calls().len();
-        assert_eq!(set_builds(&f, chosen).await.unwrap(), chosen);
+        let saved = set_builds(&f, chosen).await.unwrap();
+        assert_eq!((saved.settings, saved.stops), (chosen, false));
         f.calls().split_off(calls)
     };
     let started = [["--no-block", "start", building::UNIT]];
@@ -691,15 +694,19 @@ async fn the_setting_begins_what_waits_when_it_is_turned_on() {
 
 async fn set_builds(
     f: &Fixture,
-    chosen: BuildSettings,
-) -> Result<BuildSettings, NoAnswer<NotSaved>> {
+    settings: BuildSettings,
+) -> Result<BuildsSaved, NoAnswer<NotSaved>> {
+    let change = BuildChange {
+        settings,
+        warning: StopWarning::NotShown,
+    };
     let (ours, theirs) = tokio::net::UnixStream::pair().unwrap();
     let call = tokio::task::spawn_blocking(move || {
         let stream = theirs.into_std().unwrap();
         stream.set_nonblocking(false).unwrap();
         let long = Duration::from_secs(20);
         let mut root = BlockingCaller::over(UpdatePolicy, stream, long).unwrap();
-        root.call::<SetBuilds>(&chosen, long)
+        root.call::<SetBuilds>(&change, long)
     });
     let served = update_worker::policy_service::serve(&f.config, &f.runner, ours);
     served.await.unwrap();

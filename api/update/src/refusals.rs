@@ -71,6 +71,13 @@ pub enum NotSaved {
     /// installed.
     NoSuchRelease,
     NothingInstalled,
+    /// A background build runs, and turning `in_background` off would stop it. Show the
+    /// warning. Whoever goes on after it asks again, with
+    /// [`StopWarning::Accepted`](crate::building::StopWarning::Accepted). Until then
+    /// everything stays as it is.
+    BuildRuns,
+    /// The background build could not be stopped. It goes on, and the setting stays on.
+    NotStopped,
     /// This person is not the one whose system it is.
     NotYours,
     Worker(NoWorker),

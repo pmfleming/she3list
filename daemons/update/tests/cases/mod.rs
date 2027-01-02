@@ -26,6 +26,7 @@ mod system;
     reason = "the journals of root are JSON, as the owner decided"
 )]
 mod transaction;
+mod turned_off;
 #[expect(
     clippy::disallowed_macros,
     clippy::disallowed_methods,

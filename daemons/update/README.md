@@ -72,6 +72,24 @@ settings of the person change that. Both are off until somebody turns them on:
 `session::SetBuilds` changes them, for the person whose system it is, and `reader::Report` says
 what they are. Root keeps them in its ledger, as two words and not as JSON.
 
+**Who turns `in_background` off while the computer builds by itself is asked first**, because
+that stops the build. Root refuses with `NotSaved::BuildRuns` and changes nothing. The panel
+then says "This will stop the background build that is running.", with Continue and Cancel. It
+is a guard and not a save button: where no such build runs, the setting is off at once.
+Continue asks again with `StopWarning::Accepted`: root writes that it is off, tells systemd to
+stop the build, and answers with `stops`. Cancel asks nothing. Both are decided under one lock,
+which a build takes too before it begins, so none begins in between.
+
+| | |
+|---|---|
+| The build has ended before Continue | The setting is off, `stops` is false, and the build stays built |
+| systemd does not stop it | `NotSaved::NotStopped`, and the setting stays on |
+| An update that a person began | It is no build in the background: nobody is warned of it, and it is not stopped |
+| A build that waits for mains power | It has not begun, so there is no warning, and it does not begin |
+
+`StopWarning` and the `PowerWarning` of a press are two types: one is worth nothing for the
+other.
+
 [`may_build`](src/building.rs) is the one place that decides:
 
 | | On mains power | On battery, `on_battery` on | On battery, off | Nobody can say |
@@ -104,10 +122,14 @@ installation is never stopped for this.
 `nixos-update-build.service` begins what the computer builds by itself. It is started after
 each check, of the timer and by hand, also after one that failed in part: what the check did
 find is pending all the same. It is started by udev when mains power comes, by the
-start of UPower, and by root when `in_background` is turned on. Each time it asks `may_build`. What became of the last
-one is in the state of the session (`background`): begun, built, failed and why, or stopped for
-the battery. A plan that was built or failed is not built again by itself. One that was begun
-and has no end, because the computer went off, is.
+start of UPower, and by root when `in_background` is turned on. Each time it asks `may_build`.
+What became of the last one is in the state of the session (`background`): begun, built, failed
+and why, stopped for the battery (`battery-low`), or stopped by the person (`stopped`).
+
+**A plan that failed is not tried again by itself**: the next build by itself is that of another
+plan, and "Update" builds this one whenever it is pressed. One that was built is not built again
+either. One that the person stopped begins again when `in_background` is turned on again, and
+one that was begun and has no end, because the computer went off, begins again by itself.
 
 ### The JSON that is left
 
