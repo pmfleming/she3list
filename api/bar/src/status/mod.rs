@@ -2,7 +2,9 @@
 //! subject has a table of its own, and here is what they have in common.
 use serde::{Deserialize, Serialize};
 use shelllist_daemon_core::{
-    ExecutionMode, MethodPolicy, Sensitivity, api::Daemon, socket::Opening,
+    ExecutionMode, MethodPolicy, Sensitivity,
+    api::{Daemon, Watch},
+    socket::Opening,
 };
 
 pub mod audio;
@@ -55,6 +57,16 @@ pub struct Step {
 const READ: MethodPolicy =
     MethodPolicy::new(ExecutionMode::Read, Sensitivity::SensitiveRead, "bar");
 
+/// As much as all its streams may say, so that it never says less than they do.
+const SNAPSHOT: MethodPolicy = MethodPolicy {
+    result_bytes: media::MediaChanged::MOST_EVENT as usize
+        + audio::AudioChanged::MOST_EVENT as usize
+        + brightness::BrightnessChanged::MOST_EVENT as usize
+        + HardwareChanged::MOST_EVENT as usize
+        + theme::ThemeChanged::MOST_EVENT as usize,
+    ..READ
+};
+
 /// A change goes on when its caller goes away.
 const fn effect(domain: &'static str) -> MethodPolicy {
     MethodPolicy::new(ExecutionMode::Effect, Sensitivity::Effect, domain)
@@ -68,7 +80,7 @@ shelllist_daemon_core::declare_api! {
         /// For who wants to look once. Who watches a stream gets its state from there.
         Snapshot {
             name: "bar.snapshot", params: (), result: StatusSnapshot,
-            handler: snapshot, policy: READ, example: (),
+            handler: snapshot, policy: SNAPSHOT, example: (),
             result_example: examples::snapshot(),
         }
     }

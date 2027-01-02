@@ -390,3 +390,21 @@ async fn failed_manual_selection_restores_automation_and_external_selection_paus
     restarted.reconcile(&battery(25)).await.unwrap();
     assert_eq!(restarted.status.status, "active");
 }
+
+/// Every program may hold a profile, as often as it likes and for any reason.
+#[tokio::test]
+async fn what_programs_say_of_their_holds_always_fits_an_event() {
+    use bar_api::power::profile::PowerProfileChanged;
+    use shelllist_daemon_core::api::Watch as _;
+    let (_server, client, state) = fake_profiles().await;
+    let hold = |n| (n, "performance".to_owned(), "é".repeat(16 * 1024));
+    state.lock().unwrap().holds = (0..MOST_HOLDS + 1).map(hold).collect();
+    let read = read_raw_state(&client).await.unwrap();
+    assert_eq!(read.active_holds.len(), MOST_HOLDS as usize);
+    let store = StateStore::default();
+    store.update_power_profile(read).await;
+    let told = store.published::<PowerProfileChanged>().await;
+    PowerProfileChanged::write_state(&told).unwrap();
+    let holds = told.state.active_holds;
+    assert_eq!(holds[0].application_id.len(), MOST_TEXT as usize);
+}

@@ -6,6 +6,10 @@ All notable changes to bar-daemon are documented here. The project follows Keep 
 
 ### Changed
 
+- Give as much of `activity.queryRange` as one answer holds and count the rest in `left_out`, where a
+  large calendar had no answer at all. A snapshot has room for all that its streams may tell. Of
+  players, inhibitors and holds the most are told that an event holds, and their texts have a limit.
+
 - Speak typed messages on a binary socket in all five daemons, without JSON, and without names of
   their own on the bus. Old callers of their lines and of `org.laufan.BarStatusDaemon`,
   `org.laufan.BarPowerDaemon`, `org.laufan.BarActivityDaemon`, `org.laufan.BarNotificationDaemon` and

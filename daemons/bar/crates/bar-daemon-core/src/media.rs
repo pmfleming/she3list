@@ -14,8 +14,8 @@ use tokio::{
 use zbus::OwnedVariant;
 
 use bar_api::status::media::{
-    Action, Choice, MediaControlMode, MediaPlayer, MediaState, ModeRequest, NotChosen, NotOperated,
-    Operation, PlaybackStatus,
+    Action, Choice, MOST_ART, MOST_PLAYERS, MOST_TEXT, MediaControlMode, MediaPlayer, MediaState,
+    ModeRequest, NotChosen, NotOperated, Operation, PlaybackStatus,
 };
 use shelllist_daemon_core::{
     field_name,
@@ -26,6 +26,7 @@ use shelllist_daemon_tokio::frames::say;
 use crate::{
     activity::refusal::{Cause, check},
     state::StateStore,
+    text::cut,
     time::unix_ms as unix_time_ms,
 };
 
@@ -408,12 +409,27 @@ async fn refresh_players(
             .cmp(&b.identity.to_lowercase())
             .then(a.id.cmp(&b.id))
     });
+    keep_most(&mut players);
     enrichment.prepare(&mut players);
     if let Some(completed) = completed {
         enrichment.complete(completed, &mut players);
     }
     let players = players.into_iter().map(|found| found.player).collect();
     service.publish(store, players).await;
+}
+
+/// As many as are told. One that plays goes only when all of them do.
+fn keep_most(players: &mut Vec<Found>) {
+    let most = MOST_PLAYERS as usize;
+    if players.len() > most {
+        tracing::warn!(players = players.len(), most, "more players than are told");
+    }
+    while players.len() > most {
+        let idle = players
+            .iter()
+            .rposition(|it| it.player.playback_status != PlaybackStatus::Playing);
+        players.remove(idle.unwrap_or(most));
+    }
 }
 
 async fn read_in_time(connection: &zbus::Connection, name: &str) -> Result<Found> {
@@ -518,26 +534,31 @@ async fn read_player(connection: &zbus::Connection, name: &str) -> Result<Found>
         property_string(&metadata, "xesam:url"),
         property_string(&metadata, "xesam:contentType"),
     );
+    let text = |key| property_string(&metadata, key).unwrap_or_default();
+    // Half an address leads nowhere.
+    let art_url = text("mpris:artUrl");
+    let art_url = if art_url.len() > MOST_ART as usize {
+        ""
+    } else {
+        art_url
+    };
     let player = MediaPlayer {
         id: name.to_string(),
         looked_up: Vec::new(),
-        identity,
-        desktop_entry,
+        identity: cut(identity, MOST_TEXT),
+        desktop_entry: cut(desktop_entry, MOST_TEXT),
         content_type: source.content_type,
         content_type_source: source.content_type_source,
         source: source.source,
         control_mode: MediaControlMode::Automatic,
         playback_status: status_of(playback_status),
-        title: property_string(&metadata, "xesam:title")
-            .unwrap_or_default()
-            .into(),
-        artist: property_strings(&metadata, "xesam:artist").join(", "),
-        album: property_string(&metadata, "xesam:album")
-            .unwrap_or_default()
-            .into(),
-        art_url: property_string(&metadata, "mpris:artUrl")
-            .unwrap_or_default()
-            .into(),
+        title: cut(text("xesam:title").into(), MOST_TEXT),
+        artist: cut(
+            property_strings(&metadata, "xesam:artist").join(", "),
+            MOST_TEXT,
+        ),
+        album: cut(text("xesam:album").into(), MOST_TEXT),
+        art_url: art_url.into(),
         length_us,
         position_us,
         position_observed_at_unix_ms: unix_time_ms(),

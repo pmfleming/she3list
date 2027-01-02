@@ -36,6 +36,10 @@ pub struct PowerProfileAction {
     pub enabled: bool,
 }
 
+/// More of them are not told.
+pub const MOST_HOLDS: u32 = 1024;
+
+/// Its texts have at most [`MOST_TEXT`](super::MOST_TEXT) bytes.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct PowerProfileHold {
     pub application_id: String,

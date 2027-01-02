@@ -3,7 +3,7 @@
 use serde::{Deserialize, Serialize};
 use shelllist_daemon_core::{
     ExecutionMode, MethodPolicy, Sensitivity,
-    api::Daemon,
+    api::{Daemon, Watch},
     socket::{Never, Opening},
 };
 
@@ -68,6 +68,12 @@ pub struct ActivitySnapshot {
 
 const READ: MethodPolicy =
     MethodPolicy::new(ExecutionMode::Read, Sensitivity::SensitiveRead, "activity");
+/// As much as all its streams may say, so that it never says less than they do.
+const SNAPSHOT: MethodPolicy = MethodPolicy {
+    result_bytes: ActivityChanged::MOST_EVENT as usize
+        + location::TimezoneChanged::MOST_EVENT as usize,
+    ..READ
+};
 const EFFECT: MethodPolicy =
     MethodPolicy::new(ExecutionMode::Effect, Sensitivity::Effect, "activity");
 
@@ -79,7 +85,7 @@ shelllist_daemon_core::declare_api! {
         /// For who wants to look once. Who watches a stream gets its state from there.
         Snapshot {
             name: "activity.snapshot", params: (), result: ActivitySnapshot,
-            handler: snapshot, policy: READ, example: (),
+            handler: snapshot, policy: SNAPSHOT, example: (),
             result_example: examples::snapshot(),
         }
         /// Asks the calendars and the weather again. The answer is the state before they are

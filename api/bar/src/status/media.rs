@@ -5,6 +5,13 @@ use shelllist_daemon_core::MethodPolicy;
 use super::{effect, examples};
 use crate::published::Published;
 
+/// More players than that are not told. One that plays is never among those.
+pub const MOST_PLAYERS: u32 = 32;
+/// A longer title, or another text of a player, is cut there.
+pub const MOST_TEXT: u32 = 4096;
+/// A picture with a longer address is not told. The address can be the picture itself.
+pub const MOST_ART: u32 = 256 * 1024;
+
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct MediaState {
     pub available: bool,

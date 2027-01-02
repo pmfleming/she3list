@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 use shelllist_daemon_core::{
     ExecutionMode, MethodPolicy, Sensitivity,
-    api::{Daemon, StreamPolicy},
+    api::{Daemon, StreamPolicy, Watch},
     socket::Opening,
 };
 
@@ -70,8 +70,12 @@ pub(crate) const READ: MethodPolicy = MethodPolicy::new(
 /// Every display says its modes, and there can be saved profiles of 32 times 16 of them.
 pub(crate) const MOST_DISPLAYS: u32 = 4 * 1024 * 1024;
 
+/// As much as all its streams may say, so that it never says less than they do.
 const SNAPSHOT: MethodPolicy = MethodPolicy {
-    result_bytes: 2 * MOST_DISPLAYS as usize,
+    result_bytes: workspaces::WorkspacesChanged::MOST_EVENT as usize
+        + WorkAreaChanged::MOST_EVENT as usize
+        + PreferencesChanged::MOST_EVENT as usize
+        + displays::DisplaysChanged::MOST_EVENT as usize,
     ..READ
 };
 

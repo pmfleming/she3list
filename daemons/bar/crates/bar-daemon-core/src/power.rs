@@ -1,7 +1,10 @@
 use std::{collections::HashMap, sync::OnceLock, time::Duration};
 
 use anyhow::{Context, Result, bail};
-use bar_api::power::profile::NotSet;
+use bar_api::power::{
+    MOST_TEXT,
+    profile::{MOST_HOLDS, NotSet},
+};
 use futures::StreamExt;
 use shelllist_daemon_tokio::frames::say;
 use tokio::{
@@ -14,6 +17,7 @@ use crate::{
     model::{BatteryState, PowerProfile, PowerProfileAction, PowerProfileHold, PowerProfileState},
     state::StateStore,
     stream,
+    text::cut,
 };
 
 const BUS: &str = "org.freedesktop.UPower.PowerProfiles";
@@ -166,6 +170,7 @@ async fn read_raw_state(connection: &zbus::Connection) -> Result<PowerProfileSta
         .unwrap_or_default()
         .iter()
         .filter_map(parse_hold)
+        .take(MOST_HOLDS as usize)
         .collect();
     let mut state = PowerProfileState {
         available: true,
@@ -222,10 +227,11 @@ fn parse_action(values: &HashMap<String, OwnedVariant>) -> Option<PowerProfileAc
 }
 
 fn parse_hold(values: &HashMap<String, OwnedVariant>) -> Option<PowerProfileHold> {
+    let text = |key| property_string(values, key).map(|text| cut(text, MOST_TEXT));
     Some(PowerProfileHold {
-        application_id: property_string(values, "ApplicationId")?,
-        profile: property_string(values, "Profile")?,
-        reason: property_string(values, "Reason").unwrap_or_default(),
+        application_id: text("ApplicationId")?,
+        profile: text("Profile")?,
+        reason: text("Reason").unwrap_or_default(),
     })
 }
 

@@ -53,6 +53,9 @@ pub struct ActivityRange {
     pub busy_dates: Vec<String>,
     /// By the date, `YYYY-MM-DD`.
     pub days: BTreeMap<String, ActivityDay>,
+    /// How many items did not fit. They begin on the last day that has one here, or after it, and
+    /// who asks from that day on gets them. Only [`busy_dates`](Self::busy_dates) has their days.
+    pub left_out: u32,
     pub local_date: String,
 }
 

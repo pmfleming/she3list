@@ -664,61 +664,7 @@ impl ActivityService {
             zone: timezone,
         };
         let catalog = super::agenda::Catalog::new(items, &projection);
-        let items = &catalog.items;
-        let mut days = std::collections::BTreeMap::new();
-        let mut ids = BTreeSet::new();
-        for day in std::iter::successors(Some(range.first), |d| d.succ_opt())
-            .take_while(|d| *d <= range.last)
-        {
-            let mut membership = super::model::ActivityDay::default();
-            for item in catalog.on_day(day, projection.bounds(day)) {
-                ids.insert(item.id.clone());
-                match item.kind {
-                    super::agenda_store::model::ItemKind::Event => membership.event_ids.push(
-                        imported
-                            .get(&item.id)
-                            .map_or_else(|| item.id.clone(), |event| event.id.clone()),
-                    ),
-                    super::agenda_store::model::ItemKind::Task => {
-                        membership.todo_ids.push(item.id.clone())
-                    }
-                }
-            }
-            membership.event_ids.sort();
-            membership.todo_ids.sort();
-            days.insert(day.to_string(), membership);
-        }
-        let mut events = items
-            .iter()
-            .filter(|i| ids.contains(&i.id))
-            .filter_map(|i| {
-                if let Some(event) = imported.get(&i.id) {
-                    Some((*event).clone())
-                } else {
-                    super::agenda_adapter::legacy_event(i, &projection)
-                }
-            })
-            .collect::<Vec<_>>();
-        events.sort_by(chronological);
-        let todos = items
-            .iter()
-            .filter(|i| ids.contains(&i.id))
-            .filter_map(super::agenda_adapter::todo)
-            .collect::<Vec<_>>();
-        let busy_dates = days
-            .iter()
-            .filter(|(_, day)| !day.event_ids.is_empty() || !day.todo_ids.is_empty())
-            .map(|(date, _)| date.clone())
-            .collect();
-        Ok(ActivityRange {
-            from_unix_ms,
-            to_unix_ms,
-            events,
-            todos,
-            busy_dates,
-            days,
-            local_date: today.to_string(),
-        })
+        range.read(&catalog, &imported, &projection)
     }
 
     async fn publish_state(&self, error: Option<String>) {

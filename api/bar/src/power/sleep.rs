@@ -35,6 +35,10 @@ pub struct SleepOperation {
     pub error: Option<String>,
 }
 
+/// logind keeps no more of them either.
+pub const MOST_INHIBITORS: u32 = 8192;
+
+/// Its texts have at most [`MOST_TEXT`](super::MOST_TEXT) bytes.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct SleepInhibitor {
     pub what: String,

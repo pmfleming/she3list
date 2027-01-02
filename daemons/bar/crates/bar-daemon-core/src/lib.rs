@@ -40,6 +40,7 @@ mod sleep;
 mod sleep_policy;
 mod state;
 mod stream;
+mod text;
 mod theme;
 mod time;
 #[expect(

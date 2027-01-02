@@ -1,6 +1,10 @@
 use super::*;
 use crate::activity::refusal::refused;
-use shelllist_daemon_core::socket::{Refused, Unknown};
+use bar_api::status::media::MediaChanged;
+use shelllist_daemon_core::{
+    api::Watch as _,
+    socket::{Refused, Unknown},
+};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 #[derive(Default)]
@@ -315,4 +319,73 @@ async fn a_frozen_player_is_bounded_and_dropped() {
     .await
     .expect("a refresh never waits on a frozen player beyond its read budget");
     assert!(cache.is_empty());
+}
+
+/// Says more than anybody can want to read, as any program on the bus may.
+struct LoudPlayer;
+#[zbus::interface(name = "org.mpris.MediaPlayer2.Player")]
+impl LoudPlayer {
+    #[zbus(property)]
+    fn playback_status(&self) -> String {
+        "Playing".into()
+    }
+    #[zbus(property)]
+    fn metadata(&self) -> HashMap<String, OwnedVariant> {
+        let long =
+            |bytes: usize| OwnedVariant::try_from(zbus::Variant::from("é".repeat(bytes / 2)));
+        HashMap::from([
+            ("xesam:title".into(), long(1024 * 1024).unwrap()),
+            ("xesam:album".into(), long(1024 * 1024).unwrap()),
+            ("mpris:artUrl".into(), long(1024 * 1024).unwrap()),
+        ])
+    }
+}
+
+#[tokio::test]
+async fn what_players_say_always_fits_an_event() {
+    let (_server, connection) =
+        crate::test_support::dbus_peer(|builder| builder.serve_at(PATH, LoudPlayer))
+            .await
+            .unwrap();
+    let store = StateStore::default();
+    let service = MediaService::default();
+    let mut enrichment = enrichment::Enrichment::default();
+    let names: Vec<_> = (0..40).map(|n| format!("{PREFIX}loud{n}")).collect();
+    refresh_players(
+        &connection,
+        &store,
+        &service,
+        &names,
+        &mut BTreeMap::new(),
+        None,
+        &mut enrichment,
+        None,
+    )
+    .await;
+    let media = store.published::<MediaChanged>().await;
+    MediaChanged::write_state(&media).unwrap();
+    let players = media.state.players;
+    assert_eq!(players.len(), MOST_PLAYERS as usize);
+    assert_eq!(players[0].title.len(), MOST_TEXT as usize);
+    assert_eq!(players[0].art_url, "", "half an address leads nowhere");
+}
+
+#[test]
+fn a_player_that_plays_is_never_the_one_too_many() {
+    let found = |n: u32, playback_status| Found {
+        owner: String::new(),
+        player: MediaPlayer {
+            id: n.to_string(),
+            playback_status,
+            ..MediaPlayer::default()
+        },
+    };
+    let mut players: Vec<_> = (0..MOST_PLAYERS + 2)
+        .map(|n| found(n, PlaybackStatus::Paused))
+        .collect();
+    players.push(found(99, PlaybackStatus::Playing));
+    keep_most(&mut players);
+    assert_eq!(players.len(), MOST_PLAYERS as usize);
+    assert_eq!(players.last().unwrap().player.id, "99");
+    assert_eq!(players[0].player.id, "0");
 }

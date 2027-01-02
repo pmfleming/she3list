@@ -306,6 +306,7 @@ pub fn range() -> ActivityRange {
             },
         )]
         .into(),
+        left_out: 0,
         local_date: "2025-12-22".into(),
     }
 }

@@ -8,7 +8,7 @@
 use serde::{Deserialize, Serialize};
 use shelllist_daemon_core::{
     ExecutionMode, MethodPolicy, Sensitivity,
-    api::Daemon,
+    api::{Daemon, Watch},
     socket::{Never, Opening},
 };
 
@@ -97,7 +97,9 @@ shelllist_daemon_core::declare_api! {
 /// 200 notifications of the largest size, and each of them once more in a stack of popups.
 pub(crate) const MOST_ACTIVE: u32 = 64 * 1024 * 1024;
 
+/// As much as all its streams may say, so that it never says less than they do.
 const SNAPSHOT: MethodPolicy = MethodPolicy {
-    result_bytes: MOST_ACTIVE as usize,
+    result_bytes: active::NotificationActiveChanged::MOST_EVENT as usize
+        + settings::NotificationsChanged::MOST_EVENT as usize,
     ..READ
 };

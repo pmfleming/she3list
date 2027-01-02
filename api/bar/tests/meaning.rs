@@ -101,6 +101,116 @@ fn the_longest_history_fits_its_answer() {
     assert!(answer.length() < battery::BatteryHistory::MOST_ANSWER / 4);
 }
 
+/// A snapshot has all its streams at once, and each of them may be as large as its event.
+#[test]
+fn a_snapshot_has_room_for_the_largest_state_of_every_stream() {
+    macro_rules! room {
+        ($snapshot:ty: $($stream:ty),+) => {{
+            let streams = 0u64 $(+ u64::from(<$stream>::MOST_EVENT))+;
+            let most = u64::from(<$snapshot>::MOST_ANSWER);
+            assert!(most >= streams, "{}: {most} < {streams}", <$snapshot>::NAME);
+        }};
+    }
+    use bar_api::power;
+    room!(power::Snapshot: battery::BatteryChanged, profile::PowerProfileChanged,
+        sleep::PowerSleepChanged, sleep::SleepPolicyChanged);
+    room!(activity::Snapshot: activity::ActivityChanged, location::TimezoneChanged);
+    room!(notifications::Snapshot: NotificationActiveChanged, settings::NotificationsChanged);
+    room!(compositor::Snapshot: workspaces::WorkspacesChanged, compositor::WorkAreaChanged,
+        compositor::PreferencesChanged, DisplaysChanged);
+    room!(status::Snapshot: media::MediaChanged, audio::AudioChanged,
+        brightness::BrightnessChanged, status::HardwareChanged, theme::ThemeChanged);
+}
+
+/// Hyprland may say 16 MiB at once, and most of that can be the titles of windows.
+#[test]
+fn the_most_workspaces_fit_their_event_and_the_snapshot() {
+    let mut all = compositor::examples::snapshot();
+    let mut workspace = all.workspaces.state.workspaces[0].clone();
+    workspace.last_window_title = "x".repeat(15 * 1024);
+    all.workspaces.state.workspaces = vec![workspace; 1024];
+    let event = workspaces::WorkspacesChanged::write_state(&all.workspaces).unwrap();
+    assert!(event.length() > 15 * 1024 * 1024);
+    compositor::Snapshot::write_answer(&Ok(all)).unwrap();
+}
+
+/// Every player that is told, and each text of it as long as the daemon keeps one.
+#[test]
+fn the_most_players_fit_their_event() {
+    let x = |bytes: u32| "x".repeat(bytes as usize);
+    let mut state = status::examples::snapshot().media;
+    let player = media::MediaPlayer {
+        id: x(255),
+        identity: x(media::MOST_TEXT),
+        desktop_entry: x(media::MOST_TEXT),
+        title: x(media::MOST_TEXT),
+        artist: x(media::MOST_TEXT),
+        album: x(media::MOST_TEXT),
+        art_url: x(media::MOST_ART),
+        source: Some(media::MediaSource {
+            url: x(8192),
+            service: None,
+        }),
+        ..state.players[0].clone()
+    };
+    state.state.players = vec![player; media::MOST_PLAYERS as usize];
+    let event = media::MediaChanged::write_state(&state).unwrap();
+    assert!(event.length() < media::MediaChanged::MOST_EVENT);
+}
+
+/// As many as logind keeps, and each text as long as the daemon keeps one.
+#[test]
+fn what_programs_ask_of_the_power_daemon_fits_its_events() {
+    let text = "x".repeat(bar_api::power::MOST_TEXT as usize);
+    let mut all = examples::snapshot();
+    let inhibitor = sleep::SleepInhibitor {
+        what: text.clone(),
+        who: text.clone(),
+        why: text.clone(),
+        mode: "block".into(),
+        uid: u32::MAX,
+        pid: u32::MAX,
+    };
+    all.power_sleep.state.inhibitors = vec![inhibitor; sleep::MOST_INHIBITORS as usize];
+    let event = sleep::PowerSleepChanged::write_state(&all.power_sleep).unwrap();
+    assert!(event.length() < sleep::PowerSleepChanged::MOST_EVENT);
+    let hold = profile::PowerProfileHold {
+        application_id: text.clone(),
+        profile: text.clone(),
+        reason: text,
+    };
+    all.power_profile.state.active_holds = vec![hold; profile::MOST_HOLDS as usize];
+    let event = profile::PowerProfileChanged::write_state(&all.power_profile).unwrap();
+    assert!(event.length() < profile::PowerProfileChanged::MOST_EVENT / 4);
+}
+
+/// 100 entries, each with the longest texts that the daemon keeps. The notes are not in a list.
+#[test]
+fn the_longest_page_of_the_agenda_fits_its_answer() {
+    let x = |bytes| "x".repeat(bytes);
+    let mut page = agenda::List::result_example().unwrap();
+    let record = agenda::Summary {
+        id: x(512),
+        source_id: x(512),
+        source_uid: Some(x(512)),
+        title: x(4096),
+        event: Some(agenda::EventSummary {
+            status: x(128),
+            location: x(8192),
+        }),
+        task: Some(agenda::TaskSummary {
+            priority: 9,
+            status: x(128),
+            completed: true,
+            completed_unix_ms: Some(1),
+        }),
+        ..page.items[0].clone()
+    };
+    page.items = vec![record; 100];
+    let answer = agenda::List::write_answer(&Ok(page)).unwrap();
+    assert!(answer.length() < agenda::List::MOST_ANSWER / 8);
+}
+
 /// Who asks for a change and goes away does not stop it, and what the daemon only reads for
 /// somebody ends with him.
 #[test]
