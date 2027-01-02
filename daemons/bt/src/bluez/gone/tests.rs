@@ -79,9 +79,10 @@ fn the_word_of_one_bluez_does_not_count_for_another() {
                 // After the first look, and before the second one.
                 tokio::time::sleep(Duration::from_millis(3500)).await;
                 bluez.release_name("org.bluez").await.unwrap();
-                let next = made_up::serve(bus(), &radio).await;
+                let next = made_up::before_its_name(bus(), &radio).await;
                 let server = next.object_server();
                 server.remove::<made_up::Device, _>(&*path).await.unwrap();
+                next.request_name("org.bluez").await.unwrap();
                 tokio::time::sleep(Duration::from_secs(8)).await;
                 assert_eq!(store.secrets("device", &lantern).len(), 1);
             };

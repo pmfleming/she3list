@@ -601,6 +601,8 @@ async fn what_is_left_of_a_device_can_be_removed_by_a_person() {
     story.has_a_policy(&lantern).await;
     story.another_hand_removes(bluez::STUDY, LANTERN).await;
     story.until_state(|it| is_left_over(it, &lantern)).await;
+    // Time enough to write down what it wants.
+    tokio::time::sleep(Duration::from_secs(1)).await;
     story.begins_again().await;
     let now = story.until_state(|it| it.keyring == Keyring::Locked).await;
     let [left] = &now.left_over[..] else {
@@ -660,7 +662,7 @@ async fn a_list_that_is_lost_deletes_nothing() {
         assert!(story.knows_on_the_disk(&bell) && story.keeps_a_policy_of(&bell));
         if bluez_begins {
             story.bluez.release_name("org.bluez").await.unwrap();
-            let next = bluez::before_its_name(&story.bus, &story.radio).await;
+            let next = bluez::before_its_name(story.bus.builder(), &story.radio).await;
             story.bluez = next;
             story.another_hand_removes(bluez::STUDY, LANTERN).await;
             story.another_hand_removes(bluez::ATTIC, BELL).await;
@@ -709,7 +711,7 @@ async fn a_bluez_that_goes_takes_no_key_along() {
     story.another_hand_removes(bluez::STUDY, LANTERN).await;
     tokio::time::sleep(Duration::from_millis(2500)).await;
     story.bluez.release_name("org.bluez").await.unwrap();
-    story.bluez = bluez::before_its_name(&story.bus, &story.radio).await;
+    story.bluez = bluez::before_its_name(story.bus.builder(), &story.radio).await;
     story.another_hand_removes(bluez::STUDY, LANTERN).await;
     story.bluez.request_name("org.bluez").await.unwrap();
     story.until_state(|it| is_left_over(it, &lantern)).await;

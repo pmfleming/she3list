@@ -517,10 +517,9 @@ pub async fn start(bus: &Bus, radio: &Radio) -> Connection {
     serve(bus.builder(), radio).await
 }
 
-/// As [`start`]. It is not called `org.bluez` yet, and what it does not have then, it never had.
-#[allow(dead_code)] // Only the socket test does.
-pub async fn before_its_name(bus: &Bus, radio: &Radio) -> Connection {
-    with_objects(bus.builder(), radio).build().await.unwrap()
+/// As [`serve`]. It is not called `org.bluez` yet, and what it does not have then, it never had.
+pub async fn before_its_name(bus: zbus::connection::Builder<'_>, radio: &Radio) -> Connection {
+    with_objects(bus, radio).build().await.unwrap()
 }
 
 fn adapter(radio: &Radio, address: &'static str, alias: &str, powered: bool) -> Adapter {
