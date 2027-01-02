@@ -735,6 +735,7 @@ impl TimeWeather {
             it.help = Some(help);
             it.does = Some(keep);
             it.acts = true;
+            it.tab_keeps = true;
             it
         };
         let mut all = Vec::new();
@@ -1087,7 +1088,7 @@ impl TimeWeather {
             return self.let_go(held);
         }
         if let Some(bad) = self.model.typed.bad {
-            // Enter keeps a time, and these digits are none: they can be typed again.
+            // Enter and Tab keep a time, and these digits are none: they can be typed again.
             let why = self.voice().bad(bad);
             let says = self.say(why, Tone::Why);
             return vec![Act::Edit(id, true), says];
