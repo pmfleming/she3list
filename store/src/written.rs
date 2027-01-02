@@ -83,9 +83,8 @@ impl fmt::Display for Frame {
         // This is written after every commit, and to format each byte by itself takes longer
         // than to write the note.
         let mut digits = [0; 2 * HEAD];
-        for (two, byte) in digits.chunks_exact_mut(2).zip(self.head) {
-            two[0] = DIGITS[usize::from(byte >> 4)];
-            two[1] = DIGITS[usize::from(byte & 15)];
+        for (two, byte) in digits.as_chunks_mut().0.iter_mut().zip(self.head) {
+            *two = [byte >> 4, byte & 15].map(|digit| DIGITS[usize::from(digit)]);
         }
         write!(out, "{} ", self.at)?;
         out.write_str(str::from_utf8(&digits).map_err(|_| fmt::Error)?)
