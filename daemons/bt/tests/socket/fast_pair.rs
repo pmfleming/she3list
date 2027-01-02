@@ -229,6 +229,11 @@ fn is_there(it: &Snapshot, key: &str) -> bool {
     devices.any(|it| it.key == key && it.state.paired)
 }
 
+/// BlueZ does not have it any more, and the daemon says what it still has of it.
+fn is_left_over(it: &Snapshot, key: &str) -> bool {
+    it.left_over.iter().any(|it| it.key == key)
+}
+
 #[tokio::test]
 async fn a_device_and_its_key_go_together() {
     let mut story = Story::begins().await;
@@ -530,7 +535,7 @@ async fn a_device_of_which_nothing_is_known_waits_for_the_keyring() {
 }
 
 /// The key goes with its device, whoever removes that: at once, or as soon as the keyring is
-/// open. An adapter that is pulled out takes no key along: its devices come again with it.
+/// open.
 #[tokio::test]
 async fn a_device_that_another_hand_removes_takes_its_key_along() {
     let mut story = Story::begins().await;
@@ -551,16 +556,15 @@ async fn a_device_that_another_hand_removes_takes_its_key_along() {
         !story.knows_on_the_disk(&bell)
     })
     .await;
+    story.until_state(|it| !is_left_over(it, &bell)).await;
     assert!(story.knows_on_the_disk(&lantern));
     assert_eq!(store.secrets("device", &lantern).len(), 1);
 
     store.lock(&keyring, true).await;
     story.until_state(|it| it.keyring == Keyring::Locked).await;
     story.another_hand_removes(bluez::STUDY, LANTERN).await;
-    story.until_state(|it| !is_there(it, &lantern)).await;
-    // The next daemon knows it too.
-    story.begins_again().await;
-    story.until_state(|it| it.keyring == Keyring::Locked).await;
+    // Until the keyring opens, a person can see what it waits for.
+    story.until_state(|it| is_left_over(it, &lantern)).await;
     assert_eq!(store.secrets("device", &lantern).len(), 1);
     store.lock(&keyring, false).await;
     until("its key is deleted too", async || {
@@ -571,6 +575,7 @@ async fn a_device_that_another_hand_removes_takes_its_key_along() {
         !story.knows_on_the_disk(&lantern)
     })
     .await;
+    story.until_state(|it| it.left_over.is_empty()).await;
     assert_eq!((store.done("Unlock"), store.done("Prompt")), (0, 0));
 }
 
@@ -584,16 +589,21 @@ async fn an_adapter_that_is_pulled_out_takes_no_key_along() {
     story.until_state(|it| it.keyring == Keyring::Open).await;
     // In the order in which BlueZ does it.
     story.another_hand_removes(bluez::STUDY, LANTERN).await;
-    let server = story.bluez.object_server();
-    let pulled = server.remove::<bluez::Adapter, _>(bluez::STUDY).await;
-    pulled.unwrap();
+    bluez::study_goes(&story.bluez).await;
     story.until_state(|it| it.adapters.len() == 1).await;
     tokio::time::sleep(LONG).await;
     assert_eq!(store.secrets("device", &lantern).len(), 1);
+    assert!(story.state().await.left_over.is_empty());
     // It may come again with its adapter, and so it is not removed here either.
     let gone = ends(&mut story.caller, &lantern, DeviceOperation::Remove).await;
     assert_eq!(gone.stage, Stage::Failed(Fault::Said(Trouble::NotThere)));
     assert_eq!(store.secrets("device", &lantern).len(), 1);
+    // The adapter comes again without it. What was said before that is forgotten.
+    bluez::study_comes(&story.bluez, &story.radio).await;
+    story.until_state(|it| is_left_over(it, &lantern)).await;
+    tokio::time::sleep(LONG).await;
+    assert_eq!(store.secrets("device", &lantern).len(), 1);
+    assert!(is_left_over(&*story.state().await, &lantern));
 }
 
 impl Story {
@@ -616,34 +626,96 @@ impl Story {
     }
 }
 
-/// BlueZ does not know it any more, and the daemon still has something of it.
+/// It was removed while the keyring was locked, and the daemon that heard it is not there any
+/// more. The next one has only the list, and a list is no reason to delete a key. But it says what
+/// is left, and a person can remove that.
 #[tokio::test]
-async fn a_device_that_is_gone_can_still_be_removed() {
+async fn what_is_left_of_a_device_can_be_removed_by_a_person() {
     let mut story = Story::begins().await;
     let lantern = story.device(LANTERN).await;
     let store = Store::default();
     store.put(&[SCHEMA, ("device", &lantern)], &[4; 16]);
-    store.kept().locked = true;
-    let _keyring = store.serve(story.bus.builder()).await;
+    let keyring = store.serve(story.bus.builder()).await;
+    story.until_state(|it| it.keyring == Keyring::Open).await;
+    store.lock(&keyring, true).await;
     story.until_state(|it| it.keyring == Keyring::Locked).await;
     story.has_a_policy(&lantern).await;
     story.another_hand_removes(bluez::STUDY, LANTERN).await;
-    story.until_state(|it| !is_there(it, &lantern)).await;
+    story.until_state(|it| is_left_over(it, &lantern)).await;
+    story.begins_again().await;
+    let now = story.until_state(|it| it.keyring == Keyring::Locked).await;
+    let [left] = &now.left_over[..] else {
+        panic!("{:?}", now.left_over);
+    };
+    assert_eq!((&left.key, left.has_key), (&lantern, true));
+    assert_eq!(left.address, "02:00:00:00:00:01");
+    assert_eq!(left.icon.as_deref(), Some("audio-headset"));
+    assert!(now.adapters.iter().any(|it| it.key == left.adapter_key));
     let refused = ends(&mut story.caller, &lantern, DeviceOperation::Remove).await;
     let locked = Stage::Failed(Fault::Said(Trouble::KeyringLocked));
     assert_eq!(refused.stage, locked);
-    assert!(story.knows_on_the_disk(&lantern));
 
-    store.kept().items.clear();
-    store.kept().owner = Owner::TypesThePassword;
-    ask::<OpenKeyring>(&mut story.caller, &()).await;
+    store.lock(&keyring, false).await;
+    story.until_state(|it| it.keyring == Keyring::Open).await;
+    tokio::time::sleep(LONG).await;
+    assert_eq!(store.secrets("device", &lantern).len(), 1);
+    assert!(is_left_over(&*story.state().await, &lantern));
     let removed = ends(&mut story.caller, &lantern, DeviceOperation::Remove).await;
     assert_eq!(removed.stage, Stage::Completed);
+    assert!(!is_left_over(&removed.snapshot.unwrap(), &lantern));
+    assert!(store.secrets("device", &lantern).is_empty());
     assert!(!story.knows_on_the_disk(&lantern));
     assert!(!story.keeps_a_policy_of(&lantern));
     // Now there is nothing of it, and no such device.
     let gone = ends(&mut story.caller, &lantern, DeviceOperation::Remove).await;
     assert_eq!(gone.stage, Stage::Failed(Fault::Said(Trouble::NotThere)));
+}
+
+/// BlueZ has lost its list: it was cleared, or the system was installed anew and the home is the
+/// same, or another system has the same home. To the daemon these are one: it begins, or BlueZ
+/// does, and the list has less than the daemon remembers. Nobody has removed anything.
+#[tokio::test]
+async fn a_list_that_is_lost_deletes_nothing() {
+    let mut story = Story::begins().await;
+    let (lantern, bell) = (story.device(LANTERN).await, story.device(BELL).await);
+    let store = Store::default();
+    store.put(&[SCHEMA, ("device", &lantern)], &[4; 16]);
+    let _keyring = store.serve(story.bus.builder()).await;
+    story.until_state(|it| it.keyring == Keyring::Open).await;
+    story.has_a_policy(&bell).await;
+    // The daemon begins, and then BlueZ begins again beside a daemon that runs.
+    story.stops();
+    story.another_hand_removes(bluez::STUDY, LANTERN).await;
+    story.another_hand_removes(bluez::ATTIC, BELL).await;
+    story.begins_again().await;
+    for bluez_begins in [true, false] {
+        story.until_state(|it| it.keyring == Keyring::Open).await;
+        tokio::time::sleep(LONG).await;
+        let now = story.until_state(|it| it.left_over.len() == 2).await;
+        let has = |key: &str| {
+            let mut all = now.left_over.iter();
+            all.find(|it| it.key == key).unwrap().has_key
+        };
+        assert_eq!((has(&lantern), has(&bell)), (true, false));
+        assert_eq!(store.secrets("device", &lantern).len(), 1);
+        assert!(story.knows_on_the_disk(&bell) && story.keeps_a_policy_of(&bell));
+        if bluez_begins {
+            story.bluez.release_name("org.bluez").await.unwrap();
+            let next = bluez::before_its_name(&story.bus, &story.radio).await;
+            story.bluez = next;
+            story.another_hand_removes(bluez::STUDY, LANTERN).await;
+            story.another_hand_removes(bluez::ATTIC, BELL).await;
+            story.bluez.request_name("org.bluez").await.unwrap();
+        }
+    }
+    // A search finds it, and then does not any more. BlueZ says so, and had not paired it.
+    bluez::lantern_is_found(&story.bluez, &story.radio).await;
+    story.until_state(|it| !is_left_over(it, &lantern)).await;
+    story.another_hand_removes(bluez::STUDY, LANTERN).await;
+    story.until_state(|it| is_left_over(it, &lantern)).await;
+    tokio::time::sleep(LONG).await;
+    assert_eq!(store.secrets("device", &lantern).len(), 1);
+    assert!(is_left_over(&*story.state().await, &lantern));
 }
 
 /// Longer than the daemon takes to be sure that a device is gone.
@@ -666,9 +738,9 @@ async fn a_device_that_is_missing_for_a_moment_keeps_its_key() {
     assert_eq!(store.secrets("device", &lantern).len(), 1);
 }
 
-/// What one BlueZ does not have, and what the next one does not have yet, is not compared.
+/// BlueZ stops, and says before that its devices go. The next one does not have them.
 #[tokio::test]
-async fn a_bluez_that_goes_and_comes_back_takes_no_key_along() {
+async fn a_bluez_that_goes_takes_no_key_along() {
     let mut story = Story::begins().await;
     let lantern = story.device(LANTERN).await;
     let store = Store::default();
@@ -678,13 +750,13 @@ async fn a_bluez_that_goes_and_comes_back_takes_no_key_along() {
     story.another_hand_removes(bluez::STUDY, LANTERN).await;
     tokio::time::sleep(Duration::from_millis(2500)).await;
     story.bluez.release_name("org.bluez").await.unwrap();
-    story.bluez = bluez::start(&story.bus, &story.radio).await;
+    story.bluez = bluez::before_its_name(&story.bus, &story.radio).await;
     story.another_hand_removes(bluez::STUDY, LANTERN).await;
-    tokio::time::sleep(Duration::from_millis(2500)).await;
-    bluez::lantern_comes(&story.bluez, &story.radio).await;
-    story.until_state(|it| is_there(it, &lantern)).await;
+    story.bluez.request_name("org.bluez").await.unwrap();
+    story.until_state(|it| is_left_over(it, &lantern)).await;
     tokio::time::sleep(LONG).await;
     assert_eq!(store.secrets("device", &lantern).len(), 1);
+    assert!(is_left_over(&*story.state().await, &lantern));
 }
 
 /// It was removed and is paired again before the keyring could be asked to let go of its key.
@@ -699,8 +771,8 @@ async fn a_device_that_is_paired_again_while_the_keyring_is_locked_keeps_its_key
     store.lock(&keyring, true).await;
     story.until_state(|it| it.keyring == Keyring::Locked).await;
     story.another_hand_removes(bluez::STUDY, LANTERN).await;
-    story.until_state(|it| !is_there(it, &lantern)).await;
-    tokio::time::sleep(Duration::from_millis(1500)).await;
+    // Now it is certain that it was removed.
+    story.until_state(|it| is_left_over(it, &lantern)).await;
     bluez::lantern_comes(&story.bluez, &story.radio).await;
     story.until_state(|it| is_there(it, &lantern)).await;
     store.lock(&keyring, false).await;
@@ -709,9 +781,9 @@ async fn a_device_that_is_paired_again_while_the_keyring_is_locked_keeps_its_key
     assert_eq!(store.secrets("device", &lantern).len(), 1);
 }
 
-/// What was missing before an adapter came or went says nothing about what is missing after it.
+/// Its adapter was pulled out and put in again so soon that it is there at every look.
 #[tokio::test]
-async fn an_adapter_that_goes_and_comes_begins_the_comparison_again() {
+async fn an_adapter_that_goes_and_comes_takes_no_key_along() {
     let mut story = Story::begins().await;
     let lantern = story.device(LANTERN).await;
     let store = Store::default();
@@ -722,13 +794,10 @@ async fn an_adapter_that_goes_and_comes_begins_the_comparison_again() {
     // After the first look, and before the second one.
     tokio::time::sleep(Duration::from_millis(3500)).await;
     bluez::study_goes_and_comes(&story.bluez, &story.radio).await;
-    // After the second look, and before the third one.
-    tokio::time::sleep(Duration::from_millis(5000)).await;
-    assert_eq!(store.secrets("device", &lantern).len(), 1);
-    bluez::lantern_comes(&story.bluez, &story.radio).await;
-    story.until_state(|it| is_there(it, &lantern)).await;
+    story.until_state(|it| is_left_over(it, &lantern)).await;
     tokio::time::sleep(LONG).await;
     assert_eq!(store.secrets("device", &lantern).len(), 1);
+    assert!(is_left_over(&*story.state().await, &lantern));
 }
 
 /// The keyring is asked to let go of the key of a device that is gone, and takes too long. The

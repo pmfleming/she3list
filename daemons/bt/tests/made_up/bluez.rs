@@ -517,6 +517,12 @@ pub async fn start(bus: &Bus, radio: &Radio) -> Connection {
     serve(bus.builder(), radio).await
 }
 
+/// As [`start`]. It is not called `org.bluez` yet, and what it does not have then, it never had.
+#[allow(dead_code)] // Only the socket test does.
+pub async fn before_its_name(bus: &Bus, radio: &Radio) -> Connection {
+    with_objects(bus.builder(), radio).build().await.unwrap()
+}
+
 fn adapter(radio: &Radio, address: &'static str, alias: &str, powered: bool) -> Adapter {
     Adapter {
         held: radio.held.clone(),
@@ -535,13 +541,30 @@ fn adapter(radio: &Radio, address: &'static str, alias: &str, powered: bool) -> 
 /// The adapter of the study is pulled out and put in again.
 #[allow(dead_code)] // Only the socket test does.
 pub async fn study_goes_and_comes(bluez: &Connection, radio: &Radio) {
+    study_goes(bluez).await;
+    study_comes(bluez, radio).await;
+}
+
+pub async fn study_goes(bluez: &Connection) {
     let server = bluez.object_server();
     server.remove::<Adapter, _>(STUDY).await.unwrap();
+}
+
+pub async fn study_comes(bluez: &Connection, radio: &Radio) {
     let study = adapter(radio, "02:00:00:00:00:A0", "Study", true);
-    server.at(STUDY, study).await.unwrap();
+    let new = bluez.object_server().at(STUDY, study).await.unwrap();
+    assert!(new.is_none());
 }
 
 pub async fn serve(bus: zbus::connection::Builder<'_>, radio: &Radio) -> Connection {
+    let bluez = with_objects(bus, radio).name("org.bluez");
+    bluez.build().await.unwrap()
+}
+
+fn with_objects<'a>(
+    bus: zbus::connection::Builder<'a>,
+    radio: &Radio,
+) -> zbus::connection::Builder<'a> {
     let adapter = |address, alias, powered| adapter(radio, address, alias, powered);
     let lantern = device(STUDY, "01");
     let mut attic = adapter("02:00:00:00:00:A1", "Attic", false);
@@ -551,10 +574,10 @@ pub async fn serve(bus: zbus::connection::Builder<'_>, radio: &Radio) -> Connect
         .serve_at(STUDY, adapter("02:00:00:00:00:A0", "Study", true))
         .serve_at(ATTIC, attic)
         .serve_at(
-            lantern.as_str(),
+            lantern.clone(),
             Device::new(radio, "Paper Lantern", "audio-headset", true),
         )
-        .serve_at(lantern.as_str(), Battery(70))
+        .serve_at(lantern, Battery(70))
         .serve_at(
             device(STUDY, "02"),
             Device::new(radio, "Tin Keyboard", "input-keyboard", false),
@@ -567,10 +590,6 @@ pub async fn serve(bus: zbus::connection::Builder<'_>, radio: &Radio) -> Connect
             device(ATTIC, "04"),
             Device::new(radio, "Attic \"Bell\" é", "phone", true),
         )
-        .name("org.bluez")
-        .build()
-        .await
-        .unwrap()
 }
 
 /// The keyboard is there again, and nobody has paired it.
@@ -603,7 +622,17 @@ pub async fn many(bluez: &Connection, radio: &Radio) {
 /// The lantern is there again, paired.
 #[allow(dead_code)] // Only the socket test removes it.
 pub async fn lantern_comes(bluez: &Connection, radio: &Radio) {
-    let lantern = Device::new(radio, "Paper Lantern", "audio-headset", true);
+    lantern(bluez, radio, true).await;
+}
+
+/// A search finds it, and nobody has paired it.
+#[allow(dead_code)] // Only the socket test does.
+pub async fn lantern_is_found(bluez: &Connection, radio: &Radio) {
+    lantern(bluez, radio, false).await;
+}
+
+async fn lantern(bluez: &Connection, radio: &Radio, paired: bool) {
+    let lantern = Device::new(radio, "Paper Lantern", "audio-headset", paired);
     let server = bluez.object_server();
     let new = server.at(device(STUDY, "01"), lantern).await.unwrap();
     assert!(new.is_none());

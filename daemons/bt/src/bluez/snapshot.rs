@@ -33,7 +33,9 @@ pub(super) async fn build(backend: &BluezBackend) -> Result<Snapshot> {
         .await
         .retain(|_, cached| cache_entry_is_fresh(cached.observed_at_ms, now_ms));
     // One GetManagedObjects reply replaces per-adapter and per-device property reads.
-    let objects = objects::decode(&objects::fetch(&backend.system_bus).await?)?;
+    let objects = objects::fetch(&backend.system_bus).await?;
+    let there = objects::all_devices(&objects)?;
+    let objects = objects::decode(&objects)?;
     let mut snapshot = Snapshot::default();
     for objects::AdapterObjects { adapter, devices } in objects {
         backend
@@ -65,6 +67,12 @@ pub(super) async fn build(backend: &BluezBackend) -> Result<Snapshot> {
             device.identity.name.to_lowercase(),
         )
     });
+    // Not one of which the daemon is still finding out what has become of it.
+    snapshot.left_over = backend.identities.left_over(&there);
+    (snapshot.left_over).retain(|it| !backend.goings.is_uncertain(&it.key));
+    let left_over = |key: &str| snapshot.left_over.iter().any(|it| it.key == key);
+    // It was there a moment ago, and is told once.
+    (snapshot.devices).retain(|it| !left_over(&it.key));
     let powered = snapshot.adapters.iter().any(|adapter| adapter.powered);
     let switch = backend.radio_switch.as_ref();
     snapshot.radio = crate::rfkill::radio_state(switch, snapshot.adapters.len(), powered);
@@ -161,7 +169,9 @@ async fn device_snapshot(
         .is_some_and(|seen| seen.live(adapter.discovering));
     let present = state.connected || signal_live;
     let key = if state.paired {
-        backend.identities.promote_device(adapter_name, identity)
+        let key = backend.identities.promote_device(adapter_name, identity);
+        backend.goings.saw_paired(&key);
+        key
     } else {
         backend.identities.device_key(adapter_name, identity)
     };

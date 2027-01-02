@@ -1,36 +1,35 @@
-//! When a device is taken as gone, and when not.
+//! When a device is taken as removed, and when not.
 use std::time::Duration;
 
 use super::{
     super::{
-        BluezBackend,
+        BluezBackend, monitor,
         tests::{alone, bus, made_up, there},
     },
-    Look,
+    Look, When,
 };
 use crate::{backend::BluetoothBackend, keyring::made_up::Store};
 
-fn look(bluez: &str, adapters: u64, missing: &[&str]) -> Look {
-    Look {
-        bluez: bluez.into(),
-        adapters,
-        missing: missing.iter().map(ToString::to_string).collect(),
-    }
+fn when(bluez: &str, adapters: u64) -> When {
+    let bluez = bluez.into();
+    When { bluez, adapters }
 }
 
 #[test]
-fn only_what_is_missing_twice_under_the_same_circumstances_is_gone() {
-    let before = look(":1.5", 2, &["a", "b"]);
-    let both = before.and(&look(":1.5", 2, &["b", "c"]));
-    assert_eq!(both.into_iter().collect::<Vec<_>>(), ["b"]);
-    assert!(before.and(&look(":1.5", 2, &[])).is_empty());
+fn only_what_is_missing_under_the_same_circumstances_counts() {
+    let look = Look {
+        when: when(":1.5", 2),
+        missing: ["a".into()].into(),
+    };
+    assert!(look.has_missed("a", &when(":1.5", 2)));
+    assert!(!look.has_missed("b", &when(":1.5", 2)));
     // Another BlueZ, and an adapter that came or went.
-    assert!(before.and(&look(":1.6", 2, &["a", "b"])).is_empty());
-    assert!(before.and(&look(":1.5", 3, &["a", "b"])).is_empty());
+    assert!(!look.has_missed("a", &when(":1.6", 2)));
+    assert!(!look.has_missed("a", &when(":1.5", 3)));
 }
 
 /// That a key may be left is said of one that could not be deleted, and of nothing else. BlueZ
-/// does not answer here, and nobody has removed anything.
+/// has removed a device here, and does not answer any more.
 #[test]
 fn no_key_is_called_left_when_bluez_does_not_answer() {
     let Some(log) = alone(
@@ -39,8 +38,15 @@ fn no_key_is_called_left_when_bluez_does_not_answer() {
             let (bluez, _, backend, _state) = there().await;
             let store = Store::default();
             let _keyring = store.serve(bus()).await;
-            bluez.release_name("org.bluez").await.unwrap();
-            looks_after_keys(&backend, tokio::time::sleep(Duration::from_secs(3))).await;
+            let story = async {
+                let path = made_up::device(made_up::STUDY, "01");
+                let server = bluez.object_server();
+                server.remove::<made_up::Device, _>(path).await.unwrap();
+                tokio::time::sleep(Duration::from_millis(300)).await;
+                bluez.release_name("org.bluez").await.unwrap();
+                tokio::time::sleep(Duration::from_secs(3)).await;
+            };
+            looks_after_keys(&backend, story).await;
         },
     ) else {
         return;
@@ -51,11 +57,11 @@ fn no_key_is_called_left_when_bluez_does_not_answer() {
 }
 
 /// The daemon makes a new backend when BlueZ is another one. It may look before it knows, and
-/// what the one did not have and the other does not have yet is not compared then either.
+/// what the one said says nothing about the list of the other then either.
 #[test]
-fn two_looks_at_two_bluez_delete_no_key() {
+fn the_word_of_one_bluez_does_not_count_for_another() {
     alone(
-        "gone::tests::two_looks_at_two_bluez_delete_no_key",
+        "gone::tests::the_word_of_one_bluez_does_not_count_for_another",
         async || {
             let (bluez, radio, backend, _state) = there().await;
             let now = backend.snapshot().await.unwrap();
@@ -66,21 +72,17 @@ fn two_looks_at_two_bluez_delete_no_key() {
             let schema = "org.laufan.BluetoothDaemon.FastPairAccountKey";
             store.put(&[("xdg:schema", schema), ("device", &lantern)], &[4; 16]);
             let path = made_up::device(made_up::STUDY, "01");
-            let server = bluez.object_server();
-            server.remove::<made_up::Device, _>(&*path).await.unwrap();
             let _keyring = store.serve(bus()).await;
             let story = async {
+                let server = bluez.object_server();
+                server.remove::<made_up::Device, _>(&*path).await.unwrap();
                 // After the first look, and before the second one.
                 tokio::time::sleep(Duration::from_millis(3500)).await;
                 bluez.release_name("org.bluez").await.unwrap();
                 let next = made_up::serve(bus(), &radio).await;
                 let server = next.object_server();
                 server.remove::<made_up::Device, _>(&*path).await.unwrap();
-                // After the second look, and before the third one.
-                tokio::time::sleep(Duration::from_secs(5)).await;
-                assert_eq!(store.secrets("device", &lantern).len(), 1);
-                made_up::lantern_comes(&next, &radio).await;
-                tokio::time::sleep(Duration::from_secs(6)).await;
+                tokio::time::sleep(Duration::from_secs(8)).await;
                 assert_eq!(store.secrets("device", &lantern).len(), 1);
             };
             looks_after_keys(&backend, story).await;
@@ -91,9 +93,11 @@ fn two_looks_at_two_bluez_delete_no_key() {
 /// As the daemon does it, and only this, until the end of `story`.
 async fn looks_after_keys(backend: &BluezBackend, story: impl Future<Output = ()>) {
     let session = bus().build().await.unwrap();
+    let watches = monitor::begin(backend).await.unwrap();
     tokio::select! {
         () = backend.keyring.watch(session) => {}
         () = super::run(backend) => {}
+        ended = monitor::run(backend, watches) => panic!("{ended:?}"),
         () = story => {}
     }
 }

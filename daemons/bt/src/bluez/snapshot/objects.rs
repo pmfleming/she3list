@@ -153,6 +153,16 @@ pub(in crate::bluez) fn device_connection(
     Some(connected.ok().flatten().unwrap_or(false))
 }
 
+/// The devices that are paired, each with the name of its adapter.
+pub(in crate::bluez) fn paired(objects: &ManagedObjects) -> impl Iterator<Item = (&str, Address)> {
+    let devices = objects.iter().filter(|(_, interfaces)| {
+        let device = interfaces.get(DEVICE_INTERFACE);
+        let paired = device.map(|it| Properties(it).optional::<bool>("Paired"));
+        matches!(paired, Some(Ok(Some(true))))
+    });
+    devices.filter_map(|(path, _)| device_path(path))
+}
+
 /// For the address of each adapter, the devices that BlueZ has there.
 pub(in crate::bluez) fn all_devices(
     objects: &ManagedObjects,

@@ -38,6 +38,28 @@ pub struct Snapshot {
     pub management: ManagementPolicy,
     pub adapters: Vec<Adapter>,
     pub devices: Vec<Device>,
+    /// Devices that were paired once and that BlueZ does not have any more, although it has their
+    /// adapter. They are in no other list.
+    pub left_over: Vec<LeftOver>,
+}
+
+/// What the daemon still has of a device that BlueZ does not have any more: it was removed while
+/// the daemon did not run, or BlueZ has lost its list, or the keyring did not let the key go yet.
+/// The daemon keeps it until the device is paired again, or until somebody removes it with
+/// [`Remove`](crate::params::DeviceOperation::Remove), which deletes the key too. Until then the
+/// daemon deletes nothing of it by itself, unless BlueZ said that the device was removed.
+///
+/// A device has no name here: its name is with BlueZ, and the daemon does not write it down.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LeftOver {
+    /// As [`Device::key`], for `Remove`. Nothing else can be done with it.
+    pub key: String,
+    pub adapter_key: String,
+    pub address: String,
+    pub icon: Option<String>,
+    pub device_type: String,
+    /// The keyring has an account key of Fast Pair for it, or may have one.
+    pub has_key: bool,
 }
 
 /// The Secret Service of the session, where the account keys of Fast Pair are. Without it

@@ -7,7 +7,7 @@ use futures::{
     StreamExt,
     stream::{AbortHandle, Abortable, BoxStream, SelectAll},
 };
-use std::{collections::HashMap, sync::atomic::Ordering, time::Duration};
+use std::{collections::HashMap, time::Duration};
 use tokio::time::Instant;
 
 enum Event {
@@ -104,6 +104,8 @@ impl Watches {
 
 /// When this returns, nothing that BlueZ says is missed any more. [`run`] hears it.
 pub(super) async fn begin(backend: &BluezBackend) -> Result<Watches> {
+    // First: of another BlueZ that comes before the end of this nothing counts.
+    let (bluez, objects) = super::snapshot::objects::ask(&backend.system_bus).await?;
     let mut watches = Watches::default();
     watches.insert(
         "disconnects".into(),
@@ -119,9 +121,9 @@ pub(super) async fn begin(backend: &BluezBackend) -> Result<Watches> {
     for name in backend.session.adapter_names().await? {
         watches.adapter(backend, &name).await?;
     }
-    // Nobody has watched until now.
-    backend.adapter_changes.fetch_add(1, Ordering::AcqRel);
-    backend.device_gone.notify_one();
+    let paired = super::snapshot::objects::paired(&objects);
+    let paired = paired.map(|(adapter, address)| backend.identities.device_key(adapter, address));
+    backend.goings.begin(bluez, paired.collect());
     Ok(watches)
 }
 
@@ -249,11 +251,11 @@ fn device_key(adapter: &str, address: Address) -> String {
 async fn handle_event(backend: &BluezBackend, watches: &mut Watches, event: Event) -> Result<()> {
     match event {
         Event::Session(SessionEvent::AdapterAdded(name)) => {
-            backend.adapter_changes.fetch_add(1, Ordering::AcqRel);
+            backend.goings.an_adapter_changed();
             watches.adapter(backend, &name).await?;
         }
         Event::Session(SessionEvent::AdapterRemoved(name)) => {
-            backend.adapter_changes.fetch_add(1, Ordering::AcqRel);
+            backend.goings.an_adapter_changed();
             backend.disconnects.lock().await.remove(&name, None);
             backend.link_signals.lock().await.invalidate(&name, None);
             watches.remove_adapter(&name);
@@ -267,7 +269,10 @@ async fn handle_event(backend: &BluezBackend, watches: &mut Watches, event: Even
             }
         }
         Event::Adapter(name, AdapterEvent::DeviceRemoved(address)) => {
-            reconcile_device(backend, watches, &name, address).await?;
+            if reconcile_device(backend, watches, &name, address).await? {
+                let device_key = backend.identities.device_key(&name, address);
+                backend.goings.heard_gone(&device_key);
+            }
         }
         Event::Device(adapter, address, DeviceEvent::PropertyChanged(property)) => {
             handle_property(backend, &adapter, address, property).await;
@@ -313,13 +318,13 @@ async fn record_disconnect(
 
 /// bluer ends a device stream, and reports `DeviceRemoved`, for any interface
 /// removed from the device path (Battery1 at disconnect, for example). Only a
-/// device BlueZ no longer exports loses its watch and disconnect history.
+/// device BlueZ no longer exports loses its watch and disconnect history. Gives whether it is one.
 async fn reconcile_device(
     backend: &BluezBackend,
     watches: &mut Watches,
     adapter: &str,
     address: Address,
-) -> Result<()> {
+) -> Result<bool> {
     let key = device_key(adapter, address);
     watches.remove(&key);
     // Subscribe before reading so a change after the read is still delivered.
@@ -334,7 +339,6 @@ async fn reconcile_device(
         watches.remove(&key);
     }
     if follow_up.forget_history {
-        backend.device_gone.notify_one();
         backend
             .disconnects
             .lock()
@@ -354,7 +358,7 @@ async fn reconcile_device(
     let device_key = backend.identities.device_key(adapter, address);
     // This line says which two names in the log are the same device.
     tracing::debug!(%device_key, peer = %peer(address), ?follow_up, "BlueZ device subscription reconciled");
-    Ok(())
+    Ok(follow_up.forget_history)
 }
 
 async fn record_discovered_device(backend: &BluezBackend, name: &str, address: Address) {
@@ -394,7 +398,8 @@ async fn handle_property(
         DeviceProperty::Paired(paired) => {
             if paired {
                 // At once: what is set for it may be saved before the next snapshot.
-                backend.identities.promote_device(adapter, address);
+                let device_key = backend.identities.promote_device(adapter, address);
+                backend.goings.saw_paired(&device_key);
             } else {
                 backend
                     .disconnects

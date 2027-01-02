@@ -117,12 +117,17 @@ impl Story {
         }
     }
 
-    /// The daemon is killed, and there is another one.
-    async fn begins_again(&mut self) {
+    /// The daemon is killed.
+    fn stops(&mut self) {
         drop(std::mem::replace(
             &mut self.daemon,
             Process(Command::new("true").spawn().unwrap()),
         ));
+    }
+
+    /// The daemon is killed, and there is another one.
+    async fn begins_again(&mut self) {
+        self.stops();
         self.daemon = Process(program(&self.bus, &self.home, "daemon").spawn().unwrap());
         self.caller = enters(&self.home).await;
         self.until_there().await;

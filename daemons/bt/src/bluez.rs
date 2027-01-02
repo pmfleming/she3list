@@ -110,10 +110,8 @@ pub struct BluezBackend {
     management: Arc<ManagementStore>,
     keyring: Arc<Keyring>,
     pairings: pairings::Pairings,
-    /// Somebody may have had BlueZ remove a device.
-    device_gone: tokio::sync::Notify,
-    /// How often an adapter came or went.
-    adapter_changes: std::sync::atomic::AtomicU64,
+    /// The devices that somebody else may have had BlueZ remove.
+    goings: gone::Goings,
     /// Held by every snapshot, from its question to BlueZ to what it remembers. Whoever removes
     /// a device waits for them: one from before would remember the device again.
     snapshots: tokio::sync::RwLock<()>,
@@ -204,8 +202,7 @@ impl BluezBackend {
             management,
             keyring,
             pairings: pairings::Pairings::default(),
-            device_gone: Default::default(),
-            adapter_changes: Default::default(),
+            goings: gone::Goings::default(),
             snapshots: tokio::sync::RwLock::default(),
             radio_switch: config.radio_switch.clone(),
             tasks: crate::task::TaskGroup::default(),
@@ -825,8 +822,10 @@ impl BluetoothBackend for BluezBackend {
         let gate = crate::task::device_gate(device_key);
         let _exclusive = gate.lock().await;
         self.pairings.settled(device_key).await;
-        if matches!(operation, DeviceOperation::Remove) && gone::is_gone(self, device_key).await? {
-            // Somebody else has removed it. What the daemon has of it goes in the same way.
+        if matches!(operation, DeviceOperation::Remove)
+            && gone::is_left_over(self, device_key).await?
+        {
+            // BlueZ does not have it any more. What the daemon has of it goes in the same way.
             self.keyring.forget(device_key).await?;
             return Ok(after(self.nothing_is_left_of(device_key).await));
         }
@@ -1066,7 +1065,7 @@ async fn adapter_key(adapter: &BluezAdapter) -> Result<String> {
     Ok(opaque_key("adapter", &address.to_string()))
 }
 
-fn opaque_key(kind: &str, identity: &str) -> String {
+pub(crate) fn opaque_key(kind: &str, identity: &str) -> String {
     let digest = Sha256::digest(identity.as_bytes());
     format!("{kind}-{}", hex::encode(&digest[..12]))
 }

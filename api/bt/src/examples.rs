@@ -185,6 +185,14 @@ pub fn snapshot() -> Snapshot {
             modalias: Some("usb:vFFFFp0001d0001".into()),
         }],
         devices: vec![device()],
+        left_over: vec![LeftOver {
+            key: "device-left-over".into(),
+            adapter_key: ADAPTER.into(),
+            address: "02:00:00:00:00:09".into(),
+            icon: Some("audio-headset".into()),
+            device_type: "Earbuds".into(),
+            has_key: true,
+        }],
     }
 }
 

@@ -10,10 +10,11 @@ use bluer::Address;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use bt_api::model::Battery;
+use bt_api::model::{Battery, LeftOver};
 
 use crate::{
     Config,
+    bluez::opaque_key,
     presentation::{presentation_component_order, presentation_components, presentation_type},
     state,
 };
@@ -75,6 +76,10 @@ struct RegistryFile {
     /// Those that have none. Of a remembered device that is in neither, nothing is known.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     without_account_key: BTreeSet<String>,
+    /// Those that BlueZ said are removed, and that are still remembered because of their key. Not
+    /// on the disk: the next daemon has not heard it.
+    #[serde(skip)]
+    removed: BTreeSet<String>,
 }
 
 /// Stable opaque device identities and remembered presentation metadata.
@@ -174,6 +179,8 @@ impl DeviceIdentityRegistry {
         let mut state = self.state();
         let identity = state.device_identity(adapter, address);
         let key = state.device_key(&identity);
+        // Whatever was said of it before.
+        state.removed.remove(&key);
         if state.ephemeral.remove(&identity).is_some() {
             state.devices.insert(identity, key.clone());
             // The key was made a moment ago, so the keyring has nothing under it.
@@ -211,15 +218,44 @@ impl DeviceIdentityRegistry {
     /// each adapter, its devices.
     pub(crate) fn missing(&self, there: &HashMap<String, HashSet<Address>>) -> BTreeSet<String> {
         let state = self.state();
-        let gone = state.devices.iter().filter(|(identity, _)| {
-            there.iter().any(|(adapter, devices)| {
-                let device = identity.strip_prefix(adapter.as_str());
-                let device = device.and_then(|it| it.strip_prefix(':'));
-                let device = device.and_then(|it| it.parse().ok());
-                device.is_some_and(|it| !devices.contains(&it))
+        let missing = state.missing(there).map(|it| it.key.to_owned());
+        missing.collect()
+    }
+
+    /// The same, with what is known of them.
+    pub(crate) fn left_over(&self, there: &HashMap<String, HashSet<Address>>) -> Vec<LeftOver> {
+        let state = self.state();
+        let mut all = state
+            .missing(there)
+            .map(|it| {
+                let looks = state.presentations.get(it.key);
+                LeftOver {
+                    key: it.key.into(),
+                    adapter_key: opaque_key("adapter", it.adapter),
+                    address: it.address.to_string(),
+                    icon: looks.and_then(|it| it.icon.clone()),
+                    device_type: looks
+                        .map_or("Bluetooth device", |it| it.device_type())
+                        .into(),
+                    has_key: state.key_note(it.key) != KeyNote::HasNone,
+                }
             })
-        });
-        gone.map(|(_, key)| key.clone()).collect()
+            .collect::<Vec<_>>();
+        all.sort_by(|left, right| left.key.cmp(&right.key));
+        all
+    }
+
+    /// BlueZ has said so. It stays remembered until [`Self::forget_device`], or until it is
+    /// paired again.
+    pub(crate) fn note_removed(&self, device_key: &str) {
+        let mut state = self.state();
+        if state.devices.values().any(|it| it == device_key) {
+            state.removed.insert(device_key.into());
+        }
+    }
+
+    pub(crate) fn removed(&self) -> BTreeSet<String> {
+        self.state().removed.clone()
     }
 
     /// Nothing is left of a device that was removed. If it comes again, it is another one.
@@ -228,6 +264,7 @@ impl DeviceIdentityRegistry {
         let known = state.devices.len();
         state.devices.retain(|_, key| key != device_key);
         state.ephemeral.retain(|_, (key, _)| key != device_key);
+        state.removed.remove(device_key);
         let changed = state.presentations.remove(device_key).is_some()
             | state.with_account_key.remove(device_key)
             | state.without_account_key.remove(device_key);
@@ -237,16 +274,7 @@ impl DeviceIdentityRegistry {
     /// Whether the keyring has an account key of this device, as far as the daemon knows: also
     /// while the keyring cannot be asked, and also after a restart.
     pub(crate) fn key_note(&self, device_key: &str) -> KeyNote {
-        let state = self.state();
-        if state.with_account_key.contains(device_key) {
-            return KeyNote::HasOne;
-        }
-        // One that is not remembered got its opaque key from this daemon.
-        let old = state.devices.values().any(|it| it == device_key);
-        if old && !state.without_account_key.contains(device_key) {
-            return KeyNote::NotKnown;
-        }
-        KeyNote::HasNone
+        self.state().key_note(device_key)
     }
 
     /// After [`Self::flush`] the next daemon knows it too.
@@ -289,12 +317,50 @@ impl DeviceIdentityRegistry {
                 with_account_key: state.with_account_key.clone(),
                 without_account_key: state.without_account_key.clone(),
                 ephemeral: HashMap::new(),
+                removed: BTreeSet::new(),
             });
         }
     }
 }
 
+struct Missing<'a> {
+    /// The address of its adapter.
+    adapter: &'a str,
+    address: Address,
+    key: &'a str,
+}
+
 impl RegistryFile {
+    fn key_note(&self, device_key: &str) -> KeyNote {
+        if self.with_account_key.contains(device_key) {
+            return KeyNote::HasOne;
+        }
+        // One that is not remembered got its opaque key from this daemon.
+        let old = self.devices.values().any(|it| it == device_key);
+        if old && !self.without_account_key.contains(device_key) {
+            return KeyNote::NotKnown;
+        }
+        KeyNote::HasNone
+    }
+
+    /// The remembered devices that are not `there`, although their adapter is.
+    fn missing<'a>(
+        &'a self,
+        there: &'a HashMap<String, HashSet<Address>>,
+    ) -> impl Iterator<Item = Missing<'a>> {
+        self.devices.iter().filter_map(|(identity, key)| {
+            there.iter().find_map(|(adapter, devices)| {
+                let address = identity.strip_prefix(adapter.as_str())?.strip_prefix(':')?;
+                let address = address.parse().ok()?;
+                (!devices.contains(&address)).then_some(Missing {
+                    adapter,
+                    address,
+                    key,
+                })
+            })
+        })
+    }
+
     /// Whether something is different then.
     fn note(&mut self, device_key: &str, note: KeyNote) -> bool {
         let (with, without) = (&mut self.with_account_key, &mut self.without_account_key);

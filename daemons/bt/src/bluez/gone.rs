@@ -1,17 +1,26 @@
 //! A device goes with all that the daemon has of it, its account key of Fast Pair too: also when
-//! somebody else has BlueZ remove the device, and also when nobody was there to see that.
+//! somebody else has BlueZ remove the device. But only on the word of BlueZ, which this daemon
+//! has to hear. What the daemon remembers and BlueZ does not list is no reason to delete
+//! anything: BlueZ may have lost its list. Such a device is told as left over, see
+//! [`bt_api::model::LeftOver`], and goes when a person asks for it.
 //!
-//! For this nothing is remembered but what is known anyway: which devices were paired, and what
-//! BlueZ has. A device that was paired, and that BlueZ does not have although it has its adapter,
-//! is taken as removed, but not at the first look: a list can be short for a moment, when BlueZ
-//! or an adapter comes or goes. It has to be missing twice, some seconds apart, with the same
-//! BlueZ and the same adapters. That is looked at whenever a device goes, whenever BlueZ is
-//! watched anew, and whenever the keyring opens or closes. Nobody sees such a device any more,
-//! and so nobody could ask for its removal.
-use std::{collections::BTreeSet, sync::atomic::Ordering, time::Duration};
+//! BlueZ says the same of its devices when their adapter is pulled out, and when it stops. So its
+//! word counts only if the device is still missing some seconds later, and once more some seconds
+//! after that, with the same BlueZ and without an adapter that came or went since. Otherwise it
+//! is forgotten. Once it counts, it is remembered until the keyring lets the key go, or until the
+//! device is paired again, but never on the disk: the next daemon has only the list.
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::{
+        Mutex, MutexGuard,
+        atomic::{AtomicU64, Ordering},
+    },
+    time::Duration,
+};
 
 use anyhow::Result;
 use bt_api::model::Keyring;
+use tokio::sync::Notify;
 
 use super::{BluezBackend, snapshot::objects};
 use crate::identity::KeyNote;
@@ -23,12 +32,19 @@ const BETWEEN: Duration = Duration::from_secs(5);
 /// After a key could not be deleted, or BlueZ did not answer.
 const AGAIN: Duration = Duration::from_secs(60);
 
-/// What BlueZ did not have at one moment, and which BlueZ that was.
-struct Look {
-    /// The owner of its name on the bus.
+/// Under which circumstances something was said or seen. What was not under the same says
+/// nothing together.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct When {
+    /// The owner of the name of BlueZ on the bus.
     bluez: String,
     /// How often an adapter had come or gone by then.
     adapters: u64,
+}
+
+/// What BlueZ did not have at one moment.
+struct Look {
+    when: When,
     /// Those that the daemon remembers and BlueZ does not have, although it has their adapter.
     missing: BTreeSet<String>,
 }
@@ -36,110 +52,211 @@ struct Look {
 impl Look {
     async fn at(backend: &BluezBackend) -> Result<Self> {
         // Before the question: what changes during it makes this look and the next one differ.
-        let adapters = backend.adapter_changes.load(Ordering::Acquire);
+        let adapters = backend.goings.adapters.load(Ordering::Acquire);
         let (bluez, objects) = objects::ask(&backend.system_bus).await?;
         let there = objects::all_devices(&objects)?;
         Ok(Self {
-            bluez,
-            adapters,
+            when: When { bluez, adapters },
             missing: backend.identities.missing(&there),
         })
     }
 
-    /// Those that are missing in both looks. Two that were not taken under the same circumstances
-    /// say nothing together.
-    fn and(&self, next: &Self) -> BTreeSet<String> {
-        if (&self.bluez, self.adapters) != (&next.bluez, next.adapters) {
-            return BTreeSet::new();
-        }
-        &self.missing & &next.missing
+    fn has_missed(&self, device_key: &str, when: &When) -> bool {
+        self.when == *when && self.missing.contains(device_key)
     }
 }
 
-/// What became of devices that are gone.
-enum Left {
-    Nothing,
-    /// It is not certain any more that they are gone.
-    LookAgain,
-    /// A key that could not be deleted, and its device with it.
-    AKey,
+/// What BlueZ has said of devices that go, as long as it is not certain what that means.
+#[derive(Default)]
+pub(super) struct Goings {
+    /// How often an adapter came or went.
+    adapters: AtomicU64,
+    heard: Mutex<Heard>,
+    announced: Notify,
+    /// It is certain of one more.
+    certain: Notify,
+}
+
+#[derive(Default)]
+struct Heard {
+    /// The one that is listened to, by its name on the bus.
+    bluez: String,
+    /// The devices that this one had paired at any time since. That another one goes says
+    /// nothing: BlueZ makes an object of everything that a search finds, and takes it away again,
+    /// also of a device whose pairing it has lost.
+    paired: BTreeSet<String>,
+    /// The devices that are gone by its word.
+    gone: BTreeMap<String, Gone>,
+    words: u64,
+}
+
+#[derive(Clone)]
+struct Gone {
+    when: When,
+    /// A device can go twice.
+    word: u64,
+}
+
+impl Goings {
+    /// From now on nothing is missed that `bluez` says. What was said before is forgotten.
+    pub(super) fn begin(&self, bluez: String, paired: BTreeSet<String>) {
+        self.an_adapter_changed();
+        *self.heard() = Heard {
+            bluez,
+            paired,
+            ..Heard::default()
+        };
+    }
+
+    pub(super) fn an_adapter_changed(&self) {
+        self.adapters.fetch_add(1, Ordering::AcqRel);
+    }
+
+    pub(super) fn saw_paired(&self, device_key: &str) {
+        let mut heard = self.heard();
+        if !heard.paired.contains(device_key) {
+            heard.paired.insert(device_key.into());
+        }
+    }
+
+    /// BlueZ has said so, and does not have it any more.
+    pub(super) fn heard_gone(&self, device_key: &str) {
+        let mut heard = self.heard();
+        if !heard.paired.contains(device_key) {
+            return;
+        }
+        heard.words += 1;
+        let gone = Gone {
+            when: When {
+                bluez: heard.bluez.clone(),
+                adapters: self.adapters.load(Ordering::Acquire),
+            },
+            word: heard.words,
+        };
+        heard.gone.insert(device_key.into(), gone);
+        self.announced.notify_one();
+    }
+
+    /// Whether the daemon is still finding out if the device was removed.
+    pub(super) fn is_uncertain(&self, device_key: &str) -> bool {
+        self.heard().gone.contains_key(device_key)
+    }
+
+    fn heard(&self) -> MutexGuard<'_, Heard> {
+        self.heard
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+    }
 }
 
 pub(super) async fn run(backend: &BluezBackend) {
-    let mut before: Option<Look> = None;
+    tokio::join!(finds_out(backend), forgets(backend));
+}
+
+/// Finds out of which devices the word of BlueZ counts.
+async fn finds_out(backend: &BluezBackend) {
+    let goings = &backend.goings;
     loop {
-        tokio::time::sleep(before.as_ref().map_or(SETTLE, |_| BETWEEN)).await;
+        while goings.heard().gone.is_empty() {
+            goings.announced.notified().await;
+        }
+        tokio::time::sleep(SETTLE).await;
+        let gone = goings.heard().gone.clone();
+        let looks = two_looks(backend).await;
+        if let Err(error) = &looks {
+            tracing::debug!(error = %format!("{error:#}"), "BlueZ was not asked which devices are gone");
+        }
+        for (device_key, said) in gone {
+            {
+                let mut heard = goings.heard();
+                // It came again and went again. That is another word, and has its own looks.
+                if (heard.gone.get(&device_key)).is_some_and(|it| it.word != said.word) {
+                    continue;
+                }
+                heard.gone.remove(&device_key);
+            }
+            let counts = looks.as_ref().is_ok_and(|looks| {
+                let mut looks = looks.iter();
+                looks.all(|it| it.has_missed(&device_key, &said.when))
+            });
+            tracing::debug!(%device_key, counts, "BlueZ has said that a device is gone");
+            if counts {
+                backend.identities.note_removed(&device_key);
+            }
+        }
+        goings.certain.notify_one();
+        let _ = backend.changes.send(());
+    }
+}
+
+async fn two_looks(backend: &BluezBackend) -> Result<[Look; 2]> {
+    let before = Look::at(backend).await?;
+    tokio::time::sleep(BETWEEN).await;
+    Ok([before, Look::at(backend).await?])
+}
+
+/// Forgets the devices that were removed, each as soon as its key can be deleted.
+async fn forgets(backend: &BluezBackend) {
+    loop {
         let open = backend.keyring.seen() == Keyring::Open;
-        let again = match Look::at(backend).await {
-            Ok(mut now) => {
-                // The key of one that has one is waited for, and the keyring says when it opens.
-                now.missing
-                    .retain(|it| open || backend.identities.key_note(it) != KeyNote::HasOne);
-                let gone = before.take().map(|it| it.and(&now)).unwrap_or_default();
-                let left = forget_them(backend, &now, &gone).await;
-                if matches!(left, Left::LookAgain) {
-                    continue;
-                }
-                if now.missing.len() > gone.len() {
-                    before = Some(now);
-                    continue;
-                }
-                open && matches!(left, Left::AKey)
+        let mut again = false;
+        for device_key in backend.identities.removed() {
+            // The key of one that has one is waited for, and the keyring says when it opens.
+            if open || backend.identities.key_note(&device_key) != KeyNote::HasOne {
+                again |= !forget(backend, &device_key, open).await;
             }
-            Err(error) => {
-                // Nothing is known of any device then, and whoever lists them says it.
-                tracing::debug!(error = %format!("{error:#}"), "BlueZ was not asked which devices are gone");
-                before = None;
-                true
-            }
-        };
+        }
         tokio::select! {
-            () = backend.device_gone.notified() => {}
+            () = backend.goings.certain.notified() => {}
             () = backend.keyring.becomes(!open) => {}
             () = tokio::time::sleep(AGAIN), if again => {}
         }
     }
 }
 
-async fn forget_them(backend: &BluezBackend, now: &Look, gone: &BTreeSet<String>) -> Left {
-    let mut left = Left::Nothing;
-    for device_key in gone {
-        let gate = crate::task::device_gate(device_key);
-        let _exclusive = gate.lock().await;
-        // It may have come again while somebody else had the gate.
-        let still = Look::at(backend).await;
-        if !still.is_ok_and(|it| now.and(&it).contains(device_key)) {
-            return Left::LookAgain;
-        }
-        let open = backend.keyring.seen() == Keyring::Open;
-        // The others are tried all the same.
-        if let Err(error) = backend.keyring.forget(device_key).await {
-            left = Left::AKey;
-            let error = format!("{error:#}");
-            if open {
-                tracing::warn!(%device_key, error, "a device is gone, and its key may still be in the keyring");
-            } else {
-                tracing::debug!(%device_key, error, "a device is gone, and waits for the keyring");
-            }
-            continue;
-        }
-        tracing::info!(%device_key, "a device was removed by somebody else; nothing of it is kept");
-        if let Err(error) = backend.nothing_is_left_of(device_key).await {
-            tracing::debug!(error = %format!("{error:#}"), "the state after that is not known");
+/// Whether it is done, or the keyring says when to try again.
+async fn forget(backend: &BluezBackend, device_key: &str, open: bool) -> bool {
+    let gate = crate::task::device_gate(device_key);
+    let _exclusive = gate.lock().await;
+    // It may have come again since, and if it is paired it was not removed.
+    match Look::at(backend).await {
+        Ok(now) if now.missing.contains(device_key) => {}
+        Ok(_) => return false,
+        Err(error) => {
+            tracing::debug!(error = %format!("{error:#}"), "BlueZ was not asked whether a device is still gone");
+            return false;
         }
     }
-    left
+    if !backend.identities.removed().contains(device_key) {
+        return true;
+    }
+    if let Err(error) = backend.keyring.forget(device_key).await {
+        let error = format!("{error:#}");
+        if open {
+            tracing::warn!(%device_key, error, "a device is gone, and its key may still be in the keyring");
+        } else {
+            tracing::debug!(%device_key, error, "a device is gone, and waits for the keyring");
+        }
+        return !open;
+    }
+    tracing::info!(%device_key, "a device was removed by somebody else; nothing of it is kept");
+    if let Err(error) = backend.nothing_is_left_of(device_key).await {
+        tracing::debug!(error = %format!("{error:#}"), "the state after that is not known");
+    }
+    let _ = backend.changes.send(());
+    true
 }
 
 /// Whether BlueZ does not have this device any more, by two looks. One is enough to see that it
-/// has it.
-pub(super) async fn is_gone(backend: &BluezBackend, device_key: &str) -> Result<bool> {
+/// has it. For a person who wants it removed, and so nobody has to have said anything.
+pub(super) async fn is_left_over(backend: &BluezBackend, device_key: &str) -> Result<bool> {
     let before = Look::at(backend).await?;
     if !before.missing.contains(device_key) {
         return Ok(false);
     }
     tokio::time::sleep(BETWEEN).await;
-    Ok(before.and(&Look::at(backend).await?).contains(device_key))
+    let now = Look::at(backend).await?;
+    Ok(now.has_missed(device_key, &before.when))
 }
 
 #[cfg(test)]
