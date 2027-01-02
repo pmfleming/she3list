@@ -259,24 +259,30 @@ async fn command_output(command: &mut Command) -> std::io::Result<std::process::
 }
 
 async fn hyprland_dispatch(lua: &str, legacy_dispatcher: &str, legacy_argument: &str) -> bool {
-    if dispatch_succeeded(command_output(program::command("hyprctl").args(["dispatch", lua])).await)
-    {
+    let Err(answer) = dispatched(&[lua]).await else {
         return true;
-    }
-    dispatch_succeeded(
-        command_output(program::command("hyprctl").args([
-            "dispatch",
-            legacy_dispatcher,
-            legacy_argument,
-        ]))
-        .await,
-    )
+    };
+    let Err(legacy_answer) = dispatched(&[legacy_dispatcher, legacy_argument]).await else {
+        return true;
+    };
+    tracing::warn!(
+        answer,
+        legacy_answer,
+        "Hyprland did not do {legacy_dispatcher}"
+    );
+    false
 }
 
-fn dispatch_succeeded(output: std::io::Result<std::process::Output>) -> bool {
-    output.is_ok_and(|value| {
-        value.status.success() && String::from_utf8_lossy(&value.stdout).trim() == "ok"
-    })
+/// What Hyprland said instead of doing it.
+async fn dispatched(arguments: &[&str]) -> Result<(), String> {
+    let mut command = program::command("hyprctl");
+    let output = command_output(command.arg("dispatch").args(arguments)).await;
+    let output = output.map_err(|error| error.to_string())?;
+    let answer = String::from_utf8_lossy(&output.stdout);
+    match answer.trim() {
+        "ok" if output.status.success() => Ok(()),
+        answer => Err(answer.to_owned()),
+    }
 }
 
 async fn paste_after_hidden(target: Target) {

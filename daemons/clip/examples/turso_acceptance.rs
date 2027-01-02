@@ -44,6 +44,7 @@ use std::{
 mod peer;
 
 const DEADLINE: Duration = Duration::from_secs(20);
+const LINES_OF_A_LOG: usize = 120;
 
 #[derive(Parser)]
 struct Args {
@@ -417,6 +418,57 @@ async fn connect_hyprland(sandbox: &mut Sandbox) -> Result<()> {
     }
 }
 
+/// What the compositor says of its keyboards and windows at the end, while it still runs.
+struct LastWords(Vec<Command>);
+
+impl LastWords {
+    fn of(sandbox: &Sandbox) -> Result<Self> {
+        let hyprctl = tool("hyprctl")?;
+        let log = File::create(sandbox.root.join("last-words.log"))?;
+        let ask = |what: &str| {
+            let mut command = sandbox.command(&sandbox.timeout);
+            command.arg("5").arg(&hyprctl).arg(what);
+            command.stdout(log.try_clone()?).stderr(log.try_clone()?);
+            Ok(command)
+        };
+        ["devices", "clients", "activewindow"]
+            .map(ask)
+            .into_iter()
+            .collect::<Result<_>>()
+            .map(Self)
+    }
+}
+
+impl Drop for LastWords {
+    fn drop(&mut self) {
+        for command in &mut self.0 {
+            let _ = command.status();
+        }
+    }
+}
+
+/// The end of every log, for whoever has only what this program prints.
+fn print_logs(root: &Path) -> Result<()> {
+    let mut logs = fs::read_dir(root)?
+        .map(|it| Ok(it?.path()))
+        .collect::<Result<Vec<_>>>()?;
+    logs.retain(|it| it.extension().is_some_and(|it| it == "log"));
+    logs.sort();
+    for log in logs {
+        let text = String::from_utf8_lossy(&fs::read(&log)?).into_owned();
+        let lines: Vec<_> = text.lines().collect();
+        let end = &lines[lines.len().saturating_sub(LINES_OF_A_LOG)..];
+        eprintln!(
+            "--- {} of {} lines of {}",
+            end.len(),
+            lines.len(),
+            log.display()
+        );
+        end.iter().for_each(|line| eprintln!("{line}"));
+    }
+    Ok(())
+}
+
 #[derive(Deserialize)]
 struct Monitor {
     name: String,
@@ -772,10 +824,12 @@ async fn rehearse(args: &Args, sandbox: &mut Sandbox) -> Result<()> {
     let compositor_binary = tool("Hyprland")?;
     let copy = tool("wl-copy")?;
     let paste = tool("wl-paste")?;
-    // An empty configuration lets the compositor choose its default output mode.
-    // No generated Lua configuration or executable scripts are needed.
+    // Nothing is set but that it tells what it does, so that a failure shows its cause. It
+    // chooses its default output mode, and no generated Lua configuration or executable
+    // scripts are needed.
     let config = sandbox.root.join("hyprland.conf");
-    fs::write(&config, "")?;
+    let tells = "debug:disable_logs = false\ndebug:enable_stdout_logs = true\n";
+    fs::write(&config, tells)?;
     sandbox
         .env
         .insert("AQ_DRM_DEVICES".into(), "/dev/null".into());
@@ -827,6 +881,7 @@ async fn rehearse(args: &Args, sandbox: &mut Sandbox) -> Result<()> {
         .insert("WAYLAND_DISPLAY".into(), display.clone());
 
     connect_hyprland(sandbox).await?;
+    let _last_words = LastWords::of(sandbox)?;
     prepare_output(sandbox).await?;
     sandbox
         .env
@@ -1192,6 +1247,7 @@ async fn main() -> Result<()> {
         );
     }
     if let Err(error) = result {
+        print_logs(&sandbox.root)?;
         bail!("acceptance failed: {error:#}");
     }
     println!("PASS Turso desktop acceptance");
