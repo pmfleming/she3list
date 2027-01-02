@@ -16,7 +16,8 @@ use crate::{
     },
     refusals::{NoRequest, NoScan, NoSound, NotBegun, NotSent, Trouble},
     requests::{
-        File, FileService, FileState, Operation, Prompts, Requests, Scan, ScanState, Stage,
+        File, FileService, FileState, Operation, Prompts, Requests, Scan, ScanState, ScansStopped,
+        Stage,
     },
 };
 
@@ -87,10 +88,10 @@ shelllist_daemon_core::declare_api! {
         /// Gives the searches as they ended. An adapter goes on while another search needs it.
         /// If BlueZ refuses, all of them go on and can be stopped again.
         StopScan {
-            name: "bluetooth.scan.stop", params: StopScanParams, result: Vec<Scan>,
+            name: "bluetooth.scan.stop", params: StopScanParams, result: ScansStopped,
             refuses: NoRequest, handler: stop_scan, policy: EFFECT,
             example: StopScanParams { request_id: Some("scan-1".into()) },
-            result_example: vec![examples::scan(ScanState::Cancelled)],
+            result_example: examples::scans_stopped(),
         }
         OperateAdapter {
             name: "bluetooth.adapter.operation", params: AdapterOperationParams, result: After,

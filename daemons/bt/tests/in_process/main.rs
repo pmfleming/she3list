@@ -361,7 +361,7 @@ fn a_search_that_was_just_ended_has_ended_too() {
             daemon.searches().await;
             world.radio.held.hold("StopDiscovery");
             let ended = ask::<StopScan>(&mut daemon.caller, &Stop::default()).await;
-            assert_eq!(ended[0].state, ScanState::Cancelled);
+            assert_eq!(ended.scans[0].state, ScanState::Cancelled);
             world.is_held("StopDiscovery").await;
             world.radio.held.answer_later("StopDiscovery");
             daemon.stop(&world).await;

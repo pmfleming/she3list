@@ -226,6 +226,7 @@ async fn lease_expiry_and_owner_loss_preserve_shared_adapters_until_the_last_sto
         assert_eq!(missing.unwrap_err(), ELSEWHERE);
         assert!(stopped_calls(&scanning).is_empty());
         let ended = scans.stop(None, "one").await.unwrap();
+        let ended = ended.scans;
         assert_eq!(ended.len(), 2);
         assert!(ended.iter().all(|it| it.state == ScanState::Cancelled));
         let both = told_to_stop(["adapter-1", "adapter-2"]);
@@ -275,7 +276,7 @@ async fn failed_scan_stop_is_reported_and_remains_retryable() {
             assert_eq!(going_on(&scans), std::slice::from_ref(&id));
             assert!(!steps.borrow().state.is_over());
             fail.store(false, Ordering::SeqCst);
-            assert_eq!(scans.stop(Some(&id), "owner").await.unwrap().len(), 1);
+            assert_eq!(scans.stop(Some(&id), "owner").await.unwrap().scans.len(), 1);
             assert_eq!(end_of(steps).await.state, ScanState::Cancelled);
         }
     }
@@ -308,11 +309,11 @@ async fn a_search_is_stopped_only_by_who_began_it() {
         assert_eq!(going_on(&scans), ids);
     }
     let one = scans.stop(Some(&ids[1]), "owner").await.unwrap();
-    assert_eq!(one[0].request_id, ids[1]);
+    assert_eq!(one.scans[0].request_id, ids[1]);
     assert_eq!(going_on(&scans), [&*ids[0], &ids[2], &ids[3]]);
 
     let rest = scans.stop(None, "owner").await.unwrap();
-    let rest: Vec<_> = rest.into_iter().map(|it| it.request_id).collect();
+    let rest: Vec<_> = rest.scans.into_iter().map(|it| it.request_id).collect();
     assert_eq!(rest, ids[2..]);
     assert_eq!(going_on(&scans), ids[..1]);
     assert!(stopped_calls(&scanning).is_empty());

@@ -18,7 +18,8 @@ pub struct Operation {
     pub device_key: String,
     pub kind: DeviceOperationKind,
     pub stage: Stage,
-    /// The state after it, once completed. `None` also then, if it could not be read.
+    /// The state after it, once completed. `None` also then, if it could not be read. In
+    /// [`Operations`] there is none: that is a list, and would have it with each of them.
     pub snapshot: Option<Arc<Snapshot>>,
 }
 
@@ -61,9 +62,17 @@ pub struct Scan {
     /// How long it goes on, counted from its begin.
     pub timeout_ms: u64,
     pub state: ScanState,
-    /// The state when it had begun, and the one after it. In [`Requests`] and in the list of
-    /// all searches there is none.
+    /// The state when it had begun, and the one after it. In a list of searches there is none.
     pub snapshot: Option<Arc<Snapshot>>,
+}
+
+/// Searches that were stopped.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ScansStopped {
+    /// As they ended.
+    pub scans: Vec<Scan>,
+    /// The state after that.
+    pub after: Arc<Snapshot>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

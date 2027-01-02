@@ -1,7 +1,8 @@
 //! What the methods take.
 //!
-//! A key must not be empty, here and everywhere. The daemon refuses a parameter that breaks a
-//! rule before it does anything.
+//! A key must not be empty nor longer than [`MOST_KEY_BYTES`](crate::MOST_KEY_BYTES), here and
+//! everywhere. A name has at most [`MOST_NAME_BYTES`](crate::MOST_NAME_BYTES) and no NUL. The
+//! daemon refuses a parameter that breaks a rule before it does anything.
 use serde::{Deserialize, Serialize};
 use shelllist_daemon_core::socket::Secret;
 

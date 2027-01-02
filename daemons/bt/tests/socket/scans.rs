@@ -65,11 +65,10 @@ async fn a_search_finds_devices_until_it_is_stopped() {
 
     let everything = params::StopScan::default();
     let stopped = ask::<StopScan>(&mut story.caller, &everything).await;
-    assert_eq!(stopped.len(), 1);
-    assert_eq!(stopped[0].request_id, scan.request_id);
-    assert_eq!(stopped[0].state, ScanState::Cancelled);
-    assert!(stopped[0].snapshot.is_some());
-    assert_eq!(told.state().await.unwrap(), stopped[0]);
+    assert_eq!(stopped.scans, [seen(&scan, ScanState::Cancelled)]);
+    let last = told.state().await.unwrap();
+    assert_eq!(seen(&last, last.state), stopped.scans[0]);
+    assert_eq!(last.snapshot, Some(stopped.after));
     assert_eq!(told.end().await.unwrap(), Ended::Finished);
     let listed = [seen(&scan, ScanState::Cancelled)];
     everybody.until(|it| *it == listed).await.unwrap();
@@ -109,7 +108,7 @@ async fn a_search_has_its_time_and_ends_with_its_connection() {
     let second = ask::<StartScan>(&mut story.caller, &long).await;
     assert_eq!((first.timeout_ms, second.timeout_ms), (60_000, 60_000));
     let stopped = ask::<StopScan>(&mut story.caller, &that(&first)).await;
-    assert_eq!(stopped[0].request_id, first.request_id);
+    assert_eq!(stopped.scans[0].request_id, first.request_id);
     let going = ask::<GetRequests>(&mut story.caller, &()).await.scans;
     assert!(
         going.contains(&seen(&second, ScanState::Searching)),

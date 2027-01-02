@@ -44,6 +44,7 @@ async fn an_operation_is_its_owners_from_its_begin_to_after_its_end() {
     let running = until(&mut steps, Stage::Connecting).await;
     assert_eq!(running.revision, 3);
     assert_eq!(c.of("owner").active, std::slice::from_ref(&running));
+    assert_eq!(running.snapshot, None);
 
     assert_eq!(stage(&c, id, "foreign"), Err(NOT_KNOWN));
     assert_eq!(c.of("foreign"), Operations::default());
@@ -148,6 +149,20 @@ async fn terminals_are_bounded_expire_and_do_not_release_other_active_work() {
     assert_eq!(stage(&c, &d, "owner"), Ok(Stage::Cancelled));
     assert_eq!(MAX_ENDED_OPERATIONS, 64);
     assert_eq!(TERMINAL_RETENTION, Duration::from_secs(300));
+}
+
+/// The list says what became of each. What the devices are then is with the operation itself.
+#[tokio::test]
+async fn a_list_of_operations_has_no_state_of_the_devices() {
+    let c = coordinator(true);
+    for _ in 0..3 {
+        let id = start(&c, "device", "owner").unwrap().request_id;
+        let mut steps = c.follow(&id, "owner").unwrap();
+        assert!(until(&mut steps, Stage::Completed).await.snapshot.is_some());
+    }
+    let recent = c.of("owner").recent;
+    assert_eq!(recent.len(), 3);
+    assert!(recent.iter().all(|it| it.snapshot.is_none()));
 }
 
 /// One caller cannot take all the room there is.

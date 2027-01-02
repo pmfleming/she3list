@@ -107,6 +107,12 @@ shelllist_daemon_core::on_socket! {
 pub const MAX_ENDED_OPERATIONS: usize = 64;
 pub const OPERATION_RETENTION_SECONDS: u64 = 300;
 
+/// The longest key of a device, an adapter, a profile or an endpoint. Those of the daemon are
+/// much shorter.
+pub const MOST_KEY_BYTES: usize = 128;
+/// The longest name that Bluetooth has.
+pub const MOST_NAME_BYTES: usize = 248;
+
 /// The daemon as a type: a connection to it takes its own methods and no others.
 #[derive(Debug, Clone, Copy)]
 pub struct BtDaemon;

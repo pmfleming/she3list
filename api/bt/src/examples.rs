@@ -277,6 +277,16 @@ pub fn scan(state: ScanState) -> Scan {
     }
 }
 
+pub fn scans_stopped() -> ScansStopped {
+    ScansStopped {
+        scans: vec![Scan {
+            snapshot: None,
+            ..scan(ScanState::Cancelled)
+        }],
+        after: Arc::new(snapshot()),
+    }
+}
+
 pub fn file(state: FileState) -> File {
     File {
         request_id: "obex-transfer-1".into(),
@@ -310,10 +320,14 @@ pub fn prompts() -> Prompts {
 }
 
 pub fn requests() -> Requests {
+    let listed = |stage| Operation {
+        snapshot: None,
+        ..operation(stage)
+    };
     Requests {
         operations: Operations {
-            active: vec![operation(Stage::WaitingForKeyring)],
-            recent: vec![operation(Stage::Failed(Fault::Failed { ticket: 8 }))],
+            active: vec![listed(Stage::WaitingForKeyring)],
+            recent: vec![listed(Stage::Failed(Fault::Failed { ticket: 8 }))],
         },
         scans: vec![scan(ScanState::Searching)],
         pairing: prompts(),

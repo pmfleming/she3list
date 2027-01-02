@@ -5,6 +5,7 @@
 use std::sync::Arc;
 
 use bt_api::{
+    MOST_KEY_BYTES, MOST_NAME_BYTES,
     audio::{DefaultSet, ProfileSet, Sound},
     bluetooth::{
         AdapterUpdated, After, AudioChanged, Changed, FileProgress, Files, Handler, OperateDevice,
@@ -17,7 +18,7 @@ use bt_api::{
         RequestParams, SetDefault, SetPowered, SetProfile, StopScan,
     },
     refusals::{NoRequest, NoScan, NoSound, NotBegun, NotSent, Trouble},
-    requests::{File, FileService, Operation, Requests, Scan},
+    requests::{File, FileService, Operation, Requests, Scan, ScansStopped},
 };
 use shelllist_daemon_core::{
     field_name,
@@ -40,9 +41,33 @@ fn filled<E>(field: FieldName, text: &str) -> Answer<(), E> {
     Ok(())
 }
 
+/// What is kept of a caller comes back in every state, and has to fit there.
+fn short<E>(field: FieldName, text: &str, least: u32, most: usize) -> Answer<(), E> {
+    if text.len() > most {
+        let most = u32::try_from(most).unwrap_or(u32::MAX);
+        return Err(invalid(field, Rule::Length { least, most }));
+    }
+    Ok(())
+}
+
+fn key<E>(field: FieldName, text: &str) -> Answer<(), E> {
+    filled(field.clone(), text)?;
+    short(field, text, 1, MOST_KEY_BYTES)
+}
+
+fn name<E>(field: FieldName, text: &str) -> Answer<(), E> {
+    filled(field.clone(), text)?;
+    short(field.clone(), text, 1, MOST_NAME_BYTES)?;
+    // BlueZ would get only what is before it.
+    if text.contains('\0') {
+        return Err(invalid(field, Rule::Form));
+    }
+    Ok(())
+}
+
 fn adapter_operation_is_valid<E>(operation: &AdapterOperation) -> Answer<(), E> {
     match operation {
-        AdapterOperation::SetAlias(alias) => filled(field_name!("operation.alias"), alias),
+        AdapterOperation::SetAlias(alias) => name(field_name!("operation.alias"), alias),
         _ => Ok(()),
     }
 }
@@ -50,7 +75,7 @@ fn adapter_operation_is_valid<E>(operation: &AdapterOperation) -> Answer<(), E> 
 fn device_operation_is_valid<E>(operation: &DeviceOperation) -> Answer<(), E> {
     let (field, key) = match operation {
         DeviceOperation::SetAlias(alias) => {
-            return filled(field_name!("operation.alias"), alias);
+            return name(field_name!("operation.alias"), alias);
         }
         DeviceOperation::Pair {
             fast_pair_anti_spoofing_public_key: key,
@@ -92,21 +117,21 @@ impl Handler for BluetoothDaemon {
 
     async fn set_powered(&self, params: SetPowered, _: Asker) -> Answer<After, Trouble> {
         let adapter = params.adapter_key.as_deref();
-        adapter.map_or(Ok(()), |key| filled(field_name!("adapter_key"), key))?;
+        adapter.map_or(Ok(()), |it| key(field_name!("adapter_key"), it))?;
         let changed = self.backend.set_powered(adapter, params.powered);
         self.change(async { changed.await.map_err(refusal) }).await
     }
 
     async fn start_scan(&self, params: params::StartScan, asker: Asker) -> Answer<Scan, NoScan> {
         let adapter = params.adapter_key.as_deref();
-        adapter.map_or(Ok(()), |key| filled(field_name!("adapter_key"), key))?;
+        adapter.map_or(Ok(()), |it| key(field_name!("adapter_key"), it))?;
         let scan = self.scans.start(params, owner(&asker));
         let scan = self.change(scan).await?;
         asker.follow::<StartScan>(&scan.request_id);
         Ok(scan)
     }
 
-    async fn stop_scan(&self, params: StopScan, asker: Asker) -> Answer<Vec<Scan>, NoRequest> {
+    async fn stop_scan(&self, params: StopScan, asker: Asker) -> Answer<ScansStopped, NoRequest> {
         let stopped = self.scans.stop(params.request_id.as_deref(), owner(&asker));
         self.change(stopped).await
     }
@@ -116,7 +141,7 @@ impl Handler for BluetoothDaemon {
         params: AdapterOperationParams,
         _: Asker,
     ) -> Answer<After, Trouble> {
-        filled(field_name!("key"), &params.key)?;
+        key(field_name!("key"), &params.key)?;
         adapter_operation_is_valid(&params.operation)?;
         adapter::single(Arc::clone(&self.backend), &self.stopping, params).await
     }
@@ -126,12 +151,12 @@ impl Handler for BluetoothDaemon {
         params: AdapterUpdate,
         _: Asker,
     ) -> Answer<AdapterUpdated, Never> {
-        filled(field_name!("key"), &params.key)?;
+        key(field_name!("key"), &params.key)?;
         if params.changes == params::AdapterChanges::default() {
             return Err(invalid(field_name!("changes"), Rule::Empty));
         }
         let alias = params.changes.alias.as_deref();
-        alias.map_or(Ok(()), |alias| filled(field_name!("changes.alias"), alias))?;
+        alias.map_or(Ok(()), |it| name(field_name!("changes.alias"), it))?;
         adapter::update(Arc::clone(&self.backend), &self.stopping, params).await
     }
 
@@ -140,6 +165,14 @@ impl Handler for BluetoothDaemon {
         change: ManagementChange,
         _: Asker,
     ) -> Answer<After, Trouble> {
+        if let Some(adapter) = &change.preferred_adapter_key {
+            short(
+                field_name!("preferred_adapter_key"),
+                adapter,
+                0,
+                MOST_KEY_BYTES,
+            )?;
+        }
         let changed = self.backend.update_management(&change);
         self.change(async { changed.await.map_err(refusal) }).await
     }
@@ -149,9 +182,9 @@ impl Handler for BluetoothDaemon {
         params: DevicePolicyUpdate,
         _: Asker,
     ) -> Answer<After, Trouble> {
-        filled(field_name!("key"), &params.key)?;
+        key(field_name!("key"), &params.key)?;
         if let Some(Some(profile)) = &params.changes.preferred_audio_profile_key {
-            filled(field_name!("changes.preferred_audio_profile_key"), profile)?;
+            key(field_name!("changes.preferred_audio_profile_key"), profile)?;
         }
         let changed = self
             .backend
@@ -164,7 +197,7 @@ impl Handler for BluetoothDaemon {
         params: DeviceOperationParams,
         asker: Asker,
     ) -> Answer<Operation, NotBegun> {
-        filled(field_name!("key"), &params.key)?;
+        key(field_name!("key"), &params.key)?;
         device_operation_is_valid(&params.operation)?;
         let begun = self.operations.start(params, owner(&asker))?;
         asker.follow::<OperateDevice>(&begun.request_id);
@@ -199,7 +232,7 @@ impl Handler for BluetoothDaemon {
     }
 
     async fn send_file(&self, params: params::SendFile, asker: Asker) -> Answer<File, NotSent> {
-        filled(field_name!("device_key"), &params.device_key)?;
+        key(field_name!("device_key"), &params.device_key)?;
         filled(field_name!("path"), &params.path)?;
         let sent = self.obex.outgoing.start(params, owner(&asker));
         let sent = self.change(sent).await?;
@@ -225,8 +258,8 @@ impl Handler for BluetoothDaemon {
             profile_key,
             remember,
         } = params;
-        filled(field_name!("device_key"), &device_key)?;
-        filled(field_name!("profile_key"), &profile_key)?;
+        key(field_name!("device_key"), &device_key)?;
+        key(field_name!("profile_key"), &profile_key)?;
         let remember = remember.then(|| {
             let backend = Arc::clone(&self.backend);
             let (device, profile) = (device_key.clone(), profile_key.clone());
@@ -237,8 +270,8 @@ impl Handler for BluetoothDaemon {
     }
 
     async fn audio_set_default(&self, params: SetDefault, _: Asker) -> Answer<DefaultSet, NoSound> {
-        filled(field_name!("device_key"), &params.device_key)?;
-        filled(field_name!("endpoint_key"), &params.endpoint_key)?;
+        key(field_name!("device_key"), &params.device_key)?;
+        key(field_name!("endpoint_key"), &params.endpoint_key)?;
         let set = audio::set_default(&self.pairing, &params.device_key, &params.endpoint_key);
         self.change(set).await
     }

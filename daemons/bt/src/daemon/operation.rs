@@ -51,9 +51,12 @@ impl Running {
             operation.snapshot = after.map(Arc::new);
         });
     }
+}
 
-    fn now(&self) -> Operation {
-        self.steps.borrow().clone()
+fn listed(operation: &Operation) -> Operation {
+    Operation {
+        snapshot: None,
+        ..operation.clone()
     }
 }
 
@@ -113,21 +116,22 @@ impl OperationCoordinator {
         (state.active.iter().count(), state.recent.values().count())
     }
 
-    /// Those of one caller.
+    /// Those of one caller. The state of all devices is not in them: with each of them it would
+    /// be there again.
     pub(super) fn of(&self, owner: &str) -> Operations {
         let mut state = self.state();
         let State { active, recent } = &mut *state;
         let active = active
             .iter()
             .filter(|(_, it)| it.owner.as_deref() == Some(owner))
-            .map(|(id, it)| (id.clone(), it.value.now()));
+            .map(|(id, it)| (id.clone(), listed(&it.value.steps.borrow())));
         let mut active: Vec<_> = active.collect();
         active.sort_by(|a, b| a.0.cmp(&b.0));
         let recent = recent.values();
         let recent = recent.filter(|it| it.owner.as_deref() == Some(owner));
         Operations {
             active: active.into_iter().map(|(_, operation)| operation).collect(),
-            recent: recent.map(|it| it.last.borrow().clone()).collect(),
+            recent: recent.map(|it| listed(&it.last.borrow())).collect(),
         }
     }
 

@@ -15,7 +15,7 @@ use bt_api::{
     model::Snapshot,
     params::StartScan,
     refusals::{NoRequest, NoScan, Trouble},
-    requests::{Scan, ScanState},
+    requests::{Scan, ScanState, ScansStopped},
 };
 use shelllist_daemon_core::{
     RecentResults,
@@ -188,7 +188,7 @@ impl ScanCoordinator {
         &self,
         request_id: Option<&str>,
         owner: &str,
-    ) -> Answer<Vec<Scan>, NoRequest> {
+    ) -> Answer<ScansStopped, NoRequest> {
         let _transition = self.0.transition.lock().await;
         let (selected, adapters) = select(&self.0.state().active, |id, search| {
             search.owner == owner && request_id.is_none_or(|requested| requested == id)
@@ -210,10 +210,17 @@ impl ScanCoordinator {
             if let Some(search) = state.active.remove(id) {
                 search.worker.abort();
                 let after = Some(Arc::clone(&snapshot));
-                ended.push(self.0.end(&mut state, search, ScanState::Cancelled, after));
+                let scan = self.0.end(&mut state, search, ScanState::Cancelled, after);
+                ended.push(Scan {
+                    snapshot: None,
+                    ..scan
+                });
             }
         }
-        Ok(ended)
+        Ok(ScansStopped {
+            scans: ended,
+            after: snapshot,
+        })
     }
 }
 

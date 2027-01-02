@@ -6,8 +6,8 @@ use bt_api::{
     BtDaemon,
     audio::SoundSeen,
     bluetooth::{
-        AudioChanged, Changed, GetAudio, GetSnapshot, OperateAdapter, OperateDevice,
-        PairingPrompts, Power, SendFile, SetAudioDefault, SetAudioProfile, StartScan,
+        AudioChanged, Changed, GetAudio, GetRequests, GetSnapshot, OperateAdapter, OperateDevice,
+        PairingPrompts, Power, SendFile, SetAudioDefault, SetAudioProfile, StartScan, StopScan,
         UpdateDevicePolicy, UpdateManagement,
     },
     model::Seen,
@@ -264,4 +264,106 @@ async fn the_probe_of_bluez_prints_what_there_is() {
     assert!(text.contains("Adapter Study: on\n"), "{text}");
     assert!(text.contains("  Paper Lantern: paired"), "{text}");
     assert!(!text.contains("02:00"), "{text}");
+}
+
+/// As many devices as nobody has, and as many operations as are remembered: each says what
+/// became of it, and not all over again what the devices are.
+#[tokio::test]
+async fn the_list_of_all_that_is_under_way_fits() {
+    let mut story = Story::begins().await;
+    bluez::many(&story.bluez, &story.radio).await;
+    story.until_state(|it| it.devices.len() >= 200).await;
+    let now = story.state().await;
+    let paired = now.devices.iter().filter(|it| it.state.paired);
+    let keys: Vec<_> = paired.map(|it| it.key.clone()).collect();
+    for keys in keys[..bt_api::MAX_ENDED_OPERATIONS].chunks(8) {
+        let mut all = Vec::new();
+        for key in keys {
+            let trust = DeviceOperationParams {
+                key: key.clone(),
+                operation: DeviceOperation::SetTrusted(true),
+            };
+            let mut asked = story.caller.ask::<OperateDevice>(&trust).await.unwrap();
+            asked.answer().await.unwrap().unwrap();
+            all.push(asked);
+        }
+        for asked in all {
+            let over = |it: &Operation| it.stage.is_over();
+            let last = asked.then().until(over).await.unwrap();
+            assert!(last.snapshot.is_some());
+        }
+    }
+    let all = ask::<GetRequests>(&mut story.caller, &()).await.operations;
+    assert_eq!(all.recent.len(), bt_api::MAX_ENDED_OPERATIONS);
+    assert!(all.recent.iter().all(|it| it.stage == Stage::Completed));
+    assert!(all.recent.iter().all(|it| it.snapshot.is_none()));
+
+    // The same for searches.
+    for _ in 0..bt_api::MAX_ENDED_OPERATIONS {
+        let minute = params::StartScan {
+            timeout_ms: 60_000,
+            ..params::StartScan::default()
+        };
+        ask::<StartScan>(&mut story.caller, &minute).await;
+    }
+    let stopped = ask::<StopScan>(&mut story.caller, &params::StopScan::default()).await;
+    assert_eq!(stopped.scans.len(), bt_api::MAX_ENDED_OPERATIONS);
+    assert!(stopped.after.devices.len() >= 200);
+}
+
+/// What is kept of a caller's words is no longer than what the daemon itself would say.
+#[tokio::test]
+async fn a_key_or_a_name_that_is_too_long_is_not_kept() {
+    let mut story = Story::begins().await;
+    let lantern = story.device(LANTERN).await;
+    let long = "k".repeat(900_000);
+    let profile = DevicePolicyUpdate {
+        key: lantern.clone(),
+        changes: DevicePolicyChange {
+            preferred_audio_profile_key: Some(Some(long.clone())),
+            ..DevicePolicyChange::default()
+        },
+    };
+    let too_long = |field, least, most| Refused::Invalid {
+        field,
+        rule: Rule::Length { least, most },
+    };
+    let answer_to = answer::<UpdateDevicePolicy>(&mut story.caller, &profile).await;
+    let field = field_name!("changes.preferred_audio_profile_key");
+    assert_eq!(answer_to.unwrap_err(), too_long(field, 1, 128));
+    let preferred = ManagementChange {
+        preferred_adapter_key: Some(long.clone()),
+        ..ManagementChange::default()
+    };
+    let answer_to = answer::<UpdateManagement>(&mut story.caller, &preferred).await;
+    let field = field_name!("preferred_adapter_key");
+    assert_eq!(answer_to.unwrap_err(), too_long(field, 0, 128));
+    for (alias, rule) in [
+        (
+            "é".repeat(125),
+            Rule::Length {
+                least: 1,
+                most: 248,
+            },
+        ),
+        ("Lan\0tern".into(), Rule::Form),
+    ] {
+        let name = DeviceOperationParams {
+            key: lantern.clone(),
+            operation: DeviceOperation::SetAlias(alias.clone()),
+        };
+        let answer_to = answer::<OperateDevice>(&mut story.caller, &name).await;
+        let field = field_name!("operation.alias");
+        let wrong = Refused::Invalid { field, rule };
+        assert_eq!(answer_to.unwrap_err(), wrong.clone());
+        let name = AdapterOperationParams {
+            key: story.adapter(STUDY).await,
+            operation: AdapterOperation::SetAlias(alias),
+        };
+        let answer_to = answer::<OperateAdapter>(&mut story.caller, &name).await;
+        assert_eq!(
+            format!("{:?}", answer_to.unwrap_err()),
+            format!("{wrong:?}")
+        );
+    }
 }
