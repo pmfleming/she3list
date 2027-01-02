@@ -87,15 +87,20 @@ in
       ACTION=="add|change", SUBSYSTEM=="power_supply", ATTR{online}=="1", RUN+="${pkgs.systemd}/bin/systemctl start --no-block nixos-update-build.service"
     '';
     # Nothing is built on mains power before UPower says how the battery is, so it is there, and
-    # its start is another reason to look again. Where it is not, the unit begins all the same.
+    # when it has started that is another reason to look again. An attempt that fails is none:
+    # every question to UPower is one. Where a configuration turns it off, the unit begins all
+    # the same.
     services.upower.enable = lib.mkDefault true;
+    systemd.services.upower = lib.mkIf config.services.upower.enable {
+      # Without the sandbox of UPower, and never a reason for it to fail.
+      serviceConfig.ExecStartPost = "-+${pkgs.systemd}/bin/systemctl start --no-block nixos-update-build.service";
+    };
     systemd.services.nixos-update-build =
       build
       // {
         description = "Build the pending updates without installing them";
         wants = build.wants ++ [ "upower.service" ];
         after = build.after ++ [ "upower.service" ];
-        wantedBy = [ "upower.service" ];
         # A charger can come and go many times in a row.
         unitConfig.StartLimitIntervalSec = 0;
       };

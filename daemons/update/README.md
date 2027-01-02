@@ -69,8 +69,9 @@ settings of the person change that. Both are off until somebody turns them on:
 | `in_background` | What is pending is built after a check, and not installed. It waits for mains power and begins when that comes |
 | `on_battery` | Nothing waits for mains power, and "Update" gives no warning |
 
-`session::SetBuilds` changes them, for the person whose system it is, and `reader::Report` says
-what they are. Root keeps them in its ledger, as two words and not as JSON.
+`session::SetBuilds` changes them, for the person whose system it is. `UpdateState` says what
+they are, and so does `reader::Report`. Root keeps them in its ledger, as two words and not as
+JSON.
 
 **Who turns `in_background` off while the computer builds by itself is asked first**, because
 that stops the build. Root refuses with `NotSaved::BuildRuns` and changes nothing. The panel
@@ -83,13 +84,20 @@ which a build takes too before it begins, so none begins in between.
 | | |
 |---|---|
 | The build has ended before Continue | The setting is off, `stops` is false, and the build stays built |
-| systemd does not stop it | `NotSaved::NotStopped`, and the setting stays on |
-| Root's program is ended between the two, or its time is over | The setting is off, and whoever asks again has the build stopped, without another warning |
+| systemd does not take the stop | `NotSaved::NotStopped`, and the setting stays as it was |
+| Root's program is ended between the two, or its time is over, also while it asks systemd | The setting is off, and the answer is that nobody knows (`Unknown::Unconfirmed`), or there is none. Whoever asks again has the build stopped, without another warning |
+| A build was killed, or went with the power of the computer | It is no build that runs: who turns it off gets no warning, and `background` says `stopped` from then on |
 | An update that a person began | It is no build in the background: nobody is warned of it, and it is not stopped |
 | A build that waits for mains power | It has not begun, so there is no warning, and it does not begin |
 
 `StopWarning` and the `PowerWarning` of a press are two types: one is worth nothing for the
 other.
+
+**For the panel:** where `builds` says that `in_background` is off and `background` says `begun`,
+a stop is still owed, or the build is just ending. Both are in one answer, `UpdateState`, which
+`session::Refresh` gives and `session::Changed` tells to who watches. Whoever shows the switch
+asks again by itself then, with the `StopWarning::Accepted` that the person has given already:
+a switch that is off offers nothing to press. It does no harm where the build ends anyway.
 
 [`may_build`](src/building.rs) is the one place that decides:
 
@@ -105,12 +113,12 @@ UPower for whether the battery is low. Mains power counts only where UPower answ
 | | |
 |---|---|
 | "Update" | warns first, unless `on_battery` is on, and begins after the warning |
-| By itself | begins where `on_battery` is on. Else it waits for an answer, for ten minutes, and each start of UPower, each check and mains power when it comes let it look again |
+| By itself | begins where `on_battery` is on. Else it waits for an answer, for ten minutes, and UPower when it has started, each check and mains power when it comes let it look again |
 | A build that runs | goes on, by hand or by itself: only a low battery stops it, and nobody says that it is low. When UPower is back and says so, it is stopped |
 
 The journal says it once when nobody can say, and once when that is over. The report has it as
 `Power::Unknown` and `Battery::Unknown`. The module turns UPower on, and a configuration can
-turn it off again.
+turn it off again: then everything above is as without UPower.
 
 **A low battery** stops a build that runs on it, whoever began it and whatever was chosen, and
 none begins: a press is refused with `NotStarted::BatteryLow`, also after the warning. Low is
@@ -122,8 +130,9 @@ installation is never stopped for this.
 
 `nixos-update-build.service` begins what the computer builds by itself. It is started after
 each check, of the timer and by hand, also after one that failed in part: what the check did
-find is pending all the same. It is started by udev when mains power comes, by the
-start of UPower, and by root when `in_background` is turned on. Each time it asks `may_build`.
+find is pending all the same. It is started by udev when mains power comes, by UPower when that
+has started, and by root when `in_background` is turned on. An attempt to start UPower that
+fails starts nothing. Each time it asks `may_build`.
 What became of the last one is in the state of the session (`background`): begun, built, failed
 and why, stopped for the battery (`battery-low`), or stopped by the person (`stopped`).
 
