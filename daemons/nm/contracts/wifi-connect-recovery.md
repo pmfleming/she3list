@@ -13,7 +13,9 @@ cross-stream ordering clock. A new connection/owner must forget the old cursor.
   retained outcome using the same lock order as publication and teardown.
 - A known status is `Running { revision, last, .. }` or `Finished { revision, outcome }`.
   A connect that runs always has `last`, and `last` and `outcome` carry the same
-  revision. An `outcome` is `Connected`, `Failed` or `Cancelled`, never progress.
+  revision. An `outcome` is `Connected`, `Failed`, `Cancelled` or `Lost`, never progress.
+  `Lost` is a connect whose NetworkManager went away or began anew: nobody cancelled it, and
+  what became of it is not known. Who ends a connect first gives it its end.
 - Cancellation-requested/timed-out flags are control observations, not completion
   evidence or new lifecycle events. Cancellation intent is monotone. A read
   captured before Cancel cannot revoke it. Accepted task/admission lifetime still

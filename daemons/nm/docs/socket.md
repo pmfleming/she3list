@@ -115,6 +115,8 @@ With a key the daemon may try the best access point and one other of the same SS
 
 The steps are `AlreadyActive → SavedProfile → CreateProfile → Rescan → Verify`. One scan is allowed for a network that is not seen. A profile that the connect made is deleted when it fails. What counts as connected is the active connection that NetworkManager named, so an older connection that comes back is recognised as a failure at once. The SSID has to be exact; BSSID and access point are wishes that are logged, because NetworkManager may roam.
 
+A connect has one of four ends: `Connected`, `Failed`, `Cancelled` and `Lost`. `Lost` is one whose NetworkManager went away or began anew. Nobody cancelled it, and the daemon does not know what became of it: read how things are now, and ask the person before you connect again. Whoever ended a connect first gives it its end, so one that a person cancelled just before stays `Cancelled`. A wrong password that was found on the way is remembered whichever end it was, and the same one for the same network is refused with `RetryLater` for a while.
+
 Cancelling wakes what waits and asks NetworkManager to end the activation. Before that the daemon reads the profile of the active connection, and only if its SSID is exactly that of the cancelled connect does it end this one object. If NetworkManager has brought another connection back in the meantime, nothing is ended.
 
 `remember: false` makes a volatile profile that does not connect by itself, beside a saved one that is not touched. To forget a network is how a saved one goes away.

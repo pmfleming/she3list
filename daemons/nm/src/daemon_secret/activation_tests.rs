@@ -224,7 +224,7 @@ fn assert_activation_outcome(
             assert!(secrets.is_err());
         }
         "cancelled" => {
-            assert!(matches!(result, ConnectOutcome::Cancelled));
+            assert!(matches!(result, ConnectOutcome::Cancelled { .. }));
             assert!(secrets.is_err());
         }
         "no-frontend" => {

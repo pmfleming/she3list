@@ -318,7 +318,7 @@ impl Line {
             )? {
                 ConnectOutcome::Succeeded(result) => Ok(result),
                 ConnectOutcome::Failed { error, .. } => Err(anyhow!(error.message)),
-                ConnectOutcome::Cancelled => Err(anyhow!(CANCELLED)),
+                ConnectOutcome::Cancelled { .. } => Err(anyhow!(CANCELLED)),
             },
             |ConnectProgress { step, .. }| match step {
                 ConnectStep::Accepted | ConnectStep::Connecting { .. } => None,
@@ -332,6 +332,7 @@ impl Line {
         )?;
         print(&connected)
     }
+                ConnectStep::Lost => Some(Err(LOST.to_owned())),
 
     /// Prints what a method answers, or `here` without a daemon.
     fn ask<M, T>(
@@ -414,6 +415,7 @@ fn print(answer: &impl Text) -> Result<()> {
     let written = output
         .write_all(answer.text().as_bytes())
         .and_then(|()| output.flush());
+const LOST: &str = "NetworkManager went away before it was done. Look at the state of the network.";
     match written {
         // The other end of the pipe, such as `head`, has seen enough.
         Err(error) if error.kind() == io::ErrorKind::BrokenPipe => Ok(()),

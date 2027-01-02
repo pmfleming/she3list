@@ -144,9 +144,6 @@ fn spawn_agent_call(
 fn rejected_with<T>(result: &zbus::Result<T>, expected: fn(&zbus::fdo::Error) -> bool) -> bool {
     matches!(result, Err(zbus::Error::FDO(error)) if expected(error))
 }
-fn cancelled_step() -> ConnectStep {
-    ConnectStep::Cancelled { timed_out: false }
-}
 fn secret_request(nm_owner: &Connection) -> Result<Arc<PendingSecretRequest>> {
     let mut request = PendingSecretRequest::new(PROFILE.try_into()?, WIFI_SECURITY, Vec::new(), 3);
     request.nm_owner = Some(name(nm_owner));
@@ -191,7 +188,7 @@ fn terminal_owner_fence_does_not_depend_on_watcher_delivery() -> Result<()> {
             assert!(!cancellation_requested, "nobody has noticed yet");
             release.send(())?;
             let told = told.recv_timeout(Duration::from_secs(5))?.unwrap();
-            assert_eq!(told.step, cancelled_step());
+            assert_eq!(told.step, ConnectStep::Lost);
             executor.block_on(runtime.shutdown());
             Ok(())
         },
@@ -285,7 +282,7 @@ fn restart_recovers_registration_and_fences_pending_work_and_secrets() -> Result
                 .completed
                 .recv_timeout(Duration::from_secs(5))?;
             assert!(cancelled && rejected);
-            assert_eq!(event.step, cancelled_step());
+            assert_eq!(event.step, ConnectStep::Lost);
             let status = runtime.operations().status(&stale_cleanup.id, "frontend");
             let RequestStatus::Finished { outcome, .. } = status else {
                 panic!("{status:?}")

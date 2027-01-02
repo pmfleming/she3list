@@ -164,7 +164,35 @@ fn a_connect_ends_with_its_connection() -> Result<()> {
     )
 }
 
-/// NetworkManager begins anew while a method is asked. What it was about to answer is of a NetworkManager that is
+/// Nobody cancelled it, so nobody is told that it was cancelled. What became of it only the next
+/// NetworkManager knows.
+#[test]
+fn a_connect_that_loses_networkmanager_was_not_cancelled() -> Result<()> {
+    session(
+        concat!(
+            module_path!(),
+            "::a_connect_that_loses_networkmanager_was_not_cancelled"
+        ),
+        with([Outcome::AwaitingSecrets]),
+        async |session| {
+            let mut peer = session.peer().await?;
+            let (id, mut steps) = begin(&mut peer, &to_open_network()).await?;
+            until("the prompt", || waits(session)).await?;
+            let fake = session.fake.peer.server.inner();
+            fake.release_name(NM_DEST).await?;
+            let last = outcome(&mut steps).await?;
+            assert_eq!(last.step, ConnectStep::Lost);
+            let now = give::<OperationStatus>(&mut peer, &which(&id)).await?;
+            let RequestStatus::Finished { outcome, .. } = now else {
+                anyhow::bail!("{now:?}");
+            };
+            assert_eq!(*outcome, last);
+            Ok(())
+        },
+    )
+}
+
+/// The same while a method is asked: what it was about to answer is of a NetworkManager that is
 /// not there any more.
 #[test]
 fn an_answer_of_the_networkmanager_before_is_none() -> Result<()> {
