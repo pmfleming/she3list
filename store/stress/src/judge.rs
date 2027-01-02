@@ -2,7 +2,7 @@
 use crate::{
     Layer, Options,
     engine_layer::{integer, open, run},
-    ledger::{payload_ok, read, tables, waits},
+    ledger::{Claims, payload_ok, read, tables, waits},
     store_layer,
 };
 use std::{
@@ -231,6 +231,19 @@ struct Totals {
     refused: BTreeMap<String, usize>,
 }
 
+/// Whether a worker has stored anything that the file still has to have.
+fn must_be_there(claims: &Claims, lost: Option<(i64, i64)>) -> bool {
+    let mut committed = claims.committed.iter();
+    committed.any(|tx| !is_given_up(claims, *tx, lost))
+}
+
+/// Whether the store has said that a recovery cost this transaction: to the worker, or to the
+/// judge.
+fn is_given_up(claims: &Claims, tx: i64, lost: Option<(i64, i64)>) -> bool {
+    let at = claims.committed_at.get(&tx).copied().unwrap_or(0);
+    lost.is_some_and(|(from, to)| from <= at && at <= to) || claims.given_up(tx)
+}
+
 fn judge_worker(
     options: &Options,
     connection: &Arc<Connection>,
@@ -267,8 +280,8 @@ fn judge_worker(
     ) {
         Ok(rows) => rows,
         Err(error) => {
-            if let Expect::Everything { lost: None } = expect
-                && !claims.committed.is_empty()
+            if let Expect::Everything { lost } = expect
+                && must_be_there(&claims, lost)
             {
                 problem(format!("heads unreadable: {error}"));
             }
@@ -293,10 +306,10 @@ fn judge_worker(
             .max()
             .map_or(i64::MIN, |tx| tx - keep);
         for tx in known.iter().filter(|tx| **tx >= cut && !found.contains(tx)) {
-            let at = claims.committed_at.get(tx).copied().unwrap_or(0);
-            if lost.is_some_and(|(from, to)| from <= at && at <= to) || claims.given_up(*tx) {
+            if is_given_up(&claims, *tx, lost) {
                 totals.lost_by_recovery += 1;
             } else {
+                let at = claims.committed_at.get(tx).copied().unwrap_or(0);
                 problem(format!(
                     "committed transaction {tx} LOST (committed at {at}, window {lost:?} {:?})",
                     claims.windows
@@ -341,5 +354,35 @@ fn judge_worker(
     }
     for tx in parts.keys() {
         problem(format!("body rows without transaction {tx}"));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A table that cannot be read is a finding as soon as one transaction had to be in it: one
+    /// that was confirmed outside the time that a recovery has cost.
+    #[test]
+    fn a_table_that_cannot_be_read_is_excused_only_by_a_loss_that_was_reported() {
+        let window = Some((100, 200));
+        for (committed, lost, told, missed) in [
+            (&[][..], None, None, false),
+            (&[150], None, None, true),
+            (&[150, 201], window, None, true),
+            (&[99, 150], window, None, true),
+            (&[100, 150, 200], window, None, false),
+            (&[100, 150, 200], None, window, false),
+            (&[150, 250], window, Some((240, 260)), false),
+        ] {
+            let mut claims = Claims::default();
+            for (tx, at) in (1..).zip(committed) {
+                claims.committed.push(tx);
+                claims.committed_at.insert(tx, *at);
+            }
+            claims.windows.extend(told);
+            let found = must_be_there(&claims, lost);
+            assert_eq!(found, missed, "{committed:?} {lost:?} {told:?}");
+        }
     }
 }
