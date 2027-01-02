@@ -1239,37 +1239,82 @@ fn a_save_that_the_panel_refuses_leaves_the_edit_as_it_was() {
     }
 }
 
-/// What came of the field meanwhile is what Escape gives then, and once the panel has
-/// answered, the new value is what the field holds.
+/// What is in the field, and what its edit knows: what Escape gives, and if it was typed.
+fn in_the_hand(e: &Engine) -> (Option<Value>, Option<(Value, bool)>) {
+    let value = e.view().fields.get(1).map(|f| f.control.value());
+    (value, e.edit().map(|it| (it.before.clone(), it.typed)))
+}
+
+/// The panel draws all fields with this letter over what is open.
+fn drawn_over(letter: u32) -> Act {
+    let mut view = three(true);
+    let all = view.fields.iter_mut();
+    all.for_each(|f| f.control = holding(letter).control);
+    Act::Follow(Box::new(view), false)
+}
+
+/// News of the field before the panel refuses are what Escape gives then, and what was
+/// typed stays in the hand. What the panel sets, and a new drawing, end the edit.
 #[test]
-fn a_refused_save_hears_news_and_an_answered_one_is_over() {
+fn a_refused_save_hears_news() {
     let draw = |_| three(true);
-    let before = |e: &Engine| e.edit().map(|it| it.before.clone());
-    let drawn = |letter| {
-        let mut view = three(true);
-        let all = view.fields.iter_mut();
-        all.for_each(|f| f.control = holding(letter).control);
-        Act::Follow(Box::new(view), false)
-    };
-    let edit = Act::Edit(FIELD, true);
     let set = Act::Set(FIELD, text(67));
-    for (acts, holds) in [
-        (vec![drawn(67), edit.clone()], 67),
+    for (act, now) in [
+        (drawn_over(67), (66, 67, true)),
         // The panel draws what was typed: that is no news.
-        (vec![drawn(66), edit.clone()], 65),
-        (vec![set, edit.clone()], 67),
-        (vec![Act::Show(StateId(1)), edit.clone()], 65),
+        (drawn_over(66), (66, 65, true)),
+        (set, (67, 67, false)),
+        (Act::Show(StateId(1)), (65, 65, false)),
     ] {
         let mut e = start(panel(false, false), &draw);
         type_b(&mut e, 1, &draw);
+        let acts = vec![act, Act::Edit(FIELD, true)];
         turn_doing(&mut e, 2, key(Key::Enter), acts, &draw);
-        assert_eq!(before(&e), Some(text(holds)));
+        let (shows, before, typed) = now;
+        assert_eq!(
+            in_the_hand(&e),
+            (Some(text(shows)), Some((text(before), typed)))
+        );
     }
-    let mut e = start(panel(false, false), &draw);
-    type_b(&mut e, 1, &draw);
+}
+
+/// Once the panel has answered, the new value is what the field holds. A new drawing and
+/// a reset end the remembered edit as well: it does not come back into the field that
+/// stands at its place then.
+#[test]
+fn an_edit_that_was_saved_does_not_come_back() {
+    let draw = |state: StateId| {
+        let mut view = three(true);
+        if state.0 == 2 {
+            view.fields[1] = Field {
+                id: FieldId(9),
+                ..holding(70)
+            };
+        }
+        view
+    };
+    let edit = Act::Edit(FIELD, true);
+    let saves = || {
+        let mut e = start(panel(false, false), &draw);
+        type_b(&mut e, 1, &draw);
+        e
+    };
+    let mut e = saves();
     turn(&mut e, 2, key(Key::Enter), &draw);
-    turn(&mut e, 3, Input::Act(edit), &draw);
-    assert_eq!((before(&e), e.is_changed()), (Some(text(66)), false));
+    turn(&mut e, 3, Input::Act(edit.clone()), &draw);
+    assert_eq!(in_the_hand(&e), (Some(text(66)), Some((text(66), false))));
+
+    let mut e = saves();
+    let acts = vec![Act::Show(StateId(2)), Act::Edit(FieldId(9), true)];
+    turn_doing(&mut e, 2, key(Key::Enter), acts, &draw);
+    assert_eq!(e.state(), StateId(2));
+    assert_eq!(in_the_hand(&e), (Some(text(70)), Some((text(70), false))));
+    turn(&mut e, 3, key(Key::Escape), &draw);
+    assert_eq!(in_the_hand(&e), (Some(text(70)), None));
+
+    let mut e = saves();
+    turn_doing(&mut e, 2, key(Key::Enter), vec![Act::Reset, edit], &draw);
+    assert_eq!(in_the_hand(&e), (Some(text(66)), Some((text(66), false))));
 }
 
 /// The hand still holds a panel's own picture when Enter saves it, or Tab goes on to the
