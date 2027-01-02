@@ -33,7 +33,7 @@ let
   };
 in
 pkgs.runCommand "vendor-ai-launcher-tests" { } ''
-  env -i PATH=/missing ${worker}/bin/ai-tools status --json > /dev/null
+  env -i PATH=/missing ${worker}/bin/ai-tools status > /dev/null
   test ! -e ${launchers}/bin/gemini
   for pair in claude:claude codex:codex codex:codex-code-mode-host antigravity:agy pi:pi t3:t3 t3:t3code-desktop; do
     tool=''${pair%:*}

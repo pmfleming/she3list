@@ -6,12 +6,13 @@
 }:
 let
   cfg = config.services.update-daemon;
-  activation = pkgs.writeTextDir "share/dbus-1/services/org.laufan.UpdateDaemon.service" ''
-    [D-BUS Service]
-    Name=org.laufan.UpdateDaemon
-    Exec=${cfg.package}/bin/update-daemon
-    SystemdService=update-daemon.service
-  '';
+  systemdLib = import ./systemd.nix;
+  # What is pending can be another one after a check, also when a part of it failed: each part
+  # keeps what it found by itself.
+  thenBuild = {
+    onSuccess = [ "nixos-update-build.service" ];
+    onFailure = [ "nixos-update-build.service" ];
+  };
 in
 {
   options.services.update-daemon = {
@@ -28,7 +29,7 @@ in
     actions = lib.mkOption {
       type = lib.types.bool;
       default = true;
-      description = "Allow wheel members to request validated check, update and reboot actions.";
+      description = "Allow the person whose system it is to request validated check, update and reboot actions.";
     };
   };
   config = lib.mkIf cfg.enable {
@@ -58,16 +59,38 @@ in
         TimeoutStopSec = "3s";
         NoNewPrivileges = true;
         ProtectSystem = "strict";
+        # Whether the person builds on battery is in the ledger, and without this file, which
+        # exists already, nobody reads that. The reader of the observations has the same.
+        ReadWritePaths = [ "-/var/lib/nixos-delayed-updates-v2/updates-turso-v1.db-tshm" ];
         ProtectHome = true;
         PrivateTmp = true;
         RestrictAddressFamilies = [ "AF_UNIX" ];
       };
     };
-    environment.systemPackages = [
-      cfg.package
-      activation
-    ];
-    services.dbus.packages = [ activation ];
+    # Builds what is pending where the person has chosen that, and ends at once where not: the
+    # settings are in the ledger of root, and `src/building.rs` says when there may be a build.
+    # It is started by each check of the system, however that ended and whoever asked for it
+    # (also by the hourly ones that find nothing to do), by mains power when it comes, and by
+    # the setting when it is turned on.
+    systemd.services.nixos-update-check = thenBuild;
+    systemd.services.nixos-update-check-all = thenBuild;
+    systemd.services.nixos-package-availability = thenBuild;
+    services.udev.extraRules = ''
+      ACTION=="add|change", SUBSYSTEM=="power_supply", ATTR{online}=="1", RUN+="${pkgs.systemd}/bin/systemctl start --no-block nixos-update-build.service"
+    '';
+    systemd.services.nixos-update-build =
+      systemdLib.nixBuildService {
+        ExecStart = "${cfg.package}/bin/update-worker build-pending";
+        StateDirectory = "nixos-delayed-updates-v2";
+        # Above the worker's own 6 h deadline and its 2 s TERM grace.
+        TimeoutStartSec = "6h 5min";
+      }
+      // {
+        description = "Build the pending updates without installing them";
+        # A charger can come and go many times in a row.
+        unitConfig.StartLimitIntervalSec = 0;
+      };
+    environment.systemPackages = [ cfg.package ];
     systemd.user.services.update-daemon = {
       description = "Update history, observations and desktop delivery";
       wantedBy = [ "graphical-session.target" ];
@@ -85,9 +108,7 @@ in
         BAR_DAEMON_SHELLLIST = cfg.shelllistCommand;
       };
       serviceConfig = {
-        Type = "dbus";
-        BusName = "org.laufan.UpdateDaemon";
-        ExecStart = "${cfg.package}/bin/update-daemon";
+        ExecStart = "${cfg.package}/bin/update-daemon daemon";
         Restart = "on-failure";
         RestartSec = 2;
         RestartSteps = 4;

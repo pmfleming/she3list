@@ -34,6 +34,8 @@ pub struct Runner {
     pub path: Arc<str>,
     pub cancelled: Arc<AtomicBool>,
     pub timed_out: Arc<AtomicBool>,
+    /// Of a runner for a build, and nobody else's: see [`Runner::for_a_build`].
+    battery_low: Arc<AtomicBool>,
     /// TERM-to-KILL interval for an interrupted process group.
     pub grace: Duration,
     /// Extra time an interrupted activation runs unsignalled (see `activate`).
@@ -52,6 +54,7 @@ impl Runner {
             path: path.into(),
             cancelled: Arc::new(AtomicBool::new(false)),
             timed_out: Arc::new(AtomicBool::new(false)),
+            battery_low: Arc::new(AtomicBool::new(false)),
             grace: Duration::from_secs(2),
             activation_grace: ACTIVATION_GRACE,
             timeout: Duration::from_secs(6 * 3600),
@@ -61,9 +64,22 @@ impl Runner {
         Self {
             cancelled: Arc::new(AtomicBool::new(false)),
             timed_out: Arc::new(AtomicBool::new(false)),
+            battery_low: Arc::new(AtomicBool::new(false)),
             timeout: Duration::from_secs(120),
             ..self.clone()
         }
+    }
+    /// The same for a build, which a low battery stops. What follows the build goes on with
+    /// the runner that this one came from.
+    #[must_use]
+    pub(crate) fn for_a_build(&self) -> Self {
+        Self {
+            battery_low: Arc::new(AtomicBool::new(false)),
+            ..self.clone()
+        }
+    }
+    pub(crate) fn stop_for_battery(&self) {
+        self.battery_low.store(true, Ordering::SeqCst);
     }
     pub fn check_cancelled(&self) -> Result<()> {
         match self.interruption() {
@@ -89,7 +105,7 @@ impl Runner {
             };
             let flag = match reason {
                 Interruption::Cancelled => &self.cancelled,
-                Interruption::TimedOut => &self.timed_out,
+                _ => &self.timed_out,
             };
             flag.store(true, Ordering::SeqCst);
             eprintln!("{reason}; finishing cleanup before exit");
@@ -194,6 +210,8 @@ impl Runner {
             Some(Interruption::Cancelled)
         } else if self.timed_out.load(Ordering::SeqCst) {
             Some(Interruption::TimedOut)
+        } else if self.battery_low.load(Ordering::SeqCst) {
+            Some(Interruption::BatteryLow)
         } else {
             None
         }
@@ -215,12 +233,14 @@ impl Runner {
 pub enum Interruption {
     Cancelled,
     TimedOut,
+    BatteryLow,
 }
 impl std::fmt::Display for Interruption {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
             Self::Cancelled => "update interrupted",
             Self::TimedOut => "update timed out",
+            Self::BatteryLow => "the battery is low, so the build was stopped",
         })
     }
 }

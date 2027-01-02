@@ -65,7 +65,7 @@ pub(crate) struct State {
     vpn: bool,
     pub(crate) settings: ConnectionSettings,
     /// Other profiles with the same settings, see [`FakeNm::save_profiles`].
-    others: Vec<OwnedObjectPath>,
+    pub(crate) others: Vec<OwnedObjectPath>,
     pub(crate) persist: Option<String>,
     pub(crate) activations: Vec<String>,
     pub(crate) deactivated: Vec<String>,
@@ -99,6 +99,10 @@ pub(crate) struct State {
     pub(crate) unanswered: Option<usize>,
     /// This user may not read them.
     pub(crate) hides_profiles: bool,
+    /// Nor this property of a hotspot.
+    pub(crate) hides: Option<&'static str>,
+    /// How often the profiles were listed.
+    pub(crate) lists: usize,
     /// The profile has just gone.
     pub(crate) profile_is_gone: bool,
     /// The active connection has just ended, and names no profile any more.
@@ -151,6 +155,13 @@ impl State {
         if self.no_sets {
             let why = format!("Cannot authenticate setting property {property}");
             return Err(zbus::fdo::Error::AuthFailed(why));
+        }
+        Ok(())
+    }
+
+    fn readable(&self, property: &str) -> zbus::fdo::Result<()> {
+        if self.hides == Some(property) {
+            return Err(zbus::fdo::Error::AccessDenied("not for this user".into()));
         }
         Ok(())
     }
@@ -271,6 +282,8 @@ impl FakeNm {
             cancellation: Arc::new(AtomicBool::new(false)),
             unanswered: None,
             hides_profiles: false,
+            hides: None,
+            lists: 0,
             profile_is_gone: false,
             names_no_profile: false,
             cancelled_on_delete: false,
@@ -537,7 +550,8 @@ struct Settings(Arc<Mutex<State>>);
 #[zbus::interface(name = "org.freedesktop.NetworkManager.Settings")]
 impl Settings {
     fn list_connections(&self) -> Vec<OwnedObjectPath> {
-        let state = self.0.lock().unwrap();
+        let mut state = self.0.lock().unwrap();
+        state.lists += 1;
         if state.settings.is_empty() || state.profile_is_gone {
             return vec![];
         }
@@ -636,12 +650,10 @@ impl Device {
         "test-wifi"
     }
     #[zbus(property(emits_changed_signal = "false"))]
-    fn active_connection(&self) -> OwnedObjectPath {
-        if self.0.lock().unwrap().current.is_some() {
-            path(ACTIVE)
-        } else {
-            path("/")
-        }
+    fn active_connection(&self) -> zbus::fdo::Result<OwnedObjectPath> {
+        let state = self.0.lock().unwrap();
+        state.readable("ActiveConnection")?;
+        Ok(path(if state.current.is_some() { ACTIVE } else { "/" }))
     }
     #[zbus(property(emits_changed_signal = "false"))]
     fn available_connections(&self) -> Vec<OwnedObjectPath> {
@@ -715,8 +727,10 @@ impl Wireless {
         0x640
     }
     #[zbus(property(emits_changed_signal = "false"))]
-    fn mode(&self) -> u32 {
-        if self.0.lock().unwrap().hotspot { 3 } else { 2 }
+    fn mode(&self) -> zbus::fdo::Result<u32> {
+        let state = self.0.lock().unwrap();
+        state.readable("Mode")?;
+        Ok(if state.hotspot { 3 } else { 2 })
     }
     #[zbus(property(emits_changed_signal = "false"))]
     fn active_access_point(&self) -> OwnedObjectPath {
@@ -791,9 +805,10 @@ impl Active {
         self.1
     }
     #[zbus(property)]
-    fn connection(&self) -> OwnedObjectPath {
-        let is_gone = self.0.lock().unwrap().names_no_profile;
-        path(if is_gone { "/" } else { PROFILE })
+    fn connection(&self) -> zbus::fdo::Result<OwnedObjectPath> {
+        let state = self.0.lock().unwrap();
+        state.readable("Connection")?;
+        Ok(path(if state.names_no_profile { "/" } else { PROFILE }))
     }
     #[zbus(property)]
     fn devices(&self) -> Vec<OwnedObjectPath> {

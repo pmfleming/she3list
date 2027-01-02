@@ -16,6 +16,7 @@
       "api/app"
       # It has what `compositor-daemon` is asked for a workspace.
       "api/bar"
+      "api/update"
       # Not `store`: that would take the stub of the member `store/stress` away.
       "store/src"
       "store/logic"
@@ -32,6 +33,7 @@
       ./packaging/systemd
       ../../api/app
       ../../api/bar
+      ../../api/update
       ../../store/Cargo.toml
       ../../store/README.md
       ../../store/src

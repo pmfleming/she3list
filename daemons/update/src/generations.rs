@@ -1,25 +1,40 @@
 //! Retained NixOS systems, with immutable inventories and optional old evidence.
 use crate::{
+    application_releases::inventory::{Package, recorded as packages},
     config::Config,
     fs,
     policy::{Candidate, Policy, Selection, resolve},
     process::Runner,
     source::Source,
 };
-use anyhow::{Context, Result, bail, ensure};
-use serde::Serialize;
-use serde_json::{Value, json};
-use shelllist_update_status::generations::{Generation, Query};
+use anyhow::{Context, Result, ensure};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use shelllist_daemon_core::{
+    field_name,
+    socket::{FieldName, Refused, Rule},
+};
+use shelllist_daemon_tokio::frames::{refuse, say};
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
     time::UNIX_EPOCH,
 };
+use update_api::{
+    generations::{
+        Change, Generation, GenerationPage, Generations, JobSeen, Listed, LocalComparison,
+        NextUpdate, NoPage, PackageRow, Page, PageContent, Restart, SystemPart, Updates,
+    },
+    params::{GenerationParams, GenerationsParams},
+    pending::AttemptOutcome,
+    refusals::NoGenerations,
+    runs::{JobState, Lane},
+    software::{Availability, Behind},
+};
 
-const INVENTORY: &str = "etc/shelllist/application-inventory.json";
-const BOOTED: &str = "/run/booted-system";
 const LIST_PAGE: usize = 50;
 const DETAIL_PAGE: usize = 100;
+const MOST_OFFSET: u32 = 10_000;
+const MOST_QUERY: u32 = 200;
 
 /// `<profile>-<id>-link`
 fn link_id(name: &str, prefix: &str) -> Option<u64> {
@@ -90,7 +105,7 @@ pub fn enumerate(profile: &Path, active: &Path, booted: &Path) -> Result<Vec<Gen
 }
 
 /// Bounded JSON metadata recorded inside an immutable system closure.
-pub(crate) fn document(system: &Path, relative: &str) -> Result<Value> {
+pub(crate) fn document<T: DeserializeOwned>(system: &Path, relative: &str) -> Result<T> {
     let path = std::fs::canonicalize(system.join(relative))?;
     Ok(serde_json::from_slice(&fs::read_bounded(
         &path,
@@ -104,58 +119,103 @@ fn text(system: &Path, relative: &str) -> Option<String> {
         .ok()
         .map(|s| s.trim().into())
 }
-/// Recorded application inventory; absent for systems built before it existed.
-fn packages(system: &Path) -> Option<Vec<Value>> {
-    match document(system, INVENTORY).ok()?["packages"].take() {
-        Value::Array(packages) => Some(packages),
-        _ => None,
-    }
-}
 fn dependency_path(config: &Config, system: &str) -> PathBuf {
     config
         .state_directory
         .join("generations")
         .join(format!("{}.json", fs::hash(system.as_bytes())))
 }
+/// The runtime closure of a system, as it was when the system was made. Everybody may read
+/// the file.
+#[derive(Serialize, Deserialize)]
+struct Captured {
+    system: PathBuf,
+    dependencies: Vec<Dependency>,
+}
+#[derive(Serialize, Deserialize)]
+struct Dependency {
+    store_path: String,
+}
 /// Captured runtime closure; `None` when never captured for this system.
-fn dependencies(config: &Config, system: &str) -> Result<Option<Vec<Value>>> {
-    let Some(mut record) = fs::read_json::<Value>(&dependency_path(config, system))? else {
-        return Ok(None);
-    };
-    match record["dependencies"].take() {
-        Value::Array(dependencies) => Ok(Some(dependencies)),
-        _ => bail!("Dependency inventory not recorded"),
-    }
+fn dependencies(config: &Config, system: &str) -> Result<Option<Vec<String>>> {
+    let captured: Option<Captured> = fs::read_json(&dependency_path(config, system))?;
+    Ok(captured.map(|it| {
+        it.dependencies
+            .into_iter()
+            .map(|it| it.store_path)
+            .collect()
+    }))
 }
 /// `needle` is already lower case.
-fn contains(value: &Value, needle: &str) -> bool {
-    value.as_str().unwrap_or("").to_lowercase().contains(needle)
+fn contains(value: &str, needle: &str) -> bool {
+    value.to_lowercase().contains(needle)
 }
-fn package_matches(p: &Value, needle: &str) -> bool {
-    ["name", "version", "package_id"]
-        .iter()
-        .any(|key| contains(&p[*key], needle))
+fn package_matches(p: &Package, needle: &str) -> bool {
+    [Some(&p.name), p.version.as_ref(), p.package_id.as_ref()]
+        .into_iter()
+        .any(|value| contains(value.map_or("", String::as_str), needle))
 }
-fn local_package(p: &Value) -> bool {
-    p["kind"] == "local-helper" || p["local_repo"].is_string()
+fn local_package(p: &Package) -> bool {
+    p.kind.as_deref() == Some("local-helper") || p.local_repo.is_some()
 }
-fn on_page(page: &str, p: &Value) -> bool {
+fn on_page(page: Page, p: &Package) -> bool {
     match page {
-        "local" => local_package(p),
-        "applications" => !local_package(p),
+        Page::Local => local_package(p),
+        Page::Applications => !local_package(p),
         _ => true,
     }
 }
-/// Record `total`/`next_offset` for `rows` and return its page at `offset`.
-fn paginate<T>(result: &mut Value, rows: Vec<T>, offset: usize) -> Vec<T> {
-    let total = rows.len();
-    result["total"] = json!(total);
-    result["next_offset"] = json!((offset + DETAIL_PAGE < total).then_some(offset + DETAIL_PAGE));
-    rows.into_iter().skip(offset).take(DETAIL_PAGE).collect()
+fn count(number: usize) -> u32 {
+    u32::try_from(number).unwrap_or(u32::MAX)
+}
+/// A page of rows, with how many there are and where the next one begins.
+struct Rows<T> {
+    rows: Vec<T>,
+    total: u32,
+    next_offset: Option<u32>,
+}
+impl<T> Rows<T> {
+    fn all(rows: Vec<T>) -> Self {
+        Self {
+            total: count(rows.len()),
+            rows,
+            next_offset: None,
+        }
+    }
+    fn at(rows: Vec<T>, offset: u32, length: usize) -> Self {
+        let first = offset as usize;
+        let (total, next) = (rows.len(), first + length);
+        Self {
+            rows: rows.into_iter().skip(first).take(length).collect(),
+            total: count(total),
+            next_offset: (next < total).then_some(count(next)),
+        }
+    }
+    /// The same rows as another thing.
+    fn content(self, content: impl FnOnce(Vec<T>) -> PageContent) -> Content {
+        Content {
+            content: content(self.rows),
+            total: self.total,
+            next_offset: self.next_offset,
+        }
+    }
+}
+struct Content {
+    content: PageContent,
+    total: u32,
+    next_offset: Option<u32>,
+}
+impl From<NoPage> for Content {
+    fn from(why: NoPage) -> Self {
+        Self {
+            content: PageContent::Nothing(why),
+            total: 0,
+            next_offset: None,
+        }
+    }
 }
 
-fn repo_for(config: &Config, package: &Value) -> Option<PathBuf> {
-    let name = package["name"].as_str()?;
+fn repo_for(config: &Config, name: &str) -> Option<PathBuf> {
     let repo = match name {
         "update-worker" | "rebuild" | "rollback" => "update-daemon",
         "scratchpad-hyprland" => "scratchpad",
@@ -170,6 +230,10 @@ fn repo_for(config: &Config, package: &Value) -> Option<PathBuf> {
 }
 /// Declared package version: evidence, never a freshness shortcut.
 fn declared_version(repo: &Path) -> Option<String> {
+    #[derive(Deserialize)]
+    struct Manifest {
+        version: String,
+    }
     let cargo = text(repo, "Cargo.toml").and_then(|s| {
         let mut package = false;
         s.lines().find_map(|l| {
@@ -185,28 +249,32 @@ fn declared_version(repo: &Path) -> Option<String> {
         })
     });
     cargo.or_else(|| {
-        document(repo, "package.json")
-            .ok()?
-            .get("version")?
-            .as_str()
-            .map(str::to_owned)
+        let manifest: Manifest = document(repo, "package.json").ok()?;
+        Some(manifest.version)
     })
 }
-/// The hash of a recorded source, to compare with one made from a `BTreeMap`. The keys
-/// are sorted here, because `preserve_order` of serde_json would keep the file's order.
-fn recorded_hash(source: &Value) -> String {
-    let mut source = source.clone();
-    source.sort_all_objects();
-    fs::hash(source.to_string().as_bytes())
+/// What each local package of a system was built from, as the build wrote it down.
+#[derive(Default, Deserialize)]
+struct LocalSources {
+    /// For each repository its files. The manifest that it is compared with has the same
+    /// form, and its keys are sorted as they are here.
+    sources: BTreeMap<String, BTreeMap<String, serde_json::Value>>,
+}
+impl LocalSources {
+    fn hash(&self, repo: &Path) -> Option<String> {
+        let files = self.sources.get(repo.to_string_lossy().as_ref())?;
+        Some(fs::hash(&serde_json::to_vec(files).ok()?))
+    }
 }
 /// One checkout's comparison; several packages can share a checkout.
 async fn local_comparison(
     config: &Config,
     runner: &Runner,
     repo: &Path,
-    recorded: &Value,
-) -> Value {
+    recorded: &LocalSources,
+) -> LocalComparison {
     let source = Source { config, runner };
+    let repository = repo.to_string_lossy().into_owned();
     let read = async {
         let revision = source.revision(repo).await?;
         let names = source.git_at(repo, &["ls-files", "--cached", "-z"]).await?;
@@ -219,74 +287,46 @@ async fn local_comparison(
             )?))
         })
         .await??;
-        let installed = &recorded["sources"][repo.to_string_lossy().as_ref()];
-        let unchanged = installed
-            .is_object()
-            .then(|| recorded_hash(installed) == hash);
         let dirty = !source
             .git_at(repo, &["status", "--porcelain=v1", "--untracked-files=no"])
             .await?
             .is_empty();
-        Ok::<_, anyhow::Error>(json!({"available":true,"repository":repo,
-            "version":declared_version(repo),"revision":revision,"dirty":dirty,
-            "source_hash":hash,"unchanged":unchanged}))
+        Ok::<_, anyhow::Error>(LocalComparison::Compared {
+            repository: repository.clone(),
+            version: declared_version(repo),
+            revision,
+            dirty,
+            unchanged: recorded.hash(repo).map(|installed| installed == hash),
+            source_hash: hash,
+        })
     };
-    read.await
-        .unwrap_or_else(|e| json!({"available":false,"repository":repo,"error":e.to_string()}))
+    read.await.unwrap_or_else(|error| LocalComparison::Failed {
+        why: format!("{error:#}"),
+        repository: repository.clone(),
+    })
 }
 
-#[derive(Serialize)]
-struct Listed<'a> {
-    #[serde(flatten)]
-    generation: &'a Generation,
-    /// Search hits on the selected page, or null without a query/evidence.
-    matches: Option<usize>,
-}
-fn matches(config: &Config, query: &Query, needle: &str, g: &Generation) -> Option<usize> {
+/// Search hits on the selected page, or `None` without a query or evidence.
+fn matches(config: &Config, page: Page, needle: &str, g: &Generation) -> Option<u32> {
     if needle.is_empty() {
         return None;
     }
-    if query.page == "libraries" {
+    let found = if page == Page::Libraries {
         let dependencies = dependencies(config, &g.system).ok()??;
-        return Some(
-            dependencies
-                .iter()
-                .filter(|p| contains(&p["store_path"], needle))
-                .count(),
-        );
-    }
-    let packages = packages(Path::new(&g.system))?;
-    Some(
-        packages
+        dependencies.iter().filter(|p| contains(p, needle)).count()
+    } else {
+        packages(Path::new(&g.system))?
             .iter()
-            .filter(|p| package_matches(p, needle) && on_page(&query.page, p))
-            .count(),
-    )
-}
-fn list(config: &Config, query: &Query, generations: &[Generation], revision: &str) -> Value {
-    let needle = query.query.to_lowercase();
-    let items: Vec<_> = generations
-        .iter()
-        .skip(query.offset)
-        .take(LIST_PAGE)
-        .map(|generation| Listed {
-            generation,
-            matches: matches(config, query, &needle, generation),
-        })
-        .collect();
-    let next = query.offset + LIST_PAGE;
-    let mut result = json!({"revision":revision,"items":items,"total":generations.len(),
-        "next_offset":(next < generations.len()).then_some(next)});
-    if query.offset == 0 {
-        result["next_update"] = next_update(config, Path::new(BOOTED));
-    }
-    result
+            .filter(|p| package_matches(p, needle) && on_page(page, p))
+            .count()
+    };
+    Some(count(found))
 }
 
 /// The pinned "Next update" row: what an Update would advance now, which plans
 /// the worker accepts, why it cannot run, and the last or running attempt.
 /// Display only; the worker recomputes all of it before it acts.
-pub(crate) fn next_update(config: &Config, booted: &Path) -> Value {
+pub(crate) fn next_update(config: &Config, booted: &Path) -> NextUpdate {
     let now = crate::job::now();
     let previous = crate::pending::load(config).ok().flatten();
     let mut set = crate::pending::compute(config, now, previous.as_ref());
@@ -298,120 +338,237 @@ pub(crate) fn next_update(config: &Config, booted: &Path) -> Value {
         }
         set.errors.truncate(64);
     }
-    let job = crate::status::jobs(&config.state_directory.join("jobs"))
-        .remove("system")
-        .unwrap_or(Value::Null);
+    let job = crate::status::job(config, Lane::System);
+    let updating = matches!(&job, JobSeen::Recorded(job)
+        if job.status == JobState::Running && job.operation == "update");
     let mut attempt = crate::update::last_attempt(config);
     if let Some(attempt) = &mut attempt
-        && attempt.outcome == "running"
-        && (job["status"] != "running" || job["operation"] != "update")
+        && attempt.outcome == AttemptOutcome::Running
+        && !updating
     {
-        attempt.outcome = "interrupted".into();
+        attempt.outcome = AttemptOutcome::Interrupted;
         attempt.error = Some(
             "The update was interrupted. Check the current generation before trying again.".into(),
         );
     }
-    let plans = crate::update::plans(&set, attempt.as_ref());
-    json!({"pending":set,"plans":plans,"attempt":attempt,"job":job,
-        "blocked":crate::update::refusal(config).err(),
-        "recovery":crate::update::recovery_pending(config),
-        "checked_at":crate::pending::last_check(config).ok().flatten().map(|c| c.at),
-        "restart":restart(&config.active_system, booted)})
+    NextUpdate {
+        plans: crate::update::plans(&set, attempt.as_ref()),
+        pending: set,
+        attempt,
+        job,
+        blocked: crate::update::refusal(config).err().map(|it| it.why),
+        recovery: crate::update::recovery_pending(config),
+        checked_at: crate::pending::last_check(config)
+            .ok()
+            .flatten()
+            .map(|c| c.at),
+        restart: restart(&config.active_system, booted),
+    }
 }
 
-pub async fn read(config: &Config, query: Query) -> Result<Value> {
-    read_with(config, query, Path::new(BOOTED)).await
+fn invalid(field: FieldName, rule: Rule) -> anyhow::Error {
+    refuse(
+        Refused::<NoGenerations>::Invalid { field, rule },
+        "the question about the systems exceeds its bounds",
+    )
 }
-
-async fn read_with(config: &Config, query: Query, booted: &Path) -> Result<Value> {
-    ensure!(
-        query.offset <= 10000 && query.query.len() <= 200,
-        "generation query exceeds bounds"
-    );
-    let generations = enumerate(&config.system_profile, &config.active_system, booted)?;
-    let revision = fs::hash(&serde_json::to_vec(&generations)?);
-    ensure!(
-        query.revision.as_ref().is_none_or(|r| r == &revision),
-        "generation list changed; refresh"
-    );
-    let Some(id) = query.generation else {
-        return Ok(list(config, &query, &generations, &revision));
+/// Names a list of systems. Another list has another name.
+fn name(generations: &[Generation]) -> String {
+    let line = |g: &Generation| {
+        let states = [g.active, g.booted, g.next_boot];
+        format!("{} {:?} {states:?} {}\n", g.id, g.created_at, g.system)
     };
-    let generation = generations
-        .iter()
-        .find(|g| g.id == id)
-        .context("generation is no longer retained")?;
-    let mut result = json!({"revision":revision,"generation":generation,"page":query.page,"items":[],"total":0,"next_offset":null});
-    let needle = query.query.to_lowercase();
-    let page = query.page.as_str();
-    match page {
-        "system" => system_page(config, generation, booted, &mut result),
-        "local" | "applications" => {
-            package_page(config, &query, generation, &needle, &mut result).await;
-        }
-        "libraries" => libraries_page(config, &query, generation, &needle, &mut result)?,
-        "changes" => changes(config, generation, &mut result)?,
-        "locks" => locks_page(config, generation, &needle, &mut result)?,
-        _ => bail!("unknown generation page"),
+    fs::hash(generations.iter().map(line).collect::<String>().as_bytes())
+}
+/// The systems there are, when the question is a proper one and about this list.
+fn retained(
+    config: &Config,
+    booted: &Path,
+    query: &str,
+    offset: u32,
+    revision: Option<&str>,
+) -> Result<(String, Vec<Generation>)> {
+    if offset > MOST_OFFSET {
+        let rule = Rule::Range {
+            least: 0,
+            most: MOST_OFFSET.into(),
+        };
+        return Err(invalid(field_name!("offset"), rule));
     }
-    // Availability annotates the running system's complete pages only.
-    if generation.active
-        && matches!(page, "system" | "applications" | "changes")
-        && result["error"].is_null()
-    {
-        annotate_availability(config, &mut result)?;
+    if query.len() > MOST_QUERY as usize {
+        let rule = Rule::Length {
+            least: 0,
+            most: MOST_QUERY,
+        };
+        return Err(invalid(field_name!("query"), rule));
     }
-    Ok(result)
+    let generations = enumerate(&config.system_profile, &config.active_system, booted)?;
+    let now = name(&generations);
+    if revision.is_some_and(|shown| shown != now) {
+        return Err(say(
+            NoGenerations::Changed,
+            "the list of systems is another one by now",
+        ));
+    }
+    Ok((now, generations))
 }
 
-fn system_page(config: &Config, generation: &Generation, booted: &Path, result: &mut Value) {
+/// The systems that can still be started, the newest first.
+pub fn list(config: &Config, params: &GenerationsParams) -> Result<Generations> {
+    list_with(config, params, &config.booted_system)
+}
+fn list_with(config: &Config, params: &GenerationsParams, booted: &Path) -> Result<Generations> {
+    let (query, offset) = (&params.query, params.offset);
+    let (revision, generations) =
+        retained(config, booted, query, offset, params.revision.as_deref())?;
+    let needle = query.to_lowercase();
+    let page = Rows::at(generations, offset, LIST_PAGE);
+    let items = page.rows.into_iter().map(|generation| Listed {
+        matches: matches(config, params.page, &needle, &generation),
+        generation,
+    });
+    Ok(Generations {
+        revision,
+        items: items.collect(),
+        total: page.total,
+        next_offset: page.next_offset,
+        next_update: (offset == 0).then(|| Box::new(next_update(config, booted))),
+    })
+}
+
+/// One part of what is in a system.
+pub async fn page(config: &Config, params: &GenerationParams) -> Result<GenerationPage> {
+    page_with(config, params, &config.booted_system).await
+}
+async fn page_with(
+    config: &Config,
+    params: &GenerationParams,
+    booted: &Path,
+) -> Result<GenerationPage> {
+    let (query, offset) = (&params.query, params.offset);
+    let (revision, generations) =
+        retained(config, booted, query, offset, params.revision.as_deref())?;
+    let generation = generations
+        .into_iter()
+        .find(|g| g.id == params.generation)
+        .ok_or_else(|| say(NoGenerations::NotKept, "the system is not kept any more"))?;
+    let needle = query.to_lowercase();
+    let mut content = match params.page {
+        Page::System => system_page(config, &generation, booted),
+        Page::Local | Page::Applications => {
+            package_page(config, params, &generation, &needle).await
+        }
+        Page::Libraries => libraries_page(config, offset, &generation, &needle)?,
+        Page::Changes => changes(config, &generation)?,
+        Page::Locks => locks_page(config, &generation, &needle)?,
+    };
+    // Availability annotates the running system's complete pages only.
+    let annotated = generation.active
+        && matches!(
+            params.page,
+            Page::System | Page::Applications | Page::Changes
+        )
+        && !matches!(content.content, PageContent::Nothing(_));
+    let updates = annotated
+        .then(|| updates(config, &mut content.content))
+        .transpose()?;
+    Ok(GenerationPage {
+        revision,
+        generation,
+        page: params.page,
+        content: content.content,
+        total: content.total,
+        next_offset: content.next_offset,
+        updates,
+    })
+}
+
+fn system_page(config: &Config, generation: &Generation, booted: &Path) -> Content {
     let system = Path::new(&generation.system);
-    let packages = packages(system).unwrap_or_default();
-    let hyprland = packages
-        .iter()
-        .find(|p| p["name"] == "hyprland")
-        .and_then(|p| p["version"].as_str());
-    result["items"] = json!([
-        {"name":"NixOS","version":text(system,"nixos-version")},
-        {"name":"Linux","version":kernel(system),"package":"linux"},
-        {"name":"Hyprland","version":hyprland,"package":"hyprland"},
-        {"name":"System path","version":generation.system}
-    ]);
+    let part = |name: &str, version: Option<String>, package: Option<&str>| SystemPart {
+        name: name.into(),
+        version,
+        package: package.map(str::to_owned),
+        ..SystemPart::default()
+    };
+    let hyprland = packages(system)
+        .unwrap_or_default()
+        .into_iter()
+        .find(|p| p.name == "hyprland")
+        .and_then(|p| p.version);
+    let mut nixos = part("NixOS", text(system, "nixos-version"), None);
+    let mut linux = part("Linux", kernel(system), Some("linux"));
+    let hyprland = part("Hyprland", hyprland, Some("hyprland"));
+    let path = part("System path", Some(generation.system.clone()), None);
+    let (mut inputs, mut inputs_error, mut needed) = (Vec::new(), None, None);
+    // Base inputs and restart state belong to the running configuration only.
     if generation.active {
-        current_system(config, booted, result);
+        let restart = restart(&config.active_system, booted);
+        linux.running.clone_from(&restart.booted_kernel);
+        needed = Some(restart);
+        match crate::upstream::report(config, crate::job::now()) {
+            Ok(found) => inputs = found,
+            Err(error) => inputs_error = Some(format!("{error:#}")),
+        }
     }
+    let mut extra = Vec::new();
+    for input in inputs {
+        if input.name == "nixpkgs" {
+            nixos.input = Some(input);
+        } else {
+            let installed = input.installed.as_ref().map(|point| &point.revision);
+            let version = installed.map(|it| it.chars().take(12).collect());
+            extra.push(SystemPart {
+                input: Some(input.clone()),
+                ..part(&input.title, version, None)
+            });
+        }
+    }
+    let parts = [nixos, linux, hyprland].into_iter().chain(extra);
+    Rows::all(parts.chain([path]).collect()).content(|parts| PageContent::System {
+        parts,
+        restart: needed,
+        inputs_error,
+    })
 }
 
 async fn package_page(
     config: &Config,
-    query: &Query,
+    params: &GenerationParams,
     generation: &Generation,
     needle: &str,
-    result: &mut Value,
-) {
+) -> Content {
     let system = Path::new(&generation.system);
     let Some(packages) = packages(system) else {
-        result["error"] = json!("Inventory not recorded");
-        return;
+        return NoPage::NotRecorded.into();
     };
     let filtered = packages
         .into_iter()
-        .filter(|p| on_page(&query.page, p) && package_matches(p, needle))
+        .filter(|p| on_page(params.page, p) && package_matches(p, needle))
+        .map(|package| PackageRow {
+            package: package.shown(),
+            comparison: None,
+            behind: None,
+        })
         .collect();
-    let mut items = paginate(result, filtered, query.offset);
-    if generation.active && query.page == "local" {
-        compare_local(config, system, &mut items).await;
+    let mut page = Rows::at(filtered, params.offset, DETAIL_PAGE);
+    if generation.active && params.page == Page::Local {
+        compare_local(config, system, &mut page.rows).await;
     }
-    result["items"] = json!(items);
+    page.content(PageContent::Packages)
 }
 
 /// Attach each local package's checkout comparison, one read per checkout.
-async fn compare_local(config: &Config, system: &Path, items: &mut [Value]) {
-    let recorded = document(system, "etc/shelllist/local-sources.json").unwrap_or(Value::Null);
+async fn compare_local(config: &Config, system: &Path, rows: &mut [PackageRow]) {
+    let recorded: LocalSources =
+        document(system, "etc/shelllist/local-sources.json").unwrap_or_default();
     let mut runner = config.runner();
     runner.timeout = std::time::Duration::from_secs(2);
-    let repos: BTreeSet<PathBuf> = items.iter().filter_map(|p| repo_for(config, p)).collect();
-    let compared: BTreeMap<PathBuf, Value> =
+    let repos: BTreeSet<PathBuf> = rows
+        .iter()
+        .filter_map(|row| repo_for(config, &row.package.name))
+        .collect();
+    let compared: BTreeMap<PathBuf, LocalComparison> =
         futures_util::future::join_all(repos.into_iter().map(|repo| {
             let (runner, recorded) = (&runner, &recorded);
             async move {
@@ -422,64 +579,52 @@ async fn compare_local(config: &Config, system: &Path, items: &mut [Value]) {
         .await
         .into_iter()
         .collect();
-    for item in items {
-        item["comparison"] = match repo_for(config, item) {
+    for row in rows {
+        row.comparison = Some(match repo_for(config, &row.package.name) {
             Some(repo) => compared[&repo].clone(),
-            None => json!({"available":false,"reason":"Repository mapping not recorded"}),
-        };
+            None => LocalComparison::NotMapped,
+        });
     }
 }
 
 fn libraries_page(
     config: &Config,
-    query: &Query,
+    offset: u32,
     generation: &Generation,
     needle: &str,
-    result: &mut Value,
-) -> Result<()> {
-    let Some(dependencies) = dependencies(config, &generation.system)? else {
-        result["error"] = json!("Dependency inventory not recorded");
-        return Ok(());
+) -> Result<Content> {
+    let Some(mut dependencies) = dependencies(config, &generation.system)? else {
+        return Ok(NoPage::NotRecorded.into());
     };
-    let filtered = dependencies
-        .into_iter()
-        .filter(|v| contains(&v["store_path"], needle))
-        .collect();
-    result["items"] = json!(paginate(result, filtered, query.offset));
-    Ok(())
+    dependencies.retain(|path| contains(path, needle));
+    Ok(Rows::at(dependencies, offset, DETAIL_PAGE).content(PageContent::Libraries))
 }
 
 /// Locks describe the configuration this system runs, not old closures.
-fn locks_page(
-    config: &Config,
-    generation: &Generation,
-    needle: &str,
-    result: &mut Value,
-) -> Result<()> {
+fn locks_page(config: &Config, generation: &Generation, needle: &str) -> Result<Content> {
     if !generation.active {
-        result["error"] = json!("Locks describe the current configuration");
-        return Ok(());
+        return Ok(NoPage::OnlyRunning.into());
     }
     let policies = crate::package_plan::policies(config)?.1;
     let tools = crate::vendor::reports(config);
     let mut locks = match crate::locks::report(config, &policies, &tools) {
         Ok(locks) => locks,
         Err(error) => {
-            result["error"] = json!(format!("{error:#}"));
-            return Ok(());
+            return Ok(NoPage::Failed {
+                why: format!("{error:#}"),
+            }
+            .into());
         }
     };
     mark_blocking_lock(config, &mut locks);
-    locks.retain(|l| needle.is_empty() || l.name.to_lowercase().contains(needle));
-    result["total"] = json!(locks.len());
-    result["items"] = json!(locks);
-    Ok(())
+    locks.retain(|l| needle.is_empty() || contains(&l.name, needle));
+    Ok(Rows::all(locks).content(PageContent::Locks))
 }
 
 /// Explain the lock that blocked the last failed Update.
 fn mark_blocking_lock(config: &Config, locks: &mut [crate::locks::Lock]) {
     let Some(blocker) = crate::update::last_attempt(config)
-        .filter(|a| a.outcome == "failed")
+        .filter(|a| a.outcome == AttemptOutcome::Failed)
         .and_then(|a| a.blocker)
     else {
         return;
@@ -499,27 +644,38 @@ fn mark_blocking_lock(config: &Config, locks: &mut [crate::locks::Lock]) {
 }
 
 /// Policies, provider observations and per-row lag for the running system.
-fn annotate_availability(config: &Config, result: &mut Value) -> Result<()> {
+fn updates(config: &Config, content: &mut PageContent) -> Result<Updates> {
     let policies = crate::package_plan::policies(config)?.1;
-    result["availability"] =
-        availability(config, &policies).unwrap_or_else(|e| json!({"error":e.to_string()}));
-    if let Ok(ledger) = crate::availability::Ledger::load(&config.packages_directory())
-        && let Some(items) = result["items"].as_array_mut()
-    {
+    if let Ok(ledger) = crate::availability::Ledger::load(&config.packages_directory()) {
         let now = crate::job::now();
-        for item in items {
-            let id = ["package_id", "package", "name"]
-                .iter()
-                .find_map(|key| item[*key].as_str())
-                .unwrap_or_default();
-            if let Some(policy) = policies.iter().find(|p| p.package == id) {
-                item["behind"] = behind(policy, &ledger.candidates, item["version"].as_str(), now);
+        let lag = |id: &str, installed: Option<&str>| {
+            let policy = policies.iter().find(|p| p.package == id)?;
+            behind(policy, &ledger.candidates, installed, now)
+        };
+        match content {
+            PageContent::System { parts, .. } => {
+                for part in parts {
+                    let id = part.package.as_ref().unwrap_or(&part.name);
+                    part.behind = lag(id, part.version.as_deref());
+                }
             }
+            PageContent::Packages(rows) => {
+                for row in rows {
+                    let package = &row.package;
+                    let id = package.package_id.as_ref().unwrap_or(&package.name);
+                    row.behind = lag(id, package.version.as_deref());
+                }
+            }
+            _ => {}
         }
     }
-    result["policies"] = json!(policies);
-    result["vendor"] = json!(crate::vendor::reports(config));
-    Ok(())
+    Ok(Updates {
+        availability: availability(config, &policies)
+            .inspect_err(|error| tracing::warn!(error = format!("{error:#}"), "no availability"))
+            .ok(),
+        policies,
+        tools: crate::vendor::tool_reports(config),
+    })
 }
 
 fn kernel(system: &Path) -> Option<String> {
@@ -532,44 +688,25 @@ fn kernel(system: &Path) -> Option<String> {
 
 /// The running system needs a reboot when any boot-time component differs
 /// from the one the current system installed (as NixOS's own switch reports).
-pub fn restart(active: &Path, booted: &Path) -> Value {
-    let changed: Vec<&str> = ["kernel", "initrd", "kernel-modules", "systemd"]
+pub fn restart(active: &Path, booted: &Path) -> Restart {
+    let changed: Vec<String> = ["kernel", "initrd", "kernel-modules", "systemd"]
         .into_iter()
         .filter(|name| {
             std::fs::canonicalize(active.join(name)).ok()
                 != std::fs::canonicalize(booted.join(name)).ok()
         })
+        .map(str::to_owned)
         .collect();
     let running = std::fs::read_to_string("/proc/sys/kernel/osrelease")
         .ok()
         .map(|s| s.trim().to_owned());
-    json!({"needed":!changed.is_empty(),"changed":changed,
-        "running_kernel":running,"installed_kernel":kernel(active),"booted_kernel":kernel(booted)})
-}
-
-/// Base inputs and restart state belong to the running configuration only.
-fn current_system(config: &Config, booted: &Path, result: &mut Value) {
-    let restart = restart(&config.active_system, booted);
-    let mut extra = Vec::new();
-    match crate::upstream::report(config, crate::job::now()) {
-        Ok(inputs) => {
-            for input in inputs {
-                let value = json!(input);
-                if input.name == "nixpkgs" {
-                    result["items"][0]["input"] = value;
-                } else {
-                    extra.push(json!({"name":input.title,"version":input.installed.as_ref().map(|p| &p.revision[..12.min(p.revision.len())]),"input":value}));
-                }
-            }
-        }
-        Err(error) => result["inputs_error"] = json!(format!("{error:#}")),
+    Restart {
+        needed: !changed.is_empty(),
+        changed,
+        running_kernel: running,
+        installed_kernel: kernel(active),
+        booted_kernel: kernel(booted),
     }
-    if let Some(items) = result["items"].as_array_mut() {
-        items[1]["running"] = restart["booted_kernel"].clone();
-        let at = items.len() - 1;
-        items.splice(at..at, extra);
-    }
-    result["restart"] = restart;
 }
 
 /// Days since the provider first offered a version newer than `installed`;
@@ -579,16 +716,21 @@ pub(crate) fn behind(
     candidates: &[Candidate],
     installed: Option<&str>,
     now: u64,
-) -> Value {
+) -> Option<Behind> {
     let observed: Vec<&Candidate> = candidates.iter().filter(|c| c.matches(policy)).collect();
-    let Some(latest) = observed.iter().max_by_key(|c| c.sequence) else {
-        return Value::Null;
+    let latest = observed.iter().max_by_key(|c| c.sequence)?;
+    let lag = |days, since| {
+        Some(Behind {
+            days,
+            latest: latest.version.clone(),
+            since,
+        })
     };
     if Some(latest.version.as_str()) == installed {
-        return json!({"days":0,"latest":latest.version,"since":null});
+        return lag(Some(0), None);
     }
     if installed.is_none() {
-        return json!({"days":null,"latest":latest.version,"since":null});
+        return lag(None, None);
     }
     if latest.age_basis == crate::policy::AgeBasis::PackagePublication
         && let Some(installed) = observed.iter().find(|candidate| {
@@ -600,7 +742,7 @@ pub(crate) fn behind(
             .available_since
             .saturating_sub(installed.available_since)
             / 86400;
-        return json!({"days":days,"latest":latest.version,"since":null});
+        return lag(Some(days), None);
     }
     let floor = observed
         .iter()
@@ -613,50 +755,83 @@ pub(crate) fn behind(
         .filter(|c| c.sequence > floor && Some(c.version.as_str()) != installed)
         .map(|c| c.available_since)
         .min();
-    json!({"days":since.map(|s| now.saturating_sub(s) / 86400),"latest":latest.version,"since":since})
+    lag(since.map(|s| now.saturating_sub(s) / 86400), since)
+}
+
+/// One change, as the scripts of a rebuild and [`crate::rollback`] write it down.
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct Recorded {
+    operation: Option<String>,
+    started_at: Option<u64>,
+    finished_at: Option<u64>,
+    status: Option<String>,
+    outcome: Option<String>,
+    exit_code: Option<i32>,
+    deployed: Option<bool>,
+    system_before: Option<String>,
+    system_after: Option<String>,
+    failed_stage: Option<String>,
+    error: Option<String>,
+    log: Option<String>,
+}
+/// Of one text of a change: nobody bounds what a rebuild writes down, and the page has a limit.
+const MOST_TEXT: usize = 4000;
+
+impl From<Recorded> for Change {
+    fn from(it: Recorded) -> Self {
+        Self {
+            operation: it.operation,
+            started_at: it.started_at,
+            finished_at: it.finished_at,
+            status: it.status,
+            outcome: it.outcome,
+            exit_code: it.exit_code,
+            deployed: it.deployed,
+            system_before: it.system_before,
+            system_after: it.system_after,
+            failed_stage: it.failed_stage,
+            error: it.error.map(|it| it.chars().take(MOST_TEXT).collect()),
+            log: it.log,
+        }
+    }
 }
 
 /// Manual rebuilds and rollbacks that produced this system, newest first.
-fn changes(config: &Config, generation: &Generation, result: &mut Value) -> Result<()> {
-    let produced = |r: &Value| r["system_after"] == generation.system;
+fn changes(config: &Config, generation: &Generation) -> Result<Content> {
     let history = config
         .user()?
         .dir
         .join(".local/state/nixos-rebuild/history.jsonl");
-    let mut records: Vec<Value> =
-        fs::read_bounded(&history, 16 * 1024 * 1024, "rebuild history too large")
-            .map(|bytes| {
-                String::from_utf8_lossy(&bytes)
-                    .lines()
-                    .filter_map(|line| serde_json::from_str(line).ok())
-                    .filter(produced)
-                    .collect()
-            })
-            .unwrap_or_default();
+    let rebuilds = fs::read_bounded(&history, 16 * 1024 * 1024, "rebuild history too large")
+        .unwrap_or_default();
+    let rebuilds = String::from_utf8_lossy(&rebuilds);
+    let rebuilds = rebuilds
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Recorded>(line).ok());
     let transitions = config.state_directory.join("generations/transitions.json");
-    records.extend(
-        fs::read_json::<Vec<Value>>(&transitions)
-            .ok()
-            .flatten()
-            .into_iter()
-            .flatten()
-            .filter(produced),
-    );
-    records.sort_by_key(|r| r["started_at"].as_u64().unwrap_or(0));
-    records.reverse();
-    if generation.active {
-        result["previous_system"] = records
-            .iter()
-            .find(|r| r["deployed"] == true && r["system_before"] != r["system_after"])
-            .map_or(Value::Null, |r| r["system_before"].clone());
-    }
-    records.truncate(20);
-    result["items"] = json!(records);
-    Ok(())
+    let rollbacks = fs::read_json::<Vec<Recorded>>(&transitions).ok().flatten();
+    let mut changes: Vec<Change> = rebuilds
+        .chain(rollbacks.into_iter().flatten())
+        .filter(|it| it.system_after.as_ref() == Some(&generation.system))
+        .map(Change::from)
+        .collect();
+    changes.sort_by_key(|it| it.started_at.unwrap_or(0));
+    changes.reverse();
+    let previous_system = changes
+        .iter()
+        .find(|it| it.deployed == Some(true) && it.system_before != it.system_after)
+        .filter(|_| generation.active)
+        .and_then(|it| it.system_before.clone());
+    changes.truncate(20);
+    Ok(Rows::all(changes).content(|changes| PageContent::Changes {
+        changes,
+        previous_system,
+    }))
 }
 
 /// Latest observation per configured source, plus each policy's selection.
-fn availability(config: &Config, policies: &[Policy]) -> Result<Value> {
+fn availability(config: &Config, policies: &[Policy]) -> Result<Availability> {
     let ledger = crate::availability::Ledger::load(&config.packages_directory())?;
     let mut projected: Vec<Candidate> = Vec::new();
     for policy in policies.iter().take(100) {
@@ -677,7 +852,11 @@ fn availability(config: &Config, policies: &[Policy]) -> Result<Value> {
             projected.push(*candidate);
         }
     }
-    Ok(json!({"candidates":projected,"checked_at":ledger.checked_at,"errors":ledger.errors}))
+    Ok(Availability {
+        candidates: projected.into_iter().map(Candidate::shown).collect(),
+        checked_at: ledger.checked_at,
+        errors: ledger.errors,
+    })
 }
 
 pub async fn capture(config: &Config, runner: &Runner, system: &Path) -> Result<()> {
@@ -699,318 +878,22 @@ pub async fn capture(config: &Config, runner: &Runner, system: &Path) -> Result<
     let dependencies: Vec<_> = String::from_utf8(output)?
         .lines()
         .take(10000)
-        .map(|path| json!({"store_path":path,"name":null,"version":null}))
+        .map(|path| Dependency {
+            store_path: path.into(),
+        })
         .collect();
     let path = dependency_path(config, &system.to_string_lossy());
     fs::private_directory(path.parent().context("dependency record has no parent")?)?;
-    fs::write_json(
-        &path,
-        &json!({"system":system,"dependencies":dependencies}),
-        0o644,
-    )
+    let captured = Captured {
+        system,
+        dependencies,
+    };
+    fs::write_json(&path, &captured, 0o644)
 }
 
 #[cfg(test)]
-mod tests {
-    use super::{dependency_path, enumerate, read, recorded_hash};
-    use crate::fs;
-    use serde_json::{Value, json};
-    use shelllist_update_status::generations::Query;
-    use std::os::unix::fs::symlink;
-
-    fn query(generation: Option<u64>, page: &str, needle: &str) -> Query {
-        Query {
-            generation,
-            page: page.into(),
-            query: needle.into(),
-            ..Default::default()
-        }
-    }
-
-    #[test]
-    fn a_recorded_source_is_hashed_with_sorted_keys_whatever_order_the_file_has() {
-        let recorded = r#"{"src/b.rs":["file",false,"2"],"a.rs":["symlink","b"]}"#;
-        let sorted = br#"{"a.rs":["symlink","b"],"src/b.rs":["file",false,"2"]}"#;
-        assert_eq!(
-            recorded_hash(&serde_json::from_str(recorded).unwrap()),
-            fs::hash(sorted)
-        );
-    }
-
-    #[tokio::test]
-    async fn historical_inventory_is_immutable_and_missing_evidence_is_explicit() {
-        let root = tempfile::tempdir().unwrap();
-        let config = crate::test_config::config(root.path());
-        let current = root.path().join("current");
-        let old = root.path().join("old");
-        for path in [&current, &old] {
-            std::fs::create_dir_all(path.join("etc/shelllist")).unwrap();
-        }
-        symlink(&current, &config.active_system).unwrap();
-        symlink(&current, &config.system_profile).unwrap();
-        symlink(&current, root.path().join("profile-11-link")).unwrap();
-        symlink(&old, root.path().join("profile-2-link")).unwrap();
-        std::fs::write(old.join("etc/shelllist/application-inventory.json"), br#"{"packages":[{"name":"editor","version":"1.0"},{"name":"shelllist","kind":"local-helper","version":"0.1"}]}"#).unwrap();
-        let old_system = std::fs::canonicalize(&old).unwrap();
-        let old_system = old_system.to_str().unwrap();
-        let state = config.state_directory.join("generations");
-        fs::private_directory(&state).unwrap();
-        let dependencies = json!({"dependencies":[{"store_path":"/nix/store/x-glibc"},{"store_path":"/nix/store/y-zlib"}]});
-        fs::write_json(&dependency_path(&config, old_system), &dependencies, 0o644).unwrap();
-        let transition =
-            json!({"system_after":old_system,"system_before":"/a","started_at":5,"deployed":true});
-        fs::write_json(&state.join("transitions.json"), &json!([transition]), 0o644).unwrap();
-
-        let page = |generation, page: &str, needle: &str| {
-            let config = &config;
-            let query = query(generation, page, needle);
-            async move { read(config, query).await.unwrap() }
-        };
-        let found = page(Some(2), "applications", "EDIT").await;
-        assert_eq!(
-            (found["items"][0]["version"].clone(), found["total"].clone()),
-            (json!("1.0"), json!(1))
-        );
-        assert!(found.get("availability").is_none() && found.get("policies").is_none());
-        assert_eq!(
-            page(Some(11), "applications", "").await["error"],
-            "Inventory not recorded"
-        );
-        let local = page(Some(2), "local", "").await;
-        assert_eq!(local["items"][0]["name"], "shelllist");
-        assert!(local["items"][0].get("comparison").is_none());
-        // Search counts per retained system; unrecorded evidence is unknown, not zero.
-        let listed = page(None, "applications", "edit").await;
-        // The first page carries the pinned "Next update" facts, including why it cannot run.
-        let next = &listed["next_update"];
-        assert_eq!(next["blocked"], "No approved rebuild yet; run rebuild once");
-        assert_eq!(
-            next["recovery"], false,
-            "the panel offers recovery only for a journal"
-        );
-        assert_eq!(next["plans"], json!([]));
-        assert!(
-            next["pending"]["errors"][0]
-                .as_str()
-                .unwrap()
-                .starts_with("Base inputs:")
-        );
-        let counts: Vec<_> = listed["items"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|g| (g["id"].clone(), g["matches"].clone()))
-            .collect();
-        assert_eq!(counts, [(json!(11), Value::Null), (json!(2), json!(1))]);
-        assert_eq!(
-            page(None, "libraries", "glibc").await["items"][1]["matches"],
-            1
-        );
-        assert_eq!(
-            page(Some(2), "libraries", "ZLIB").await["items"],
-            json!([{"store_path":"/nix/store/y-zlib"}])
-        );
-        assert_eq!(
-            page(Some(11), "libraries", "").await["error"],
-            "Dependency inventory not recorded"
-        );
-        assert_eq!(
-            page(Some(2), "changes", "").await["items"],
-            json!([transition])
-        );
-        assert_eq!(
-            page(Some(2), "system", "").await["items"][3]["version"],
-            old_system
-        );
-        for invalid in [
-            Query {
-                revision: Some("stale".into()),
-                ..query(Some(2), "system", "")
-            },
-            query(Some(2), "unknown", ""),
-            query(Some(3), "system", ""),
-        ] {
-            assert!(read(&config, invalid).await.is_err());
-        }
-    }
-
-    #[tokio::test]
-    async fn current_system_page_counts_days_behind_and_compares_the_booted_kernel() {
-        let root = tempfile::tempdir().unwrap();
-        let config = crate::test_config::config(root.path());
-        let (current, booted) = (root.path().join("current"), root.path().join("booted"));
-        for (system, version) in [(&current, "6.18.63"), (&booted, "6.18.60")] {
-            std::fs::create_dir_all(system.join("kernel-modules/lib/modules").join(version))
-                .unwrap();
-            std::fs::write(system.join("kernel"), version).unwrap();
-        }
-        symlink(&current, &config.active_system).unwrap();
-        symlink(&current, &config.system_profile).unwrap();
-        symlink(&current, root.path().join("profile-3-link")).unwrap();
-        std::fs::create_dir_all(&config.flake_directory).unwrap();
-        let rev = |c: &str| c.repeat(40);
-        let lock = json!({"version":7,"root":"root","nodes":{
-            "root":{"inputs":{"nixpkgs":"nixpkgs","home-manager":"hm"}},
-            "nixpkgs":{"original":{"type":"github","owner":"NixOS","repo":"nixpkgs","ref":"nixos-26.05"},
-                "locked":{"type":"github","owner":"NixOS","repo":"nixpkgs","rev":rev("a"),"lastModified":10*86400}},
-            "hm":{"original":{"type":"github","owner":"nix-community","repo":"home-manager","ref":"release-26.05"},
-                "locked":{"type":"github","owner":"nix-community","repo":"home-manager","rev":rev("b"),"lastModified":20*86400}}}});
-        fs::write_json(&config.flake_directory.join("flake.lock"), &lock, 0o644).unwrap();
-        let mut ledger = crate::upstream::Ledger::default();
-        let observed = json!({"type":"github","owner":"NixOS","repo":"nixpkgs","rev":rev("c"),"lastModified":122*86400,"narHash":"sha256-x"});
-        ledger
-            .record("nixpkgs", "github:NixOS/nixpkgs/nixos-26.05", &observed, 1)
-            .unwrap();
-        ledger.save(&config.packages_directory()).unwrap();
-        let page = super::read_with(&config, query(Some(3), "system", ""), &booted)
-            .await
-            .unwrap();
-        let items = page["items"].as_array().unwrap();
-        let names: Vec<_> = items.iter().map(|i| i["name"].as_str().unwrap()).collect();
-        assert_eq!(
-            names,
-            ["NixOS", "Linux", "Hyprland", "Home Manager", "System path"]
-        );
-        assert_eq!(items[0]["input"]["behind_days"], 112);
-        assert_eq!(items[0]["input"]["channel"], "stable");
-        assert_eq!(items[0]["input"]["latest"]["at"], 122 * 86400);
-        assert_eq!(items[3]["input"]["behind_days"], Value::Null);
-        assert_eq!(items[3]["input"]["follows"], "release-26.05");
-        assert_eq!(
-            (items[1]["version"].clone(), items[1]["running"].clone()),
-            (json!("6.18.63"), json!("6.18.60"))
-        );
-        assert_eq!(page["restart"]["needed"], true);
-        assert_eq!(
-            page["restart"]["changed"],
-            json!(["kernel", "kernel-modules"])
-        );
-        // The same closure booted: no restart; a missing lock never hides the page.
-        let same = super::read_with(&config, query(Some(3), "system", ""), &current)
-            .await
-            .unwrap();
-        assert_eq!(same["restart"]["needed"], false);
-        std::fs::remove_file(config.flake_directory.join("flake.lock")).unwrap();
-        let unlocked = read(&config, query(Some(3), "system", "")).await.unwrap();
-        assert!(unlocked["inputs_error"].is_string());
-        assert_eq!(unlocked["items"].as_array().unwrap().len(), 4);
-    }
-
-    #[tokio::test]
-    async fn locks_page_lists_pins_and_patches_of_the_current_configuration_only() {
-        let root = tempfile::tempdir().unwrap();
-        let config = crate::test_config::config(root.path());
-        for name in ["current", "old"] {
-            std::fs::create_dir_all(root.path().join(name)).unwrap();
-        }
-        symlink(root.path().join("current"), &config.active_system).unwrap();
-        symlink(root.path().join("current"), &config.system_profile).unwrap();
-        symlink(
-            root.path().join("current"),
-            root.path().join("profile-3-link"),
-        )
-        .unwrap();
-        symlink(root.path().join("old"), root.path().join("profile-2-link")).unwrap();
-        let flake = &config.flake_directory;
-        std::fs::create_dir_all(flake.join("lib")).unwrap();
-        std::fs::create_dir_all(flake.join(".git")).unwrap();
-        let rev = "4".repeat(40);
-        let lock = json!({"version":7,"root":"root","nodes":{"root":{"inputs":{"crane":"crane"}},
-            "crane":{"original":{"type":"github","owner":"o","repo":"crane","rev":rev},
-                "locked":{"type":"github","owner":"o","repo":"crane","rev":rev,"lastModified":7}}}});
-        fs::write_json(&flake.join("flake.lock"), &lock, 0o644).unwrap();
-        std::fs::write(
-            flake.join("lib/greeter.nix"),
-            "pkgs.tuigreet.overrideAttrs (o: { patches = [ ./a.patch ]; })",
-        )
-        .unwrap();
-        std::fs::write(
-            flake.join(".git/hidden.nix"),
-            "pkgs.x.overrideAttrs (o: {})",
-        )
-        .unwrap();
-        std::fs::write(
-            flake.join("update-locks.json"),
-            r#"{"schema_version":1,"locks":[{"what":"tuigreet","why":"Hide fingerprint prompt"}]}"#,
-        )
-        .unwrap();
-        let page = read(&config, query(Some(3), "locks", "")).await.unwrap();
-        let items = page["items"].as_array().unwrap();
-        let found: Vec<_> = items
-            .iter()
-            .map(|l| (l["name"].as_str().unwrap(), l["kind"].as_str().unwrap()))
-            .collect();
-        assert_eq!(
-            found,
-            [("crane", "pinned-commit"), ("tuigreet", "local-patch")]
-        );
-        assert_eq!(items[0]["since"], 7);
-        assert_eq!(items[0]["declaration"], Value::Null);
-        assert_eq!(items[1]["file"], "lib/greeter.nix");
-        assert_eq!(items[1]["declaration"]["why"], "Hide fingerprint prompt");
-        assert_eq!(page["total"], 2);
-        assert_eq!(
-            read(&config, query(Some(3), "locks", "TUI")).await.unwrap()["total"],
-            1
-        );
-        let old = read(&config, query(Some(2), "locks", "")).await.unwrap();
-        assert_eq!(old["error"], "Locks describe the current configuration");
-    }
-
-    #[test]
-    fn package_days_count_from_the_first_newer_version() {
-        use crate::test_packages::{candidate, policy};
-        let mut versions = [
-            candidate("1.0", 10),
-            candidate("1.1", 12),
-            candidate("1.2", 14),
-        ];
-        assert_eq!(
-            super::behind(&policy(), &versions, Some("1.0"), 20 * 86400)["days"],
-            4
-        );
-        for version in &mut versions {
-            version.age_basis = crate::policy::AgeBasis::FirstObservation;
-        }
-        let observed = |installed| super::behind(&policy(), &versions, installed, 20 * 86400);
-        assert_eq!(observed(Some("1.2"))["days"], 0);
-        assert_eq!(observed(Some("1.0"))["days"], 8);
-        assert_eq!(observed(Some("1.1"))["days"], 6);
-        assert_eq!(observed(None)["latest"], "1.2");
-        assert!(observed(None)["days"].is_null());
-        assert_eq!(super::behind(&policy(), &[], Some("1.0"), 0), Value::Null);
-    }
-
-    #[test]
-    fn all_retained_generations_and_divergent_runtime_states() {
-        let root = tempfile::tempdir().unwrap();
-        for n in [2, 8, 11] {
-            let target = root.path().join(format!("closure-{n}"));
-            std::fs::create_dir(&target).unwrap();
-            symlink(&target, root.path().join(format!("system-{n}-link"))).unwrap();
-        }
-        let profile = root.path().join("system");
-        symlink(root.path().join("closure-11"), &profile).unwrap();
-        let states = || {
-            enumerate(
-                &profile,
-                &root.path().join("closure-2"),
-                &root.path().join("closure-8"),
-            )
-            .unwrap()
-        };
-        let result = states();
-        assert_eq!(
-            result.iter().map(|g| g.id).collect::<Vec<_>>(),
-            vec![11, 8, 2]
-        );
-        assert!(result[0].next_boot && result[1].booted && result[2].active);
-        symlink(
-            root.path().join("closure-2"),
-            root.path().join("system-20-link"),
-        )
-        .unwrap();
-        let active: Vec<_> = states().iter().filter(|g| g.active).map(|g| g.id).collect();
-        assert_eq!(active, vec![20]);
-    }
-}
+#[expect(
+    clippy::disallowed_macros,
+    reason = "flake.lock is JSON, as Nix writes it"
+)]
+mod tests;

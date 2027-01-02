@@ -331,10 +331,6 @@ pub fn environment(command: &mut Command, root: &Path, address: &str, daemon_wor
         .env("HOME", root)
         .env("PATH", root.join("bin"))
         .env("XDG_DATA_DIRS", root.join("empty"))
-        .env(
-            "APP_DAEMON_UPDATE_WORKER",
-            "/nonexistent/fixture-update-worker",
-        )
         .env("HYPRLAND_INSTANCE_SIGNATURE", "fixture")
         // Preserve the legacy standalone-launch qualification as rollback
         // coverage. workspace_journey exercises the coordinated Rust owner.

@@ -437,9 +437,7 @@ impl NotificationEngine {
     ) -> Result<()> {
         check_text(&key, field_name!("key"), 1024)?;
         check(
-            run_id
-                .as_deref()
-                .is_none_or(shelllist_update_status::valid_run_id),
+            run_id.as_deref().is_none_or(update_api::runs::valid_run_id),
             field_name!("run_id"),
             Rule::Form,
             "no update has this identity",
@@ -1024,7 +1022,7 @@ impl NotificationEngine {
         if action_key == "default"
             && let Some(run_id) = update_target
         {
-            crate::updates::open(run_id.as_deref().unwrap_or_default(), token.as_deref()).await?;
+            crate::updates::open(run_id, token.clone()).await?;
         }
         if let Some(token) = token {
             self.emit(NotificationSignal::ActivationToken { id, token });

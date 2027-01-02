@@ -499,7 +499,7 @@ impl Nm {
         Ok(matches(&self.connection_settings(path)?))
     }
 
-    fn saved_connections(&self) -> Result<Vec<OwnedObjectPath>> {
+    pub(super) fn saved_connections(&self) -> Result<Vec<OwnedObjectPath>> {
         let settings = self.settings_proxy();
         settings
             .call("ListConnections", &())

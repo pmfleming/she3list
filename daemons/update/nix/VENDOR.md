@@ -79,10 +79,9 @@ installation, rollback can return to the retained legacy/system bootstrap instea
 downgrades are refused. No automatic rollback after a later runtime failure is
 attempted: launch smoke tests cannot prove every provider or UI feature works.
 
-Detailed state is available through `ai-tools status [--json]`; text timestamps
-are Unix seconds. JSON field names and timestamp units are preserved. Shelllist continues
-to consume the bounded schema-v1 aggregate records under
-`/var/lib/nixos-delayed-updates-v2/jobs/`; boot/PID/start identity is preserved.
+`ai-tools status` prints the state, with times in Unix seconds. Shelllist asks the update
+daemon for it, which has it from `update-worker read` (`update_api::reader`). It reads the jobs from
+the ledger, with boot, PID and start identity.
 A failure in one tool does not prevent any other tool's build/activation.
 
 ## Tests and deployment
@@ -125,7 +124,7 @@ package's **test-only** `testDriver` and `testConfig` passthru:
    Retain immutable packaging inputs, runtime PATH and CA bundle. Set bootstrap
    paths to isolated, explicitly GC-rooted fallbacks (or an empty map), and username
    to a nonexistent fixture user to prevent desktop notifications.
-3. Run `worker ai-tools update TOOL`, then `worker ai-tools status --json`.
+3. Run `worker ai-tools update TOOL`, then `worker ai-tools status`.
    Do not create `metadata.json`: that file selects the offline fixture transport.
 4. Inspect receipts and stationary GC roots; exercise `rollback`/`resume` only on
    these temporary profiles. Delete temporary generation/bootstrap roots afterwards.

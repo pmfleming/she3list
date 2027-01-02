@@ -39,8 +39,7 @@ shelllist-daemon-core = { version = "0.1.0", path = "../../../../framework/crate
 shelllist-daemon-tokio = { version = "0.1.0", path = "../../../../framework/crates/shelllist-daemon-tokio" }
 shelllist-search = { version = "0.1.0", path = "../../../../framework/crates/shelllist-search" }
 shelllist-hyprland = { version = "0.1.0", path = "../../../../framework/crates/shelllist-hyprland" }
-shelllist-update-session = { path = "../../../update/crates/shelllist-update-session" }
-shelllist-update-status = { path = "../../../update/crates/shelllist-update-status" }
+update-api = { path = "../../../../api/update" }
 tokio = { version = "1", features = ["fs", "io-util", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "time"] }
 tempfile = "3"
 tzf-rs = { version = "2.1.3", default-features = false, features = ["bundled"] }

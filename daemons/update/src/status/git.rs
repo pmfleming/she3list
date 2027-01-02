@@ -6,9 +6,9 @@ use crate::{
     source::{Source, text},
 };
 use anyhow::{Context, Result, ensure};
-use serde_json::{Value, json};
+use update_api::overview::{Repository, RepositoryState};
 
-fn parse(bytes: &[u8], shallow: bool) -> Result<Value> {
+fn parse(bytes: &[u8], shallow: bool) -> Result<Repository> {
     ensure!(bytes.len() <= 32 * 1024, "Git status exceeds 32 KiB");
     let mut revision = None;
     let mut branch = None;
@@ -50,10 +50,16 @@ fn parse(bytes: &[u8], shallow: bool) -> Result<Value> {
         ahead = None;
         behind = None;
     }
-    Ok(
-        json!({"revision":revision,"branch":branch,"upstream":upstream,"ahead":ahead,"behind":behind,
-        "dirty":dirty,"shallow":shallow,"target_observed_at":null}),
-    )
+    Ok(Repository {
+        revision: revision.map(str::to_owned),
+        branch: branch.map(str::to_owned),
+        upstream: upstream.map(str::to_owned),
+        ahead,
+        behind,
+        dirty,
+        shallow,
+        observed_at: now(),
+    })
 }
 
 fn distance(value: &str) -> Result<(u32, u32)> {
@@ -70,7 +76,7 @@ fn distance(value: &str) -> Result<(u32, u32)> {
     ))
 }
 
-pub(super) async fn report(config: &Config, runner: &Runner) -> Value {
+pub(super) async fn report(config: &Config, runner: &Runner) -> RepositoryState {
     let source = Source { config, runner };
     let read = async {
         let args = [
@@ -93,23 +99,24 @@ pub(super) async fn report(config: &Config, runner: &Runner) -> Value {
             ["true", "false"].contains(&shallow.as_str()),
             "Invalid shallow status"
         );
-        let mut value = parse(&before, shallow == "true")?;
+        let repository = parse(&before, shallow == "true")?;
         // Fence concurrent checkout/index/ref changes without inventing a remote
         // observation timestamp. These are cached local tracking refs only.
         ensure!(
             before == source.git(&args).await?,
             "Repository changed during observation"
         );
-        value["available"] = json!(true);
-        value["observed_at"] = json!(now());
-        value["path"] = json!(config.flake_directory);
-        value["error"] = Value::Null;
-        Ok::<_, anyhow::Error>(value)
+        Ok::<_, anyhow::Error>(repository)
     };
-    tokio::time::timeout(std::time::Duration::from_millis(750), read)
+    let read = tokio::time::timeout(std::time::Duration::from_millis(750), read)
         .await
-        .unwrap_or_else(|_| Err(anyhow::anyhow!("Repository observation timed out")))
-        .unwrap_or_else(|error| json!({"available":false,"path":config.flake_directory,"error":format!("{error:#}")}))
+        .unwrap_or_else(|_| Err(anyhow::anyhow!("Repository observation timed out")));
+    match read {
+        Ok(repository) => RepositoryState::Known(repository),
+        Err(error) => RepositoryState::Unknown {
+            why: super::brief(&error),
+        },
+    }
 }
 
 #[cfg(test)]
@@ -122,14 +129,13 @@ mod tests {
             "a".repeat(40)
         );
         let value = parse(status.as_bytes(), false).unwrap();
-        assert_eq!(value["ahead"], 2);
-        assert_eq!(value["behind"], 4);
-        assert_eq!(value["dirty"], true);
-        assert!(value["target_observed_at"].is_null());
-        assert!(parse(status.as_bytes(), true).unwrap()["behind"].is_null());
+        assert_eq!(value.ahead, Some(2));
+        assert_eq!(value.behind, Some(4));
+        assert!(value.dirty);
+        assert!(parse(status.as_bytes(), true).unwrap().behind.is_none());
         let detached = parse(b"# branch.oid (initial)\0# branch.head (detached)\0", false).unwrap();
-        assert!(detached["upstream"].is_null());
-        assert!(detached["ahead"].is_null());
+        assert!(detached.upstream.is_none());
+        assert!(detached.ahead.is_none());
         assert!(parse(b"# branch.oid invalid\0# branch.head main\0", false).is_err());
         assert!(parse(&vec![0; 32769], false).is_err());
         for counts in ["+1", "1 -2", "+1 2", "+4294967296 -0", "+1 -x"] {
@@ -146,7 +152,7 @@ mod tests {
             false,
         )
         .unwrap();
-        assert_eq!(renamed["branch"], "main");
-        assert_eq!(renamed["dirty"], true);
+        assert_eq!(renamed.branch.as_deref(), Some("main"));
+        assert!(renamed.dirty);
     }
 }

@@ -271,12 +271,18 @@ impl<D: Daemon, W: Watch> Following<'_, D, W> {
 
 impl<D: Daemon> BlockingCaller<D> {
     /// Connects, and makes sure that the other side is the same build of the same api.
-    pub fn connect(_daemon: D, socket: &Path, patience: Duration) -> Result<Self, CannotConnect> {
-        let opening = &D::OPENING;
+    pub fn connect(daemon: D, socket: &Path, patience: Duration) -> Result<Self, CannotConnect> {
         let stream = UnixStream::connect(socket).map_err(|error| match error.kind() {
             ErrorKind::NotFound | ErrorKind::ConnectionRefused => CannotConnect::NotRunning,
             kind => CannotConnect::Failed(kind),
         })?;
+        Self::over(daemon, stream, patience)
+    }
+
+    /// The same with a connection that is there already: to a program that this one has
+    /// started, or to somebody else's, whose user id was looked at first.
+    pub fn over(_daemon: D, stream: UnixStream, patience: Duration) -> Result<Self, CannotConnect> {
+        let opening = &D::OPENING;
         let mut caller = Self {
             daemon: PhantomData,
             stream,

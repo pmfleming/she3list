@@ -25,11 +25,14 @@ pub fn config(root: &Path) -> Config {
         },
         deployment_lock: root.join("deployment.lock"),
         active_system: root.join("active"),
+        booted_system: root.join("booted"),
         system_profile: root.join("profile"),
         delay_seconds: 259200,
         check_seconds: 86400,
         stale_seconds: 14400,
         notify_interval: 21600,
         notification_owner: Default::default(),
+        // Nothing of the computer that runs the tests.
+        system_bus: Some("unix:path=/nonexistent".into()),
     }
 }

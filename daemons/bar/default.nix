@@ -64,12 +64,11 @@ let
       "bar-sharing-native"
       "bar-status"
     ];
-    # bar links the session and status crates of the updates.
     members = [
       "api/app"
       "api/bar"
+      "api/update"
       "daemons/bar"
-      "daemons/update"
     ];
     files = pkgs.lib.fileset.unions [
       ./Cargo.toml
@@ -84,15 +83,9 @@ let
       ./packaging/polkit
       ./packaging/licenses
       ./docs/activity.example.json
-      ../update/Cargo.toml
-      ../update/build.rs
-      ../update/src
-      ../update/crates
-      ../update/tests
-      ../update/scripts
-      ../update/nix
       ../../api/app
       ../../api/bar
+      ../../api/update
     ];
     nativeBuildInputs = [
       pkgs.makeWrapper

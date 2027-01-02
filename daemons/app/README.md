@@ -64,7 +64,6 @@ What the daemon still reads and writes as JSON is not said between its callers a
 | What | Where | Goes with |
 |---|---|---|
 | The answers of Hyprland | `hyprland.rs` | stays: Hyprland gives them so |
-| What `update-worker application-status --json` prints | `software.rs` | job 10, when `update` moves |
 | The journal of the launches, a file | `service/workspaces.rs`, `service/operations.rs`, `service/action.rs` | job 12, state into the store |
 | The text of a stored point | `history/payload.rs` | job 12, state into the store |
 
@@ -140,4 +139,4 @@ For a sorted energy summary across applications, call `applications.energyOvervi
 
 Cursors belong to their target application. One of another application is refused as `Invalid`, and one that has expired with `NoHistory::CursorOver`. A cursor expires when its referenced bucket is pruned, even if that application has newer history; cursors referencing retained buckets remain valid. Finalized buckets are sorted and unique, including after restart or a backward wall-clock adjustment. If a restart merges new samples into a previously returned partial bucket, or clock rollback backfills older buckets, existing cursors explicitly become stale: restart pagination without a cursor to obtain the corrected history. Normal appends and restarts without rewrites preserve cursor validity while the referenced bucket remains retained.
 
-The shared software catalog imports bounded, read-only `update-worker application-status --json` observations and joins packages to desktop IDs by explicit mapping or exact Nix store ownership. It preserves active-profile and declared versions separately, retains stale observations on temporary read failures, and publishes `applications.catalog.changed` independently of runtime sampling. Updates consumes this API rather than maintaining its own app identity list. Ownership, bounds and coordinated deployment are in `contracts/software-catalog.md` in the repository of the older QML shell, which is not part of this one.
+The shared software catalog asks the update daemon at its socket for what is installed (`session::Software` of `api/update`), once a minute, and joins packages to desktop IDs by explicit mapping or exact Nix store ownership. It preserves active-profile and declared versions separately, keeps what was said last, marked as old, when that daemon cannot say it again, and publishes `applications.catalog.changed` independently of runtime sampling. Updates consumes this API rather than maintaining its own app identity list. Ownership, bounds and coordinated deployment are in `contracts/software-catalog.md` in the repository of the older QML shell, which is not part of this one.
