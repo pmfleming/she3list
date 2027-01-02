@@ -35,6 +35,7 @@ the command line, logging and signals.
 | `model.rs` | what is eligible, and why |
 | `clean.rs`, `clean/remove.rs` | looking again, and what goes in which order, for who holds the state |
 | `clean/vault.rs` | the folder of our own where everything that goes is moved first, compared and deleted |
+| `clean/reserve.rs` | the room that is kept for a cleanup of a full disk |
 | `tend.rs` | the cleanup under pressure and as housekeeping |
 | `course.rs` | how work is ended: by a person, by the end, or because its time is over |
 | `ending.rs` | whether the session ends, or only the daemon is stopped |
@@ -90,9 +91,10 @@ then deleted. What is not the same goes back. A name there says how far it has c
 | Name | What it is | After a crash |
 |---|---|---|
 | `<run>-<n>.held` | moved, not compared yet | goes back to its place at the next start |
-| `<run>-<n>.gone` | compared, and in no cache any more | deleted by the next cleanup that could have taken it itself |
-| `<run>-<n>.of`, `.in`, `.from` | links that say what it is and whose, in which cache it was, and where | go with the other |
-| `<run>-<n>.upto` | a link to the folder in it where its deletion was stopped, or to nothing in it for a single file | goes with the other |
+| `<run>-<n>.gone` | compared, and in no cache any more | a folder is deleted by the next cleanup that may (below), a single file goes back at the next start |
+| `<run>-<n>.in`, `.from` | links to the cache in which it was, and to its place | go with the other |
+| `<run>-<n>.of` | a link whose text says what it is, when it was taken out (by the clock, and since which start of the machine), and whose it is | goes with the other |
+| `<run>-<n>.upto` | a link whose text says in which folder of it its deletion was stopped, and how that left each folder on the way there | goes with the other |
 | `at-…` | a link to a folder like this one on another mount, beside the cache | goes when that is empty |
 
 It is in the state folder and not in the cache: no tool meets half a cache or a folder that it does
@@ -102,27 +104,70 @@ on another mount, where no rename leads to, gets a folder beside it, and that go
 What a stopped removal has left in its place is an ordinary folder. Nothing remembers it, and the
 next inventory measures it like any other.
 
-What it had taken out is still of its owner, and `leftovers` of the state says what it waits for:
+What it had taken out is still of its owner. A cleanup finishes it when it is permitted, is of
+that owner, no pin is on it, and the switch for that kind is on. How old it is, how large, and how
+much space is free was asked when it was taken out, and is not asked again: nobody can use what is
+left of it. `leftovers` of the state says what it waits for:
 
 | It waits for | How a person gets rid of it |
 |---|---|
 | `Cleanup` | any cleanup that reaches its owner; nothing else has to be done |
+| `UnitsEnabled` | switch `units_enabled` on, then as above: while it is off, nobody takes a unit out of a profile, also not by hand |
 | `Request` | a cleanup that names its `owner`, the agent session; no other one touches it |
 | `Unpinning` | take the pin away, then as above |
 | `Place` | look at it where it is (`at`), and move it back or delete it there; the daemon never does |
 | `Disk` | mount the disk where it was; if that never comes back, delete its `at-…` link in `removals` |
+
+So a person who cleans by hand gets rid of everything of theirs that waits for a cleanup, whether
+the daemon may clean by itself or not: what is pinned after the pin is gone, an agent session when
+they name it and nothing uses it, and a unit of a profile while units are switched on. They do not
+get rid of what waits for its `Place` or its `Disk` that way.
 
 A later cleanup has no measurements of it, only the time when it was taken out. What has a ctime
 before that is what was compared. Anything else goes back, because every write, new name or move
 changes the ctime and nobody can set it. Our own deletions change it too: of the folders that
 they are in, which is what `.upto` is for, and of the other names of a file. Those are not written
 down, so when a removal stops between two names of one file, the other one goes back. A single file
-that was moved by itself has its ctime from the move, and there it is the time of `.upto` that
-counts: without that, as after a crash, it goes back.
+that was moved by itself has its ctime from the move, which says nothing. It is never left: it goes
+back at once when the removal stops, and at the next start after a crash.
 
-Nothing is removed without `openat2`, `renameat2` and the mount id of `statx`. A unit that filters
-system calls can take them away (`RestrictSUIDSGID` does). The daemon looks at its start, and
-`cannot_clean` of the state says so.
+That time has to be worth something. It is in the text of a link, which nobody can change, and it
+is the ctime of another one, so a `chown -R` of the whole folder or a copy of it shows. The clock
+of the machine is compared with the time since its start, which nobody sets. When they are not at
+one, everything goes back.
+
+What a stop leaves goes back more often than it has to on a file system that keeps whole seconds
+(ext4 with inodes of 128 bytes, ext3, some of NFS and sshfs): there, what was changed in the second
+in which it was taken out counts as changed later. Where a server gives the times (NFS, sshfs) and
+its clock differs from that of this machine by more than 2 seconds, all of it goes back. That is
+safe, and the next cleanup does the work again.
+
+What goes back finds its place taken when a tool has built the same thing anew in the meantime.
+Cargo does that with a build script, which has two names (`build-script-build` and
+`build_script_build-<hash>`). Then both stay, and the old one waits for its `Place`. That is a state
+and not an error: the journal says it once.
+
+Nothing is removed without `openat2`, the mount id of `statx`, symlinks, and a `renameat2` that
+replaces nothing. A unit that filters system calls can take them away (`RestrictSUIDSGID` does), and
+so can a file system. The daemon tries them at its start with files of its own, and `cannot_clean`
+of the state says which one is missing. What is left from before shows all the same.
+
+### On a full disk
+
+A removal writes down what it takes before it takes it, and that needs room on the disk of the
+state. The daemon keeps some there: `reserve`, 8 files of 8 KiB, made at its start and after every
+cache that went. When there is none left, it gives them up and tries once more.
+
+| What is full | What happens |
+|---|---|
+| The disk of the state, of bytes | it is cleaned as ever |
+| The disk of the state, of files (inodes) | the same: what is given up are 8 files |
+| Only the disk of a cache that is on another one | nothing goes from that cache: there has to be a folder beside it, and what is kept is on the other disk |
+| The disk of the state, and the cache is on another one with room | it is cleaned: the folder is there, and the link to it takes what is kept |
+| The disk of the state, from before the daemon started | nothing could be kept, and nothing goes until there is room for three links |
+
+Where nothing goes, the run says for each cache that there was no space. Deleting any file there is
+enough, and the next cleanup works.
 
 ### What is not promised
 
@@ -134,10 +179,12 @@ system calls can take them away (`RestrictSUIDSGID` does). The daemon looks at i
   it, whatever the time limit of the daemon is.
 - On a disk that is full at the very first start the daemon does not start: it cannot write down
   whose folder the state is.
-- On a disk without room for three links nothing is removed, because nobody could say afterwards
-  what it was.
-- What somebody puts into something that waits here, while the clock is set back to before it was
-  taken out, looks as old as the rest and goes with it.
+- A disk that was full before the daemon started, or another disk with a cache that is itself full
+  to the last block or file, is not cleaned until somebody frees a little there.
+- What somebody puts into something that waits here through a folder that they had open, while the
+  clock is set back to before it was taken out, goes with the rest if the clock is right again, to 2
+  seconds, or the machine was started anew, before a cleanup looks at it. So does what they put
+  there within 2 seconds of its being taken out while the clock is set back by less than that.
 - When even the mark that a policy is in doubt cannot be written (the disk can only be read, or has
   no inode left), while a policy that switches something on is being switched off, only this session
   is switched off. `policy.json` still says what it said, and the next daemon follows it. The person
@@ -174,5 +221,5 @@ allowed, as in the sandbox of Nix, it says so and leaves that part out. `tests/s
 the real daemon over its socket, with a made-up systemd on a bus of its own (`dbus-daemon`).
 `nix/module-check.nix` holds the units to what is said here. `nix/session-end-check.nix` boots a
 virtual machine with the real unit: a person's cleanup of a cold cache goes through whole and
-without an error, and the real systemd says what is the end of a session and what is not. The
-client in it is `examples/clean.rs`: `nix build .#checks.x86_64-linux.storage-sessionEnd`.
+without an error, also on a full disk, and the real systemd says what is the end of a session and
+what is not. The client in it is `examples/clean.rs`: `nix build .#checks.x86_64-linux.storage-sessionEnd`.
