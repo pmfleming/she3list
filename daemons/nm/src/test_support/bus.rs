@@ -93,6 +93,12 @@ impl TestBus {
         // A test can call what it serves here at once, see [`super::TestPeer::new`].
         Ok(connection.serve_at("/", super::TestEndpoint).build()?)
     }
+
+    /// As the daemon connects, with the agent that NetworkManager calls.
+    pub(crate) fn connect_daemon(&self) -> Result<Connection> {
+        let connection = Builder::address(self.address());
+        Ok(crate::daemon_secret::with_agent(connection).build()?)
+    }
 }
 
 impl Drop for TestBus {

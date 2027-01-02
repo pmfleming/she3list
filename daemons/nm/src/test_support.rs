@@ -56,7 +56,7 @@ impl TestPeer {
         let runtime = tokio::runtime::Runtime::new()?;
         let (server, client) = {
             let _entered = runtime.enter();
-            (bus.connect()?, bus.connect()?)
+            (bus.connect()?, bus.connect_daemon()?)
         };
         server.request_name(crate::nm::NM_DEST)?;
         Ok(Self {
@@ -87,7 +87,7 @@ impl TestPeer {
         // Bootstrap both object servers with serve_at: Builder::build waits for
         // their method-call subscriptions before starting the socket readers.
         // Lazy object_server().at() alone can lose the first request if the
-        // reader runs before the dispatch task has subscribed (zbus 5.16).
+        // reader runs before the dispatch task has subscribed.
         let server = zbus::connection::Builder::unix_stream(server_socket)
             .server(guid)
             .p2p()

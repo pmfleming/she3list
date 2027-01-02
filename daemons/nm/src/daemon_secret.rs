@@ -4,7 +4,7 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::{Duration, Instant};
 
-use crate::sync_dbus::Connection;
+use crate::sync_dbus::{Connection, connection::Builder};
 use anyhow::{Context, Result};
 use nm_api::events::{PromptRetired, SecretEvent, SecretPrompt, SecretPromptFlags};
 use nm_api::params::SecretProvideParams;
@@ -81,21 +81,20 @@ impl From<zbus::fdo::Error> for SecretAgentError {
     }
 }
 
+/// Without a daemon, before it has one and after it, each call is an error.
+#[derive(Default)]
 pub(crate) struct SecretAgentInterface {
-    runtime: Weak<DaemonRuntime>,
+    runtime: Mutex<Weak<DaemonRuntime>>,
 }
 
 impl SecretAgentInterface {
-    fn new(runtime: &Arc<DaemonRuntime>) -> Self {
-        Self {
-            runtime: Arc::downgrade(runtime),
-        }
+    fn runtime(&self) -> Option<Arc<DaemonRuntime>> {
+        crate::error::recover_lock(&self.runtime, "SecretAgent").upgrade()
     }
 
     async fn authorize(&self, header: &Header<'_>) -> zbus::fdo::Result<String> {
         let runtime = self
-            .runtime
-            .upgrade()
+            .runtime()
             .ok_or_else(|| zbus::fdo::Error::Failed("SecretAgent stopped".into()))?;
         let conn = runtime.network_manager_connection();
         let owner = zbus::fdo::DBusProxy::new(conn.inner())
@@ -113,15 +112,24 @@ impl SecretAgentInterface {
     }
 }
 
-/// Puts the agent on the connection to the system bus, where NetworkManager calls it.
+/// Puts the agent on a connection of the daemon that is still to be made. NetworkManager may
+/// call it in the moment in which it is registered. On a connection that stands already, the
+/// first call can be lost, and NetworkManager then waits for two minutes.
+pub(crate) fn with_agent(system: Builder<'_>) -> Builder<'_> {
+    system.serve_at(SECRET_AGENT_OBJECT_PATH, SecretAgentInterface::default())
+}
+
+/// The agent on the connection of this daemon works for it from now on.
 pub(crate) async fn export(runtime: &Arc<DaemonRuntime>) -> Result<()> {
     let system = runtime.network_manager_connection();
-    system
+    let agent = system
         .inner()
         .object_server()
-        .at(SECRET_AGENT_OBJECT_PATH, SecretAgentInterface::new(runtime))
+        .interface::<_, SecretAgentInterface>(SECRET_AGENT_OBJECT_PATH)
         .await
-        .context("export nm-daemon SecretAgent on system D-Bus")?;
+        .context("find the SecretAgent of nm-daemon on its connection")?;
+    let agent = agent.get().await;
+    *crate::error::recover_lock(&agent.runtime, "SecretAgent") = Arc::downgrade(runtime);
     Ok(())
 }
 
@@ -182,8 +190,7 @@ impl SecretAgentInterface {
         let mut request = PendingSecretRequest::new(connection_path, setting_name, hints, flags);
         let owner = self.authorize(&header).await?;
         request.nm_connection = self
-            .runtime
-            .upgrade()
+            .runtime()
             .map(|runtime| runtime.network_manager_connection());
         request.prepare(&connection, owner)?;
         let request = Arc::new(request);

@@ -109,10 +109,8 @@ pub(crate) struct Connection {
 }
 
 impl Connection {
-    pub(crate) fn system() -> zbus::Result<Self> {
-        connection::Builder::system()
-            .method_timeout(METHOD_TIMEOUT)
-            .build()
+    pub(crate) fn system() -> connection::Builder<'static> {
+        connection::Builder::system().method_timeout(METHOD_TIMEOUT)
     }
 
     pub(crate) fn inner(&self) -> &zbus::Connection {
@@ -273,6 +271,15 @@ pub(crate) mod connection {
 
         pub(crate) fn method_timeout(self, timeout: std::time::Duration) -> Self {
             Self(self.0.method_timeout(timeout))
+        }
+
+        /// From the first message on. What is served on a connection that stands already can
+        /// miss its first call, because zbus reads it before anybody takes calls from it.
+        pub(crate) fn serve_at<I>(self, path: &'static str, served: I) -> Self
+        where
+            I: zbus::object_server::Interface,
+        {
+            Self(self.0.serve_at(path, served))
         }
 
         /// The connection runs on the Tokio runtime current on this thread.
@@ -462,11 +469,6 @@ mod test_support {
             A::Error: Into<zbus::Error>,
         {
             Self(zbus::connection::Builder::address(address))
-        }
-
-        /// From the first message on. Served later, zbus 5.16 can lose the first call.
-        pub(crate) fn serve_at<I: Interface>(self, path: &'a str, served: I) -> Self {
-            Self(self.0.serve_at(path, served))
         }
     }
 }

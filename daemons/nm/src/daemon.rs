@@ -69,7 +69,7 @@ async fn run_until(config: Config, stop: impl Future<Output = ()>) -> Result<()>
     let listener = FrameListener::bind(&runtime_dir, nm_api::NmDaemon::SOCKET).await?;
     let tokio = tokio::runtime::Handle::current();
     let runtime = tokio::task::spawn_blocking(move || {
-        DaemonRuntime::start(crate::nm::Nm::new(config)?, tokio)
+        DaemonRuntime::start(crate::nm::Nm::of_daemon(config)?, tokio)
     })
     .await
     .context("join NetworkManager runtime initialization")??;

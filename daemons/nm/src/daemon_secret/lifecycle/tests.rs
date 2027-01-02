@@ -238,7 +238,7 @@ fn restart_recovers_registration_and_fences_pending_work_and_secrets() -> Result
         ),
         || {
             let bus = TestBus::new()?;
-            let connection = bus.connect()?;
+            let connection = bus.connect_daemon()?;
             let (executor, runtime) = start_runtime(connection.clone())?;
             connection.block_on(super::super::export(&runtime))?;
             let watch = executor.spawn(super::watch_network_manager(Arc::clone(&runtime)));
@@ -322,6 +322,32 @@ fn restart_recovers_registration_and_fences_pending_work_and_secrets() -> Result
             watch.abort();
             let _ = executor.block_on(watch);
             executor.block_on(runtime.shutdown());
+            Ok(())
+        },
+    )
+}
+
+/// NetworkManager may ask in the moment in which it has registered the agent, so whoever calls
+/// the agent's path has an answer from the first moment of the connection on. One whose calls
+/// are taken only some time after it is there can lose the first, and NetworkManager then waits
+/// for two minutes.
+#[test]
+fn the_daemons_connection_answers_before_the_agent_is_registered() -> Result<()> {
+    crate::test_support::workflows::isolated_on_bus(
+        concat!(
+            module_path!(),
+            "::the_daemons_connection_answers_before_the_agent_is_registered"
+        ),
+        |bus| {
+            let nm = Nm::of_daemon(crate::Config::from_environment())?;
+            let (agent, caller) = (nm.connection(), bus.connect()?);
+            let (answered, worker) = spawn_agent_call(&caller, &agent, |proxy| {
+                let profile = OwnedObjectPath::try_from(PROFILE).unwrap();
+                let which = (profile, WIFI_SECURITY);
+                proxy.call::<_, _, ()>("CancelGetSecrets", &which).is_err()
+            });
+            assert!(answered.recv_timeout(Duration::from_secs(5))?);
+            worker.join().unwrap();
             Ok(())
         },
     )
