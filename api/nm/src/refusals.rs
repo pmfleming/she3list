@@ -52,6 +52,9 @@ pub enum Problem {
         requested: WifiBand,
         available: Vec<WifiBand>,
     },
+    /// The Wi-Fi device could not be used in all the time there was: Wi-Fi is off, or the
+    /// device is not ready yet.
+    WifiUnavailable,
     /// The profile is saved with the change, and the connection that is active goes on
     /// without it.
     SavedNotApplied,

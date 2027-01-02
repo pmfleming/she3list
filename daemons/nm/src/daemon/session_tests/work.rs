@@ -208,6 +208,39 @@ fn a_vpn_that_has_just_ended_is_ended_already() -> Result<()> {
     )
 }
 
+/// The Wi-Fi device was not ready in all the time that the scan had.
+#[test]
+fn a_scan_without_a_ready_device_says_so() -> Result<()> {
+    session(
+        concat!(module_path!(), "::a_scan_without_a_ready_device_says_so"),
+        with([]),
+        async |session| {
+            session.state().unavailable = true;
+            let mut peer = session.peer().await?;
+            for strict in [true, false] {
+                let params = ScanParams {
+                    strict,
+                    timeout: Some(1),
+                    ..ScanParams::default()
+                };
+                let mut asked = peer.ask::<Scan>(&params).await?;
+                asked.answer().await?.map_err(no)?;
+                let mut steps = asked.then();
+                let over = |now: &ScanProgress| !matches!(now, ScanProgress::Scanning { .. });
+                let why = match steps.until(over).await? {
+                    ScanProgress::Failed(why) if strict => why,
+                    ScanProgress::Complete {
+                        warning: Some(why), ..
+                    } if !strict => why,
+                    other => anyhow::bail!("{other:?}"),
+                };
+                assert_eq!(why.why, Refused::Said(Problem::WifiUnavailable));
+            }
+            Ok(())
+        },
+    )
+}
+
 /// What its connection began ends with that, and is not begun again.
 #[test]
 fn a_connect_ends_with_its_connection() -> Result<()> {

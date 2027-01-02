@@ -25,7 +25,7 @@ NetworkManager limits how often it scans, so the daemon owns one scheduler per W
 - `wifi.scan` and refreshes of the cache share one scan per device. Who comes while one runs waits for its results.
 - Before a scan the daemon waits out NetworkManager's interval, measured from whichever is more recent: the device's `LastScan` (CLOCK_BOOTTIME) or the daemon's own previous request for that device. A scan is complete when `LastScan` is at least as late as the request, so an unrelated scan during the wait cannot falsely complete it.
 - A rejection that passes, such as `Scanning not allowed immediately following previous scan` or `Device.NotAllowed`, is tried again within the time of the caller. Any other, such as a missing permission, fails immediately.
-- A scan that cannot run in the time of the caller ends with `Failed` and `TimedOut` if the call was `strict`. Otherwise its states carry a `warning`, and it completes with the access points that NetworkManager knows.
+- A scan that cannot run in the time of the caller ends with `Failed` if the call was `strict`: with `WifiUnavailable` when NetworkManager turned it down all that time because the Wi-Fi device was not ready, and with `TimedOut` otherwise. Without `strict` its states carry a `warning`, and it completes with the access points that NetworkManager knows.
 - Cancelling is looked at while waiting for the interval and for the scheduler. To cancel one scan does not cancel those that joined it: they take the scheduler again within their own time.
 
 The interval, retry delay and poll granularity are values of the build, in [`config/timeouts.conf`](../config/timeouts.conf).
