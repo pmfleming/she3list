@@ -250,6 +250,28 @@ async fn there_are_only_so_many_files_at_once() {
     .await;
 }
 
+/// A file takes its turn, as all that is done with a device.
+#[tokio::test]
+async fn a_file_waits_for_what_is_done_with_its_device() {
+    let mut story = Story::begins().await;
+    story.obexd_comes().await;
+    let lantern = story.device(LANTERN).await;
+    let star = story.star(&lantern);
+    story.radio.held.hold("Connect");
+    let connect = DeviceOperationParams {
+        key: lantern,
+        operation: DeviceOperation::CONNECT,
+    };
+    let mut asked = story.caller.ask::<OperateDevice>(&connect).await.unwrap();
+    asked.answer().await.unwrap().unwrap();
+    story.is_held("Connect").await;
+    let mut sent = story.caller.ask::<SendFile>(&star).await.unwrap();
+    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    assert!(story.desk.asked.lock().unwrap().is_empty());
+    story.radio.held.answer("Connect");
+    sent.answer().await.unwrap().unwrap();
+}
+
 #[tokio::test]
 async fn files_that_come_in_are_for_everybody() {
     let mut story = Story::begins().await;

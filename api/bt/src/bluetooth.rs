@@ -205,7 +205,7 @@ shelllist_daemon_core::declare_api! {
         SendFile {
             name: "bluetooth.obex.send", params: SendFileParams, result: File, refuses: NotSent,
             then: FileProgress, handler: send_file,
-            policy: MethodPolicy { ack_budget_ms: 60_000, ..OPERATION },
+            policy: MethodPolicy { ack_budget_ms: IN_TURN.ack_budget_ms, ..OPERATION },
             example: SendFileParams { device_key: DEVICE.into(), path: "/selected/file".into() },
             result_example: examples::file(FileState::Queued),
         }

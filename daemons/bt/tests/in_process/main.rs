@@ -554,11 +554,12 @@ fn a_stop_in_the_middle_of_everything_leaves_nothing() {
 
                 daemon.searches().await;
                 let caller = &mut daemon.caller;
+                // Before the connection: a file waits for what is done with its device.
+                let sent = ask::<SendFile>(caller, &file).await;
+                ask::<SendFile>(caller, &file).await;
                 let connecting = ask::<OperateDevice>(caller, &connection).await;
                 let steps = caller.watch::<OperationProgress>(&connecting.request_id);
                 let mut steps = steps.await.unwrap();
-                let sent = ask::<SendFile>(caller, &file).await;
-                ask::<SendFile>(caller, &file).await;
                 let prompt = world.asks_to_confirm();
                 let offer = world.offers_a_file();
                 steps

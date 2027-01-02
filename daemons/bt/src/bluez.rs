@@ -742,6 +742,8 @@ impl BluetoothBackend for BluezBackend {
 
     async fn obex_target(&self, device_key: &str) -> Result<ObexTarget> {
         tracing::debug!(%device_key, "resolving outgoing OBEX target");
+        let gate = crate::task::device_gate(device_key);
+        let _exclusive = gate.lock().await;
         let (adapter, device) = self.find_device(device_key).await?;
         let paired = bluez_result(device.is_paired().await, "read outgoing OBEX paired state")?;
         let blocked = bluez_result(
