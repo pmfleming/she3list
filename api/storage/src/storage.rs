@@ -19,8 +19,9 @@ shelllist_daemon_core::declare_api! {
     daemons: [crate::StorageDaemon];
     table: 0;
     methods {
-        /// What goes on, and everything that is small. It reads the free space and nothing
-        /// else of the disk, so it may be asked again and again.
+        /// What goes on, and everything that is small. Of the disk it reads only the free space
+        /// and whether the room for cleaning a full one is there, so it may be asked again and
+        /// again.
         State {
             name: "storage.state", params: (), result: model::State,
             handler: state, policy: READ, example: (), result_example: examples::state(),

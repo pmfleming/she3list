@@ -115,10 +115,15 @@ impl Reserve {
     }
     // Why not all of it is there. A sentence for the state.
     pub(super) fn missing(&self) -> Option<String> {
+        let none = |it: &anyhow::Error| it.downcast_ref() == Some(&Errno::NOENT);
         let why = match self.open(false) {
             Ok((_, ours)) if (0..FILES).all(|it| ours.contains(&it.to_string())) => return None,
-            Ok(_) => format!("there was none for all of {}", self.path.display()),
-            Err(error) => format!("{error:#}"),
+            Err(error) if !none(&error) => format!("{error:#}"),
+            // There was no room for it, or somebody has taken of it.
+            _ => format!(
+                "{} is not whole, and is made good after the next piece of work if there is room",
+                self.path.display()
+            ),
         };
         Some(format!(
             "Too little room is kept for cleaning a full disk: {why}"
@@ -153,8 +158,9 @@ impl Reserve {
 }
 fn keep(folder: &File, number: &str) -> Result<()> {
     let flags = OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::CLOEXEC;
-    let write = || -> Result<()> {
-        let mut file = File::from(openat(folder, MAKING, flags, Mode::RUSR | Mode::WUSR)?);
+    // When something has come there since the folder was looked through, that stays.
+    let mut file = File::from(openat(folder, MAKING, flags, Mode::RUSR | Mode::WUSR)?);
+    let mut write = || -> Result<()> {
         file.write_all(&CONTENT)?;
         file.sync_all()?;
         renameat_with(folder, MAKING, folder, number, RenameFlags::NOREPLACE)?;
@@ -164,27 +170,4 @@ fn keep(folder: &File, number: &str) -> Result<()> {
 }
 
 #[cfg(test)]
-#[test]
-fn a_folder_of_another_user_is_left_as_it_is() {
-    let temp = tempfile::tempdir().unwrap();
-    let path = temp.path().canonicalize().unwrap().join("reserve");
-    let count = || std::fs::read_dir(&path).unwrap().count();
-    let user = crate::caches::uid();
-    let reserve = |user| Reserve {
-        path: path.clone(),
-        user,
-    };
-    reserve(user).make();
-    assert_eq!((count(), reserve(user).missing()), (FILES, None));
-    // As that one would see it.
-    let theirs = reserve(user + 1);
-    std::fs::remove_file(path.join("3")).unwrap();
-    theirs.make();
-    assert_eq!((count(), theirs.give_up()), (FILES - 1, false));
-    assert!(theirs.missing().unwrap().contains("is not private"));
-    // And one that had to stop while it wrote is made good.
-    std::fs::write(path.join(MAKING), &CONTENT[..100]).unwrap();
-    reserve(user).make();
-    assert_eq!((count(), reserve(user).missing()), (FILES, None));
-    assert!(reserve(user).give_up() && count() == 0);
-}
+mod tests;

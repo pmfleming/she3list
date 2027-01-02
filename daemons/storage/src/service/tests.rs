@@ -286,6 +286,17 @@ fn a_cleanup_whose_history_could_not_be_saved_is_shown_and_not_lost() {
         error,
         "The cleanup went through, but its record was not saved"
     );
+    // One that a person or its time has ended did not go through.
+    for (cancelled, timed_out) in [(true, false), (false, true)] {
+        let run = Run {
+            cancelled,
+            timed_out,
+            ..Run::begun("stopped".into(), Trigger::Manual, 1)
+        };
+        publish(&storage, Done::measured(Some(run), Ok(None)));
+        let error = storage.state().error.unwrap();
+        assert_eq!(error, "The cleanup has ended, but its record was not saved");
+    }
 }
 
 #[test]

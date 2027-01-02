@@ -884,6 +884,14 @@ async fn what_is_put_in_a_place_while_the_call_that_empties_it_is_held_up_stays(
 /// looked at it again. Here they have a tenth of a second for that.
 #[tokio::test]
 async fn another_name_of_a_file_that_is_written_while_the_first_one_goes_stays() -> Result<()> {
+    written_between(true).await
+}
+/// The same with as many bytes as there were: only the time says it.
+#[tokio::test]
+async fn another_name_of_a_file_that_is_overwritten_while_the_first_one_goes_stays() -> Result<()> {
+    written_between(false).await
+}
+async fn written_between(longer: bool) -> Result<()> {
     use std::{io::Write as _, os::unix::fs::MetadataExt as _};
     let home = Home::new()?;
     let folder = home.agent_session().join("scratchpad");
@@ -904,7 +912,8 @@ async fn another_name_of_a_file_that_is_written_while_the_first_one_goes_stays()
         let mut taken = removals.flatten().map(|it| it.path());
         let taken = taken.find(|it| it.extension().is_some_and(|it| it == "gone"))?;
         let names = ["one", "other"].map(|it| taken.join("scratchpad").join(it));
-        let open = |it| fs::File::options().append(true).open(it).ok();
+        let options = fs::File::options().append(longer).write(true).clone();
+        let open = |it| options.open(it).ok();
         let file = names.iter().find_map(open)?;
         (file.metadata().ok()?.nlink() == 2).then_some(file)
     };
@@ -919,11 +928,15 @@ async fn another_name_of_a_file_that_is_written_while_the_first_one_goes_stays()
         ensure!(started.elapsed() < PATIENCE, "nothing goes");
         tokio::time::sleep(Duration::from_millis(1)).await;
     }
-    open.write_all(b" and mine")?;
+    let (written, all) = match longer {
+        true => (" and mine", "notes and mine"),
+        false => ("mine!", "mine!"),
+    };
+    open.write_all(written.as_bytes())?;
     settled(&mut peer).await?;
     assert_eq!(open.metadata()?.nlink(), 1, "what was written is gone");
     let kept = [one, other].into_iter().find(|it| it.exists());
-    assert_eq!(fs::read_to_string(kept.unwrap())?, "notes and mine");
+    assert_eq!(fs::read_to_string(kept.unwrap())?, all);
     daemon.0.kill()?;
     Ok(())
 }
