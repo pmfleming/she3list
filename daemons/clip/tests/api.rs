@@ -10,9 +10,9 @@ use clip_api::{
     },
     params::{
         ActionParams, DeleteEntriesParams, EditCancelParams, EditCommitParams, EntryAction,
-        EntryParams, EntryTarget, FileSelection, FileSelectionOperation, Page, PublishParams,
-        PublishTextParams, QueryParams, ScreenshotRegion, SensitiveTextParams, SessionParams,
-        SettingsUpdate, ThumbnailParams, WipeParams,
+        EntryParams, EntryTarget, FilePath, FileSelection, FileSelectionOperation, Page,
+        PublishParams, PublishTextParams, QueryParams, ScreenshotRegion, SensitiveTextParams,
+        SessionParams, SettingsUpdate, ThumbnailParams, WipeParams,
     },
     refusals::{
         NoEntry, NoPage, NoSession, NoThumbnail, NotActed, NotDeleted, NotEditable, NotSwitched,
@@ -40,7 +40,7 @@ fn entry(id: &str, kind: EntryKind, text: Option<&str>) -> EntryDetails {
             current: false,
             preview: text.unwrap_or("binary").into(),
         },
-        text: text.map(str::to_owned),
+        text: text.map(|it| Secret::new(it.to_owned())),
         files: vec![],
         image: None,
         preview_truncated: false,
@@ -167,7 +167,7 @@ async fn pages_are_bound_to_a_revision_and_to_their_caller() {
     assert_eq!(second.next, None);
     let foreign = api.history_query(ask(next), "another").await;
     assert_eq!(said(foreign), NoPage::CursorOver);
-    let changed = backend.replace("one", 1, "text/plain", b"changed");
+    let changed = backend.replace("one", 1, "text/plain", Secret::new("changed".into()));
     changed.await.unwrap();
     let over = api.history_query(ask(next), ME).await;
     assert_eq!(said(over), NoPage::CursorOver);
@@ -282,7 +282,7 @@ async fn what_breaks_a_rule_is_refused_by_the_name_of_its_field() {
 
     let files = |paths: &[&str]| FileSelection {
         operation: FileSelectionOperation::Copy,
-        paths: paths.iter().map(Into::into).collect(),
+        paths: paths.iter().map(FilePath::new).collect(),
     };
     let length = Rule::Length {
         least: 1,
@@ -344,7 +344,7 @@ async fn what_is_published_says_what_it_was() {
     };
     let files = FileSelection {
         operation: FileSelectionOperation::Cut,
-        paths: vec!["/tmp/one.txt".into(), "/tmp/two.txt".into()],
+        paths: ["/tmp/one.txt", "/tmp/two.txt"].map(FilePath::new).into(),
     };
     let region = ScreenshotRegion {
         x: -1280,

@@ -14,7 +14,7 @@ use clip_api::{
     },
     model::{EntryKind, EntrySummary, History, OperationResult, OperationStatus},
     params::{
-        ActionParams, EditCommitParams, EntryAction, EntryParams, FileSelection,
+        ActionParams, EditCommitParams, EntryAction, EntryParams, FilePath, FileSelection,
         FileSelectionOperation, OperationParams, PauseParams, QueryParams, ScreenshotRegion,
         SensitiveTextParams, SessionParams, SettingsUpdate, WipeParams,
     },
@@ -996,7 +996,7 @@ async fn rehearse(args: &Args, sandbox: &mut Sandbox) -> Result<()> {
     fs::write(&path, "synthetic fixture")?;
     api.call::<PublishFiles>(&FileSelection {
         operation: FileSelectionOperation::Cut,
-        paths: vec![path.clone()],
+        paths: vec![FilePath::new(path.clone())],
     })
     .await?;
     let uri = format!("{}\r\n", url::Url::from_file_path(&path).unwrap());

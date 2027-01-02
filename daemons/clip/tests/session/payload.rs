@@ -118,7 +118,11 @@ async fn the_longest_lists_of_files_are_told_and_edited() -> Result<()> {
     let check = |told: EntryDetails, text: &str, files: usize| {
         assert_eq!(told.text.unwrap().reveal_secret(), text);
         assert_eq!(told.files.len(), files);
-        assert!(told.files.iter().all(|file| file.uri.ends_with("%7B")));
+        assert!(
+            told.files
+                .iter()
+                .all(|file| file.uri.reveal_secret().ends_with("%7B"))
+        );
     };
     for (text, files) in [
         (one("file:///"), 1),

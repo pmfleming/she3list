@@ -17,6 +17,7 @@ use crate::{
         ScreenshotRegion, operation_error,
     },
     model::{OperationKind, OperationResult, OperationStatus},
+    selection::secret,
 };
 
 /// Direct captures have no Operations entry to own their staging file.
@@ -69,9 +70,11 @@ impl HistoryBackend {
 fn publish_capture(backend: &HistoryBackend, path: &Path, max_bytes: u64) -> BackendResult<()> {
     let bytes = read_edited_image(path, max_bytes)
         .ok_or_else(|| operation_error("Screenshot is not a valid bounded PNG"))?;
-    backend
-        .selection
-        .publish("image/png", bytes, max_bytes.min(MAX_THUMBNAIL_BYTES))?;
+    backend.selection.publish(
+        "image/png",
+        secret(bytes),
+        max_bytes.min(MAX_THUMBNAIL_BYTES),
+    )?;
     backend.selection_changed()
 }
 

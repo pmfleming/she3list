@@ -135,7 +135,7 @@ async fn a_file_has_any_name_there_is() -> Result<()> {
         ..ActionParams::of(entry.id, entry.revision, EntryAction::ImageAsFile)
     };
     let linked = peer.call::<Action>(&link).await?.map_err(no)?;
-    assert_eq!(linked.path.unwrap(), path.to_string_lossy());
+    assert_eq!(linked.path.unwrap().reveal_secret(), path);
     session.shutdown().await
 }
 

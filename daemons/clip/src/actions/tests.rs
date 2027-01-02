@@ -89,7 +89,10 @@ async fn edits_and_paste_authority_are_owner_scoped_single_use_and_require_publi
         let foreign = paste(&service, EntryAction::Paste, &session, THEIRS).await;
         assert_eq!(foreign.unwrap_err(), Refused::Said(NotActed::NoSession));
         let unchanged = backend.details("entry", 1024).await.unwrap();
-        assert_eq!(unchanged.text.as_deref(), Some("https://example.test"));
+        assert_eq!(
+            unchanged.text.unwrap().reveal_secret(),
+            "https://example.test"
+        );
         assert!(!unchanged.entry.current);
         assert!(!service.sessions.test_is_armed(&session).await);
 
@@ -168,18 +171,27 @@ async fn an_edit_that_is_refused_changes_nothing_and_is_over() {
         let service = ClipboardService::new(backend.clone());
         let id = begin_edit(&service, MINE).await;
         if case == "revision" {
-            let other = backend.replace("entry", 1, "text/plain", b"concurrent value");
+            let other = backend.replace(
+                "entry",
+                1,
+                "text/plain",
+                Secret::new("concurrent value".into()),
+            );
             other.await.unwrap();
         }
         if case == "expiry" {
             let mut edits = service.edits.lock().await;
             edits.get_mut(&id).unwrap().expires = Instant::now();
         }
-        let expected = backend.details("entry", 1024).await.unwrap();
+        let now = async || {
+            let details = backend.details("entry", 1024).await.unwrap();
+            (details.entry, details.text.unwrap().reveal_secret().clone())
+        };
+        let expected = now().await;
         let session = (case == "session").then_some("expired");
         let refused = commit(&service, (&id, value, session), limit, MINE).await;
         assert_eq!(refused.unwrap_err(), Refused::Said(why), "{case}");
-        assert_eq!(backend.details("entry", 1024).await.unwrap(), expected);
+        assert_eq!(now().await, expected);
         // Paste authority is validated before consuming the edit. Once an
         // owned edit is consumed, validation failures must not allow replay.
         let retry = commit(&service, (&id, "retry", None), 1024, MINE).await;

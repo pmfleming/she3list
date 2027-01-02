@@ -62,13 +62,11 @@ impl ArtifactRegistry {
         Ok(())
     }
     pub fn activate_if_generated(&self, path: &Path) -> BackendResult<()> {
-        let generated = self
-            .store
-            .artifact_get(
-                path.to_str()
-                    .ok_or_else(|| operation_error("Generated path is not UTF-8"))?,
-            )?
-            .is_some();
+        let generated = match path.to_str() {
+            Some(path) => self.store.artifact_get(path)?.is_some(),
+            // The names that are generated are texts, so this one is the person's.
+            None => false,
+        };
         *self.active.lock().map_err(|_| super::lock_error())? = generated.then(|| path.to_owned());
         Ok(())
     }

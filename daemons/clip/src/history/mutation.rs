@@ -14,9 +14,13 @@ use crate::{
     },
     history_store::{HistoryStore, Unfinished},
     model::{EntryAction, EntryKind, OperationKind, OperationResult, OperationStatus},
-    selection::{Uncleared, effective_limit, read_path, validate_size},
+    selection::{Uncleared, effective_limit, plain, read_path, secret, validate_size},
 };
-use clip_api::{LEFT_AFTER_DELETING, LEFT_AFTER_EDITING};
+use clip_api::{
+    LEFT_AFTER_DELETING, LEFT_AFTER_EDITING,
+    params::{Content, FilePath},
+};
+use shelllist_daemon_core::socket::Secret;
 use std::{
     borrow::Cow,
     fs,
@@ -112,10 +116,10 @@ impl HistoryBackend {
         max_bytes: u64,
     ) -> BackendResult<OperationResult> {
         let (summary, bytes) = selected_image(self, id, expected, max_bytes)?;
-        let content = resolved_content(&summary.mime, &bytes, max_bytes);
-        let path = prepare_image_file(self, &content, &bytes)?;
+        let content = resolved_content(&summary.mime, plain(&bytes), max_bytes);
+        let path = prepare_image_file(self, &content, plain(&bytes))?;
         let created = matches!(path, Cow::Owned(_));
-        self.track_image_file(&path, created, &summary.id, content.mime(), &bytes)?;
+        self.track_image_file(&path, created, &summary.id, content.mime(), plain(&bytes))?;
         if let Err(error) = publish_image_uri(self, &path, max_bytes) {
             self.rollback_image_file(&path, created)?;
             return Err(error);
@@ -132,7 +136,7 @@ impl HistoryBackend {
                 "Image file link copied"
             },
         );
-        result.path = Some(path.to_string_lossy().into_owned());
+        result.path = Some(FilePath::new(path));
         Ok(result)
     }
     pub(super) fn launch_annotation(
@@ -156,18 +160,18 @@ impl HistoryBackend {
     ) -> BackendResult<AnnotationStage> {
         let limit = max_bytes.min(MAX_THUMBNAIL_BYTES);
         let (summary, bytes) = selected_image(self, id, expected, limit)?;
-        let content = resolved_content(&summary.mime, &bytes, limit);
+        let content = resolved_content(&summary.mime, plain(&bytes), limit);
         let (mime, image_bytes) = match content.image() {
             Some(ResolvedImage::Inline { mime, .. }) => (*mime, bytes),
             Some(ResolvedImage::LocalFile(source)) => {
-                (source.mime, read_path(&source.path, limit)?)
+                (source.mime, secret(read_path(&source.path, limit)?))
             }
             None => return Err(invalid_entry("Only image entries support this action")),
         };
         let directory = self.runtime_directory("clip-daemon/edits")?;
         let input = unique_path(&directory, image_extension(mime));
         let output = unique_path(&directory, "png");
-        write_private(&input, &image_bytes)?;
+        write_private(&input, plain(&image_bytes))?;
         Ok(AnnotationStage {
             input,
             output,
@@ -437,7 +441,7 @@ fn apply_annotation(
     // Capture deduplicates against the committed image using SQL MIME/content identity.
     if let Err(error) = backend
         .selection
-        .publish("image/png", bytes, max_bytes)
+        .publish("image/png", secret(bytes), max_bytes)
         .and_then(|_| backend.selection_changed())
     {
         completion.message = format!("Image edit committed. {LEFT_AFTER_EDITING}");
@@ -454,9 +458,9 @@ fn selected_bytes(
     id: &str,
     expected: Option<u64>,
     max_bytes: u64,
-) -> BackendResult<(crate::model::EntrySummary, Vec<u8>)> {
+) -> BackendResult<(crate::model::EntrySummary, Secret<Content>)> {
     let mut stored = backend.selected(id, expected)?;
-    validate_size(stored.bytes.len() as u64, max_bytes)?;
+    validate_size(stored.bytes().len() as u64, max_bytes)?;
     // Internal content resolution needs the captured MIME, not the semantic UI
     // label (a file URI can have an image/png summary but still contain a URI).
     stored.summary.mime = stored.mime;
@@ -467,7 +471,7 @@ fn selected_image(
     id: &str,
     expected: Option<u64>,
     max_bytes: u64,
-) -> BackendResult<(crate::model::EntrySummary, Vec<u8>)> {
+) -> BackendResult<(crate::model::EntrySummary, Secret<Content>)> {
     let selected = selected_bytes(backend, id, expected, max_bytes)?;
     (selected.0.kind == EntryKind::Image)
         .then_some(selected)
@@ -479,10 +483,10 @@ fn resolved_content<'a>(mime: &'a str, bytes: &[u8], max_bytes: u64) -> Resolved
 fn publish_entry(
     backend: &HistoryBackend,
     summary: &crate::model::EntrySummary,
-    bytes: Vec<u8>,
+    bytes: Secret<Content>,
     max_bytes: u64,
 ) -> BackendResult<()> {
-    let content = resolved_content(&summary.mime, &bytes, max_bytes);
+    let content = resolved_content(&summary.mime, plain(&bytes), max_bytes);
     if summary.kind == EntryKind::Image && content.kind() != EntryKind::Image {
         return Err(invalid_entry(
             "Clipboard image file is missing, unsafe, invalid, or exceeds the size limit",
@@ -515,7 +519,7 @@ fn publish_image_uri(backend: &HistoryBackend, path: &Path, max_bytes: u64) -> B
         .map_err(|_| operation_error("Could not create image file URI"))?;
     backend
         .selection
-        .publish_file_link(format!("{uri}\r\n").into_bytes(), max_bytes)
+        .publish_file_link(secret(format!("{uri}\r\n")), max_bytes)
 }
 fn image_directory(backend: &HistoryBackend) -> BackendResult<PathBuf> {
     let directory = backend.config.generated_images.clone();
@@ -563,14 +567,14 @@ mod tests {
         let (internal, bytes) =
             super::selected_image(&backend, &entry.id, Some(entry.revision), 1024).unwrap();
         assert_eq!(internal.mime, "text/uri-list");
-        assert_eq!(bytes, uri.as_bytes());
+        assert_eq!(super::plain(&bytes), uri.as_bytes());
         let error =
             super::selected_image(&backend, &entry.id, Some(entry.revision), 1).unwrap_err();
         assert_eq!(
             error.kind,
             crate::backend::BackendErrorKind::TooLarge { most: 1 }
         );
-        let content = super::resolved_content(&internal.mime, &bytes, 1024);
+        let content = super::resolved_content(&internal.mime, super::plain(&bytes), 1024);
         assert_eq!(content.local_image().unwrap().path, image);
         let details =
             crate::history::content::entry_details(store.get(&entry.id, None).unwrap(), 1024);
@@ -1118,7 +1122,7 @@ mod tests {
         backend.finish_wipe().unwrap();
         assert!(!image.exists());
         assert_eq!(store.unfinished().unwrap(), None);
-        assert_eq!(store.get(&since.id, None).unwrap().bytes, b"made-up");
+        assert_eq!(store.get(&since.id, None).unwrap().bytes(), b"made-up");
         store.shutdown().unwrap();
     }
 
@@ -1145,7 +1149,7 @@ mod tests {
         assert!(!folder.join("history.db-new").exists());
         assert!(std::path::Path::new(&thumbnail).exists() && staged.input.exists());
         // The history goes on, and can be wiped once nothing is in the way.
-        assert_eq!(store.get(&entry.id, None).unwrap().bytes, picture(400));
+        assert_eq!(store.get(&entry.id, None).unwrap().bytes(), picture(400));
         store.insert("text/plain", b"later").unwrap();
         for taken in &taken {
             std::fs::remove_dir_all(taken).unwrap();

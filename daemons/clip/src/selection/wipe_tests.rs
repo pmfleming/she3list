@@ -195,9 +195,11 @@ async fn wiped(socket: &Path) {
     assert!(screen.pastable().is_some());
 
     // The daemon has the clipboard itself.
-    let mine = daemon
-        .backend
-        .publish("text/plain", b"of the daemon".to_vec(), 1024);
+    let mine = daemon.backend.publish(
+        "text/plain",
+        crate::selection::secret(b"of the daemon"),
+        1024,
+    );
     mine.await.unwrap();
     daemon.recorded(&["of the daemon", "after the wipe"]).await;
     assert_eq!(daemon.wipe().await, None);

@@ -12,12 +12,14 @@ use crate::{
     classification::classify,
     history_store::StoredEntry,
     model::{
-        EntryDetails, EntryKind, EntryThumbnail, FilePreview, FileSelectionOperation, ImageMetadata,
+        EntryDetails, EntryKind, EntryThumbnail, FilePreview, FileSelectionOperation,
+        ImageMetadata, that_fit,
     },
     selection::{file_word, read_path},
 };
 use image::{DynamicImage, ImageReader, Limits};
 use sha2::{Digest, Sha256};
+use shelllist_daemon_core::socket::Secret;
 use std::{
     fs::{self, File},
     io::{self, BufRead, BufReader, Seek, Write},
@@ -45,7 +47,7 @@ impl HistoryBackend {
             None => {
                 let stored = self.selected(id, Some(summary.revision))?;
                 let content =
-                    ResolvedContent::resolve(&stored.mime, &stored.bytes, MAX_THUMBNAIL_BYTES);
+                    ResolvedContent::resolve(&stored.mime, stored.bytes(), MAX_THUMBNAIL_BYTES);
                 write_thumbnail(&stored, &content, edge, &path)?
             }
         };
@@ -100,7 +102,7 @@ fn write_thumbnail(
 ) -> BackendResult<(u32, u32)> {
     let image = match content.image() {
         Some(ResolvedImage::Inline { .. }) if stored.summary.byte_size <= MAX_THUMBNAIL_BYTES => {
-            decode_image(io::Cursor::new(&stored.bytes))?
+            decode_image(io::Cursor::new(stored.bytes()))?
         }
         Some(ResolvedImage::LocalFile(source)) => {
             let bytes = read_path(&source.path, MAX_THUMBNAIL_BYTES)?;
@@ -135,16 +137,19 @@ fn write_whole(path: &Path, bytes: &[u8]) -> BackendResult<()> {
 
 /// It cannot fail: an edit is done by the time that its answer is made.
 pub(super) fn entry_details(stored: StoredEntry, max_text_bytes: usize) -> EntryDetails {
+    let content = stored.bytes();
     let limit = max_text_bytes.min(MAX_DETAILS_BYTES);
-    let truncated = stored.bytes.len() > limit;
-    let mut bytes = &stored.bytes[..stored.bytes.len().min(limit)];
+    let truncated = content.len() > limit;
+    let mut bytes = &content[..content.len().min(limit)];
     let text = match std::str::from_utf8(bytes) {
-        Ok(text) => Some(text.to_owned()),
+        Ok(text) => Some(Secret::new(text.to_owned())),
         // A cut inside a multi-byte character leaves only an incomplete final
         // sequence; keep the valid prefix instead of reporting non-UTF-8 text.
         Err(error) if truncated && error.error_len().is_none() => {
             bytes = &bytes[..error.valid_up_to()];
-            std::str::from_utf8(bytes).ok().map(str::to_owned)
+            std::str::from_utf8(bytes)
+                .ok()
+                .map(|text| Secret::new(text.to_owned()))
         }
         Err(_) => None,
     };
@@ -152,7 +157,7 @@ pub(super) fn entry_details(stored: StoredEntry, max_text_bytes: usize) -> Entry
     EntryDetails {
         text,
         image: content.image_metadata(),
-        files: content.into_files(),
+        files: that_fit(content.into_files()),
         preview_truncated: truncated,
         entry: stored.summary,
     }
@@ -348,8 +353,8 @@ fn file_preview(
         .unwrap_or_else(|| "File".into());
     Some(FilePreview {
         exists: local_path.is_some_and(|path| path.exists()),
-        uri: url.to_string(),
-        display_name,
+        uri: Secret::new(url.into()),
+        display_name: Secret::new(display_name),
         operation,
     })
 }
@@ -384,7 +389,10 @@ fn local_image_source_from_files(
     max_bytes: u64,
 ) -> Option<LocalImageSource> {
     let [file] = files else { return None };
-    let path = Url::parse(&file.uri).ok()?.to_file_path().ok()?;
+    let path = Url::parse(file.uri.reveal_secret())
+        .ok()?
+        .to_file_path()
+        .ok()?;
     let metadata = path.symlink_metadata().ok()?;
     if !metadata.is_file() || metadata.len() > max_bytes {
         return None;
@@ -586,7 +594,7 @@ mod tests {
         let files =
             ResolvedContent::resolve("text/plain", b"note\nfile:///tmp/a.txt\n", 1024).into_files();
         assert_eq!(files.len(), 1);
-        assert_eq!(files[0].uri, "file:///tmp/a.txt");
+        assert_eq!(files[0].uri.reveal_secret(), "file:///tmp/a.txt");
         // URI lists may legitimately name remote resources.
         let files =
             ResolvedContent::resolve("text/uri-list", b"https://example.test/a", 1024).into_files();
@@ -606,7 +614,7 @@ mod tests {
                 preview: String::new(),
             },
             mime: mime.into(),
-            bytes: bytes.to_vec(),
+            bytes: Secret::new(bytes.to_vec().into()),
         }
     }
 
@@ -633,7 +641,7 @@ mod tests {
             ] {
                 let text = most(start, rest, lines);
                 let details = entry_details(stored("text/uri-list", text.as_bytes()), usize::MAX);
-                let told: clip_api::model::EntryDetails = details.into();
+                let told = details;
                 assert_eq!(told.files.len(), lines, "{start}{rest}");
                 let written = clip_api::clipboard::Details::write_answer(&Ok(told));
                 assert!(written.is_ok(), "{start}{rest}, {lines} lines");
@@ -646,12 +654,12 @@ mod tests {
         // "日本語" is three 3-byte characters; a 7-byte cut splits the third.
         let details = entry_details(stored("text/plain", "日本語".as_bytes()), 7);
         assert!(details.preview_truncated);
-        assert_eq!(details.text.as_deref(), Some("日本"));
+        assert_eq!(details.text.unwrap().reveal_secret(), "日本");
         let details = entry_details(stored("text/plain", "日本語".as_bytes()), 9);
         assert!(!details.preview_truncated);
-        assert_eq!(details.text.as_deref(), Some("日本語"));
+        assert_eq!(details.text.unwrap().reveal_secret(), "日本語");
         // Genuinely invalid bytes inside the window still have no text.
         let details = entry_details(stored("text/plain", &[b'a', 0xff, b'b', b'c']), 3);
-        assert_eq!(details.text, None);
+        assert!(details.text.is_none());
     }
 }

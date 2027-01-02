@@ -9,9 +9,9 @@ use clip_api::{
     MAX_DELETE_ENTRIES, MAX_TEXT_BYTES,
     model::{Committed, Edit, Paste, Publication, Session},
     params::{
-        ActionParams, DeleteEntriesParams, EditCancelParams, EditCommitParams, EntryParams,
-        PublishParams, PublishTextParams, QueryParams, SearchParams, SensitiveTextParams,
-        SessionParams, SettingsUpdate, ThumbnailParams,
+        ActionParams, Content, DeleteEntriesParams, EditCancelParams, EditCommitParams,
+        EntryParams, PublishParams, PublishTextParams, QueryParams, SearchParams,
+        SensitiveTextParams, SessionParams, SettingsUpdate, ThumbnailParams,
     },
     refusals::{
         NoEntry, NoPage, NoScreenshot, NoSession, NoThumbnail, NotActed, NotDeleted, NotEditable,
@@ -41,7 +41,7 @@ use crate::{
     },
     owned::{Owned, release_owned, take_owned},
     refusals::Invalid,
-    selection::{SENSITIVE_BYTES, SENSITIVE_SECONDS, is_mime},
+    selection::{SENSITIVE_BYTES, SENSITIVE_SECONDS, is_mime, secret},
     session::SessionManager,
     settings::{MAX_ENTRIES, MAX_ENTRY_BYTES, MAX_FAVORITES},
 };
@@ -207,9 +207,13 @@ impl ClipboardService {
             }
             .into());
         }
-        let bytes = params.bytes.reveal_secret().as_ref();
-        self.publish_content(field_name!("bytes"), &params.mime, bytes, max_entry_bytes)
-            .await
+        self.publish_content(
+            field_name!("bytes"),
+            &params.mime,
+            params.bytes,
+            max_entry_bytes,
+        )
+        .await
     }
 
     pub(crate) async fn publish_text(
@@ -219,6 +223,9 @@ impl ClipboardService {
     ) -> Answer<OperationResult, NotPublished> {
         const MIME: &str = "text/plain;charset=utf-8";
         let text = params.text.reveal_secret().as_bytes();
+        // Before it is copied.
+        crate::selection::validate_size(text.len() as u64, max_entry_bytes)?;
+        let text = secret(text);
         self.publish_content(field_name!("text"), MIME, text, max_entry_bytes)
             .await
     }
@@ -227,19 +234,19 @@ impl ClipboardService {
         &self,
         field: FieldName,
         mime: &str,
-        bytes: &[u8],
+        bytes: Secret<Content>,
         max_entry_bytes: u64,
     ) -> Answer<OperationResult, NotPublished> {
-        if bytes.is_empty() {
+        let size = bytes.reveal_secret().as_ref().len();
+        if size == 0 {
             return Err(Invalid {
                 field,
                 rule: Rule::Empty,
             }
             .into());
         }
-        // Before it is copied.
-        crate::selection::validate_size(bytes.len() as u64, max_entry_bytes)?;
-        let published = self.backend.publish(mime, bytes.to_vec(), max_entry_bytes);
+        crate::selection::validate_size(size as u64, max_entry_bytes)?;
+        let published = self.backend.publish(mime, bytes, max_entry_bytes);
         Ok(published.await?)
     }
 
@@ -389,7 +396,7 @@ impl ClipboardService {
         };
         let edit = Edit {
             id: format!("edit-{}", Uuid::new_v4()),
-            value: Secret::new(value),
+            value,
             entry_id: details.entry.id,
             revision: details.entry.revision,
             mime: details.entry.mime,
@@ -425,7 +432,7 @@ impl ClipboardService {
         let lease = take_owned(&mut *self.edits().await, &params.edit_id, owner)
             .ok_or(Refused::Said(NotSaved::NoEdit))?;
         let replacement = lease
-            .replace(&self.backend, params.value.reveal_secret(), max_entry_bytes)
+            .replace(&self.backend, params.value, max_entry_bytes)
             .await?;
         let paste = match params.paste_session_id {
             Some(session_id) => {
@@ -450,7 +457,7 @@ impl ClipboardService {
             None => None,
         };
         Ok(Committed {
-            entry: replacement.entry.into(),
+            entry: replacement.entry,
             publication: Publication {
                 published: replacement.selection_published,
                 message: replacement.publication_message,
@@ -482,16 +489,16 @@ impl EditLease {
     async fn replace(
         self,
         backend: &Backend,
-        value: &str,
+        value: Secret<String>,
         max_entry_bytes: u64,
     ) -> Answer<crate::model::ReplacementResult, NotSaved> {
         let most = (MAX_TEXT_BYTES as u64).min(max_entry_bytes);
-        if value.len() as u64 > most {
+        if value.reveal_secret().len() as u64 > most {
             return Err(Refused::Said(NotSaved::TooLarge { most }));
         }
         validate_revision(Some(self.revision), backend.revision(&self.entry_id).await?)?;
         Ok(backend
-            .replace(&self.entry_id, self.revision, &self.mime, value.as_bytes())
+            .replace(&self.entry_id, self.revision, &self.mime, value)
             .await?)
     }
 }
@@ -513,7 +520,11 @@ fn validate_delete_targets(entries: &[EntryTarget]) -> Result<(), Invalid> {
 fn validate_files(selection: &FileSelection) -> Result<(), Invalid> {
     let field = field_name!("paths");
     in_length(field.clone(), selection.paths.len(), 1, MAX_FILES)?;
-    if selection.paths.iter().any(|path| !path.is_absolute()) {
+    if selection
+        .paths
+        .iter()
+        .any(|path| !path.reveal_secret().is_absolute())
+    {
         let rule = Rule::Form;
         return Err(Invalid { field, rule });
     }
@@ -588,10 +599,10 @@ fn in_range(field: FieldName, value: Option<i64>, least: i64, most: i64) -> Resu
     Err(Invalid { field, rule })
 }
 
-fn editable_value(text: Option<String>, kind: EntryKind) -> Option<String> {
+fn editable_value(text: Option<Secret<String>>, kind: EntryKind) -> Option<Secret<String>> {
     use EntryKind::{Color, Html, Json, Link, Text};
     let editable = matches!(kind, Text | Link | Html | Json | Color);
-    text.filter(|text| editable && text.len() <= MAX_TEXT_BYTES)
+    text.filter(|text| editable && text.reveal_secret().len() <= MAX_TEXT_BYTES)
 }
 
 fn complete_text(details: &EntryDetails) -> BackendResult<&str> {
@@ -600,7 +611,8 @@ fn complete_text(details: &EntryDetails) -> BackendResult<&str> {
     }
     details
         .text
-        .as_deref()
+        .as_ref()
+        .map(|text| text.reveal_secret().as_str())
         .ok_or_else(|| invalid("Clipboard entry is not valid UTF-8 text"))
 }
 
@@ -643,7 +655,7 @@ async fn reveal_file(file: &FilePreview) -> BackendResult<OperationResult> {
 }
 
 fn existing_local_path(file: &FilePreview) -> BackendResult<PathBuf> {
-    let path = Url::parse(&file.uri)
+    let path = Url::parse(file.uri.reveal_secret())
         .ok()
         .and_then(|url| url.to_file_path().ok())
         .ok_or_else(|| invalid("Clipboard entry is not a local file"))?;

@@ -11,9 +11,10 @@ use crate::{
         BackendStatus, EntryDetails, EntryThumbnail, HistoryPage, OperationKind, OperationResult,
         ReplacementResult, SearchPage, SearchRequest,
     },
-    selection::SelectionService,
+    selection::{SelectionService, secret},
 };
 use async_trait::async_trait;
+use clip_api::params::{Content, FilePath};
 use shelllist_daemon_core::socket::Secret;
 use std::{
     collections::{HashMap, HashSet},
@@ -344,15 +345,15 @@ impl HistoryBackend {
         id: &str,
         expected: u64,
         mime: &str,
-        bytes: &[u8],
+        value: &[u8],
     ) -> BackendResult<ReplacementResult> {
-        let summary = self.store()?.replace(id, expected, mime, bytes)?;
+        let summary = self.store()?.replace(id, expected, mime, value)?;
         let left = self.remove_former();
         let details = content::entry_details(
             StoredEntry {
                 summary: summary.clone(),
                 mime: mime.to_owned(),
-                bytes: bytes.to_vec(),
+                bytes: secret(value),
             },
             MAX_DETAILS_BYTES,
         );
@@ -382,10 +383,10 @@ impl HistoryBackend {
     fn publish_sync(
         &self,
         mime: &str,
-        bytes: Vec<u8>,
+        bytes: Secret<Content>,
         max_bytes: u64,
     ) -> BackendResult<OperationResult> {
-        if bytes.is_empty() {
+        if bytes.reveal_secret().as_ref().is_empty() {
             return Err(invalid_data(
                 "Published clipboard content must not be empty",
             ));
@@ -542,7 +543,7 @@ impl ClipboardBackend for HistoryBackend {
     async fn publish(
         &self,
         mime: &str,
-        bytes: Vec<u8>,
+        bytes: Secret<Content>,
         max_bytes: u64,
     ) -> BackendResult<OperationResult> {
         let mime = mime.to_owned();
@@ -589,12 +590,19 @@ impl ClipboardBackend for HistoryBackend {
         opaque_id: &str,
         expected_revision: u64,
         mime: &str,
-        bytes: &[u8],
+        value: Secret<String>,
     ) -> BackendResult<ReplacementResult> {
         let id = opaque_id.to_owned();
         let mime = mime.to_owned();
-        let bytes = bytes.to_vec();
-        run_backend!(self, replace_sync(&id, expected_revision, &mime, &bytes))
+        run_backend!(
+            self,
+            replace_sync(
+                &id,
+                expected_revision,
+                &mime,
+                value.reveal_secret().as_bytes()
+            )
+        )
     }
     async fn cancel_operation(&self, operation_id: &str) -> BackendResult<bool> {
         self.operations.cancel(operation_id).await
@@ -608,14 +616,20 @@ async fn run_blocking<T: Send + 'static>(
         .await
         .map_err(|_| operation_failed("Clipboard backend task failed"))?
 }
-fn encode_file_uris(paths: &[PathBuf]) -> BackendResult<Vec<u8>> {
-    paths.iter().try_fold(Vec::new(), |mut bytes, path| {
-        let uri = Url::from_file_path(path)
-            .map_err(|_| invalid_data("File selection path is invalid"))?;
-        bytes.extend_from_slice(uri.as_str().as_bytes());
-        bytes.extend_from_slice(b"\r\n");
-        Ok(bytes)
-    })
+/// The addresses of the files, a line for each.
+fn encode_file_uris(paths: &[FilePath]) -> BackendResult<Secret<Content>> {
+    // A text that grows leaves what it was behind, so there is room for all: three letters for
+    // each byte.
+    let bytes = |path: &FilePath| "file://\r\n".len() + 3 * path.reveal_secret().as_os_str().len();
+    let mut lines = Vec::with_capacity(paths.iter().map(bytes).sum());
+    for path in paths {
+        let uri = Url::from_file_path(path.reveal_secret())
+            .map_err(|()| invalid_data("File selection path is invalid"))?;
+        let uri = Secret::new(String::from(uri));
+        lines.extend_from_slice(uri.reveal_secret().as_bytes());
+        lines.extend_from_slice(b"\r\n");
+    }
+    Ok(secret(lines))
 }
 fn lock_error() -> BackendError {
     operation_failed("Clipboard backend state is unavailable")
@@ -625,6 +639,7 @@ fn lock_error() -> BackendError {
 mod tests {
     use super::*;
     use crate::model::EntryAction;
+    use crate::selection::plain;
     fn fixture() -> (tempfile::TempDir, HistoryBackend) {
         let directory = tempfile::tempdir().unwrap();
         let store = HistoryStore::open(&directory.path().join("history.db")).unwrap();
@@ -646,9 +661,14 @@ mod tests {
         let entry = store.insert("text/plain", b"before").unwrap();
         // This commits within storage policy but exceeds the publication limit;
         // no Wayland compositor or external process is needed to inject failure.
-        let bytes = vec![b'x'; MAX_DETAILS_BYTES + 1];
+        let value = "x".repeat(MAX_DETAILS_BYTES + 1);
         let result = backend
-            .replace(&entry.id, entry.revision, "text/plain", &bytes)
+            .replace(
+                &entry.id,
+                entry.revision,
+                "text/plain",
+                Secret::new(value.clone()),
+            )
             .await
             .unwrap();
         assert!(!result.selection_published);
@@ -658,10 +678,18 @@ mod tests {
         assert!(result.publication_message.ends_with(left));
         assert_eq!(result.entry.entry.id, entry.id);
         assert!(result.entry.preview_truncated);
-        assert_eq!(store.get(&entry.id, None).unwrap().bytes, bytes);
+        assert_eq!(
+            store.get(&entry.id, None).unwrap().bytes(),
+            value.as_bytes()
+        );
         assert!(
             backend
-                .replace(&entry.id, entry.revision, "text/plain", b"stale")
+                .replace(
+                    &entry.id,
+                    entry.revision,
+                    "text/plain",
+                    Secret::new("stale".into())
+                )
                 .await
                 .is_err()
         );
@@ -696,8 +724,9 @@ mod tests {
                 .await
                 .unwrap()
                 .text
-                .as_deref(),
-            Some("hello")
+                .unwrap()
+                .reveal_secret(),
+            "hello"
         );
         backend
             .mutate(
@@ -724,8 +753,11 @@ mod tests {
     #[derive(Default)]
     struct Recorder(std::sync::Mutex<Vec<(String, Vec<u8>)>>);
     impl crate::selection::SelectionPublisher for Recorder {
-        fn publish(&self, mime: &str, bytes: Vec<u8>) -> BackendResult<()> {
-            self.0.lock().unwrap().push((mime.to_owned(), bytes));
+        fn publish(&self, mime: &str, bytes: Secret<Content>) -> BackendResult<()> {
+            self.0
+                .lock()
+                .unwrap()
+                .push((mime.to_owned(), plain(&bytes).to_vec()));
             Ok(())
         }
     }
@@ -804,7 +836,7 @@ mod tests {
         let mut backend = HistoryBackend::without_history(&Config::default(), &damage);
         let recorder = Arc::new(Recorder::default());
         backend.selection = SelectionService::with_publisher(recorder.clone());
-        let published = backend.publish("text/plain", b"made-up".to_vec(), 1024);
+        let published = backend.publish("text/plain", secret(b"made-up"), 1024);
         assert_eq!(published.await.unwrap().kind, OperationKind::Publish);
         assert_eq!(recorder.0.lock().unwrap().len(), 1);
         for refused in [

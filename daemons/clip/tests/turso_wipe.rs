@@ -99,7 +99,7 @@ fn a_wipe_leaves_no_byte_of_any_entry() {
     let entries = fill(&store, "text", 24);
     let digests: Vec<_> = entries
         .iter()
-        .map(|it| Sha256::digest(store.get(&it.opaque_id, None).unwrap().bytes))
+        .map(|it| Sha256::digest(store.get(&it.opaque_id, None).unwrap().bytes()))
         .collect();
     let disk = on_disk(directory.path());
     // Not the text, and not a trace that tells whether it was this text.
@@ -154,8 +154,8 @@ fn whole(store: &HistoryStore) -> Vec<(EntrySummary, Vec<u8>)> {
     let entries = store.query(query).unwrap().entries.into_iter();
     entries
         .map(|it| {
-            let bytes = store.get(&it.id, Some(it.revision)).unwrap().bytes;
-            (it, bytes)
+            let stored = store.get(&it.id, Some(it.revision)).unwrap();
+            (it, stored.bytes().to_vec())
         })
         .collect()
 }

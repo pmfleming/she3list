@@ -15,8 +15,8 @@ pub use crate::model::HistoryQuery;
 pub use clip_api::{
     MAX_FILES, MAX_QUERY_BYTES, MAX_QUERY_LIMIT,
     params::{
-        EntryTarget, FileSelection, FileSelectionOperation, InteractiveScreenshot, ScreenshotMode,
-        ScreenshotRegion,
+        Content, EntryTarget, FileSelection, FileSelectionOperation, InteractiveScreenshot,
+        ScreenshotMode, ScreenshotRegion,
     },
 };
 
@@ -238,7 +238,7 @@ pub trait ClipboardBackend: Send + Sync {
     async fn publish(
         &self,
         mime: &str,
-        bytes: Vec<u8>,
+        bytes: Secret<Content>,
         max_bytes: u64,
     ) -> BackendResult<OperationResult>;
     async fn publish_sensitive(
@@ -267,7 +267,7 @@ pub trait ClipboardBackend: Send + Sync {
         opaque_id: &str,
         expected_revision: u64,
         mime: &str,
-        bytes: &[u8],
+        value: Secret<String>,
     ) -> BackendResult<ReplacementResult>;
     async fn cancel_operation(&self, operation_id: &str) -> BackendResult<bool>;
 }

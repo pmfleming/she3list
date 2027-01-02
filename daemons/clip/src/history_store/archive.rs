@@ -93,9 +93,9 @@ impl HistoryStore {
             write_line(
                 &mut out,
                 &Entry {
-                    mime: stored.mime,
+                    mime: stored.mime.clone(),
                     favorite: stored.summary.favorite,
-                    bytes: STANDARD.encode(&stored.bytes),
+                    bytes: STANDARD.encode(stored.bytes()),
                 },
             )?;
         }

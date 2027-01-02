@@ -13,7 +13,8 @@ use clip_api::{
     clipboard::{Interactive, Publish, PublishFiles},
     model::OperationStatus,
     params::{
-        FileSelection, FileSelectionOperation, InteractiveScreenshot, PublishParams, ScreenshotMode,
+        FilePath, FileSelection, FileSelectionOperation, InteractiveScreenshot, PublishParams,
+        ScreenshotMode,
     },
 };
 use shelllist_daemon_core::{
@@ -67,6 +68,7 @@ pub fn publish_files(
     operation: FileSelectionOperation,
     paths: Vec<PathBuf>,
 ) -> Result<()> {
+    let paths = paths.into_iter().map(FilePath::new).collect();
     let selection = FileSelection { operation, paths };
     let published = connect(runtime_dir)?.call::<PublishFiles>(&selection, PATIENCE);
     published.map(drop).map_err(no_answer)

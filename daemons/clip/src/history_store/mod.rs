@@ -25,9 +25,11 @@ use crate::{
     backend::{BackendError, BackendResult, EntryTarget},
     model::{EntrySummary, HistoryPage, HistoryQuery},
 };
+use clip_api::params;
 use contents::{Contents, same};
 use database::Content;
 use prepared::{Body, Prepared};
+use shelllist_daemon_core::socket::Secret;
 use std::{
     collections::HashSet,
     io::Read,
@@ -92,13 +94,20 @@ impl Default for StorePolicy {
         }
     }
 }
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub struct StoredEntry {
     pub summary: EntrySummary,
     /// Captured MIME, distinct from the UI's resolved semantic image/file MIME.
     pub mime: String,
-    pub bytes: Vec<u8>,
+    pub bytes: Secret<params::Content>,
 }
+
+impl StoredEntry {
+    pub fn bytes(&self) -> &[u8] {
+        self.bytes.reveal_secret().as_ref()
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ArtifactRecord {
     pub path: PathBuf,
@@ -423,7 +432,7 @@ impl HistoryStore {
         Ok(StoredEntry {
             summary,
             mime,
-            bytes,
+            bytes: Secret::new(bytes.into()),
         })
     }
     /// What lists show of an entry. Its content is not read.

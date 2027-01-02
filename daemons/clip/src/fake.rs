@@ -4,14 +4,15 @@ use std::{
 };
 
 use async_trait::async_trait;
+use shelllist_daemon_core::socket::Secret;
 use tokio::sync::broadcast;
 
 #[cfg(test)]
 use crate::model::{EntryKind, EntrySummary};
 use crate::{
     backend::{
-        BackendError, BackendMutation, BackendResult, ClipboardBackend, EntryTarget, FileSelection,
-        HistoryQuery, ScreenshotRegion,
+        BackendError, BackendMutation, BackendResult, ClipboardBackend, Content, EntryTarget,
+        FileSelection, HistoryQuery, ScreenshotRegion,
     },
     classification::{bounded_preview, classify},
     model::{
@@ -274,7 +275,7 @@ impl ClipboardBackend for FakeBackend {
     ) -> BackendResult<EntryDetails> {
         #[cfg(test)]
         DetailsGate::pass(self.hooks.details_gate.as_ref()).await;
-        self.with_entry(opaque_id, Clone::clone)
+        self.with_entry(opaque_id, told)
     }
 
     async fn revision(&self, opaque_id: &str) -> BackendResult<u64> {
@@ -308,10 +309,10 @@ impl ClipboardBackend for FakeBackend {
     async fn publish(
         &self,
         mime: &str,
-        bytes: Vec<u8>,
+        bytes: Secret<Content>,
         _max_bytes: u64,
     ) -> BackendResult<OperationResult> {
-        if mime.is_empty() || bytes.is_empty() {
+        if mime.is_empty() || bytes.reveal_secret().as_ref().is_empty() {
             return Err(BackendError::new(
                 crate::backend::BackendErrorKind::InvalidData,
                 "Published clipboard content must have a MIME type and non-empty bytes",
@@ -398,16 +399,17 @@ impl ClipboardBackend for FakeBackend {
         opaque_id: &str,
         expected_revision: u64,
         mime: &str,
-        bytes: &[u8],
+        value: Secret<String>,
     ) -> BackendResult<ReplacementResult> {
+        let bytes = value.reveal_secret().as_bytes();
         let entry = self.mutate_entry(opaque_id, Some(expected_revision), |details| {
             details.entry.revision = details.entry.revision.saturating_add(1);
             details.entry.kind = classify(mime, bytes);
             details.entry.mime = mime.into();
             details.entry.byte_size = bytes.len() as u64;
             details.entry.preview = bounded_preview(bytes, bytes.len());
-            details.text = std::str::from_utf8(bytes).ok().map(str::to_owned);
-            details.clone()
+            details.text = Some(Secret::new(value.reveal_secret().clone()));
+            told(details)
         })?;
         #[cfg(test)]
         if self.hooks.fail_publication {
@@ -430,6 +432,18 @@ impl ClipboardBackend for FakeBackend {
             return operations.backend.cancel_operation(_operation_id).await;
         }
         Ok(false)
+    }
+}
+
+/// An answer with the entry. A secret has no clone.
+fn told(details: &EntryDetails) -> EntryDetails {
+    let text = details.text.as_ref();
+    EntryDetails {
+        entry: details.entry.clone(),
+        text: text.map(|it| Secret::new(it.reveal_secret().clone())),
+        files: vec![],
+        image: details.image,
+        preview_truncated: details.preview_truncated,
     }
 }
 
@@ -462,7 +476,7 @@ pub(crate) fn text_entry(text: &str) -> EntryDetails {
             current: false,
             preview: text.into(),
         },
-        text: Some(text.into()),
+        text: Some(Secret::new(text.into())),
         files: vec![],
         image: None,
         preview_truncated: false,

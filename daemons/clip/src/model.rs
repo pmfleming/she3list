@@ -1,58 +1,23 @@
 //! What storage and actions work with. What goes to a caller is in [`clip_api::model`].
 use std::fmt;
 
-use clip_api::{MOST_BESIDE_FILE_BYTES, MOST_FILES_BYTES, model as api};
-use shelllist_daemon_core::socket::Secret;
+use clip_api::{MOST_BESIDE_FILE_BYTES, MOST_FILES_BYTES};
 
 pub use clip_api::{
     model::{
-        EntryKind, EntrySummary, EntryThumbnail, FilePreview, ImageMetadata, OperationKind,
-        OperationResult, OperationStatus,
+        EntryDetails, EntryKind, EntrySummary, EntryThumbnail, FilePreview, ImageMetadata,
+        OperationKind, OperationResult, OperationStatus,
     },
     params::{EntryAction, FileSelectionOperation},
 };
 
-/// An entry with its content, before it is known who gets it.
-#[derive(Clone, PartialEq, Eq)]
-pub struct EntryDetails {
-    pub entry: EntrySummary,
-    pub text: Option<String>,
-    pub files: Vec<FilePreview>,
-    pub image: Option<ImageMetadata>,
-    pub preview_truncated: bool,
-}
-
-impl fmt::Debug for EntryDetails {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter
-            .debug_struct("EntryDetails")
-            .field("entry", &self.entry)
-            .field("text_bytes", &self.text.as_ref().map(String::len))
-            .field("files", &self.files)
-            .field("image", &self.image)
-            .field("preview_truncated", &self.preview_truncated)
-            .finish()
-    }
-}
-
-impl From<EntryDetails> for api::EntryDetails {
-    fn from(details: EntryDetails) -> Self {
-        Self {
-            entry: details.entry,
-            text: details.text.map(Secret::new),
-            files: that_fit(details.files),
-            image: details.image,
-            preview_truncated: details.preview_truncated,
-        }
-    }
-}
-
 /// The files from the first on, as many as an answer has room for. An edit is done when its
 /// answer is written, so what is in it must fit.
-fn that_fit(files: Vec<FilePreview>) -> Vec<FilePreview> {
+pub(crate) fn that_fit(files: Vec<FilePreview>) -> Vec<FilePreview> {
     let mut room = MOST_FILES_BYTES;
     let fits = |file: &FilePreview| {
-        let bytes = file.uri.len() + file.display_name.len() + MOST_BESIDE_FILE_BYTES;
+        let text = file.uri.reveal_secret().len() + file.display_name.reveal_secret().len();
+        let bytes = text + MOST_BESIDE_FILE_BYTES;
         room.checked_sub(bytes)
             .inspect(|left| room = *left)
             .is_some()
@@ -111,13 +76,27 @@ pub(crate) fn acted(action: EntryAction, message: &str) -> OperationResult {
 }
 
 /// Shared history request; storage and native search use the same paging policy.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct HistoryQuery {
     pub query: String,
     pub generation: u64,
     pub offset: usize,
     pub limit: usize,
     pub collapse_self_echoes: bool,
+}
+
+impl fmt::Debug for HistoryQuery {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // What somebody looks for is content too.
+        formatter
+            .debug_struct("HistoryQuery")
+            .field("query_bytes", &self.query.len())
+            .field("generation", &self.generation)
+            .field("offset", &self.offset)
+            .field("limit", &self.limit)
+            .field("collapse_self_echoes", &self.collapse_self_echoes)
+            .finish()
+    }
 }
 
 /// Retain only the page, but exhaust the input for totals and per-row effects.
@@ -205,7 +184,7 @@ impl SearchPage {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug)]
 pub struct ReplacementResult {
     pub entry: EntryDetails,
     pub selection_published: bool,
@@ -221,6 +200,8 @@ pub struct BackendStatus {
 
 #[cfg(test)]
 mod tests {
+    use shelllist_daemon_core::socket::Secret;
+
     use super::*;
 
     #[test]
@@ -236,8 +217,8 @@ mod tests {
     #[test]
     fn an_answer_has_as_many_files_as_it_has_room_for() {
         let file = |bytes: usize| FilePreview {
-            display_name: "n".into(),
-            uri: "u".repeat(bytes - 1 - MOST_BESIDE_FILE_BYTES),
+            display_name: Secret::new("n".into()),
+            uri: Secret::new("u".repeat(bytes - 1 - MOST_BESIDE_FILE_BYTES)),
             exists: false,
             operation: FileSelectionOperation::Copy,
         };
@@ -247,5 +228,22 @@ mod tests {
         assert_eq!(fit(&[half, MOST_FILES_BYTES - half + 1]), 1);
         // None after one that is left out, as if it were not there.
         assert_eq!(fit(&[half, MOST_FILES_BYTES, half]), 1);
+    }
+
+    #[test]
+    fn no_debug_text_has_what_somebody_looks_for() {
+        let query = HistoryQuery {
+            query: "made up".into(),
+            generation: 1,
+            offset: 0,
+            limit: 1,
+            collapse_self_echoes: true,
+        };
+        let request = SearchRequest { owner: None, query };
+        let said = format!("{request:?}");
+        assert!(
+            !said.contains("made up") && said.contains("query_bytes: 7"),
+            "{said}"
+        );
     }
 }

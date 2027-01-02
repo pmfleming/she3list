@@ -400,7 +400,7 @@ impl ApiService {
     }
 
     pub async fn details(&self, params: EntryParams) -> Answer<EntryDetails, NoEntry> {
-        Ok(self.actions.details(params).await?.into())
+        self.actions.details(params).await
     }
 
     pub async fn thumbnail(&self, params: ThumbnailParams) -> Answer<EntryThumbnail, NoThumbnail> {

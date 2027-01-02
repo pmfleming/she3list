@@ -1,5 +1,6 @@
 use std::{fs::File, io::Read, path::Path, sync::Arc};
 
+use clip_api::params::Content;
 use shelllist_daemon_core::socket::Secret;
 use wl_clipboard_rs::copy::{ClipboardType, MimeSource, MimeType, Options, Seat, Source};
 
@@ -15,19 +16,34 @@ mod clear;
 mod secret;
 pub use clear::Uncleared;
 
+/// Wraps what goes to the clipboard, from where it is read on.
+pub(crate) fn secret(bytes: impl Into<Vec<u8>>) -> Secret<Content> {
+    Secret::new(bytes.into().into())
+}
+
+/// The bytes of it, for whoever needs them at once.
+pub(crate) fn plain(content: &Secret<Content>) -> &[u8] {
+    content.reveal_secret().as_ref()
+}
+
+/// The way out of the daemon: only who implements this hands a content to the compositor.
 pub trait SelectionPublisher: Send + Sync {
-    fn publish(&self, mime: &str, bytes: Vec<u8>) -> BackendResult<()>;
+    fn publish(&self, mime: &str, bytes: Secret<Content>) -> BackendResult<()>;
     fn publish_sensitive(&self, _text: Secret<String>, _seconds: u16) -> BackendResult<()> {
         Err(selection_error(
             "Sensitive clipboard publication unavailable".into(),
         ))
     }
 
-    fn publish_file_link(&self, uri: Vec<u8>) -> BackendResult<()> {
+    fn publish_file_link(&self, uri: Secret<Content>) -> BackendResult<()> {
         self.publish("text/uri-list", uri)
     }
 
-    fn publish_files(&self, gnome_payload: Vec<u8>, uri_list: Vec<u8>) -> BackendResult<()> {
+    fn publish_files(
+        &self,
+        gnome_payload: Secret<Content>,
+        uri_list: Secret<Content>,
+    ) -> BackendResult<()> {
         let _ = uri_list;
         self.publish("x-special/gnome-copied-files", gnome_payload)
     }
@@ -50,40 +66,45 @@ impl SelectionPublisher for WaylandSelectionPublisher {
         secret::publish(text, seconds).map_err(selection_error)
     }
 
-    fn publish(&self, mime: &str, bytes: Vec<u8>) -> BackendResult<()> {
-        clipboard_options(!supports_text_aliases(mime, &bytes))
+    fn publish(&self, mime: &str, bytes: Secret<Content>) -> BackendResult<()> {
+        clipboard_options(!supports_text_aliases(mime, plain(&bytes)))
             .copy(
-                Source::Bytes(bytes.into_boxed_slice()),
+                Source::Bytes(plain(&bytes).into()),
                 MimeType::Specific(mime.to_owned()),
             )
             .map_err(|error| selection_error(error.to_string()))
     }
 
-    fn publish_file_link(&self, uri: Vec<u8>) -> BackendResult<()> {
-        let text = uri.strip_suffix(b"\r\n").unwrap_or(&uri).to_vec();
+    fn publish_file_link(&self, uri: Secret<Content>) -> BackendResult<()> {
+        let uri = plain(&uri);
+        let text = uri.strip_suffix(b"\r\n").unwrap_or(uri);
         clipboard_options(false)
             .copy_multi(vec![
                 MimeSource {
-                    source: Source::Bytes(uri.into_boxed_slice()),
+                    source: Source::Bytes(uri.into()),
                     mime_type: MimeType::Specific("text/uri-list".into()),
                 },
                 MimeSource {
-                    source: Source::Bytes(text.into_boxed_slice()),
+                    source: Source::Bytes(text.into()),
                     mime_type: MimeType::Text,
                 },
             ])
             .map_err(|error| selection_error(error.to_string()))
     }
 
-    fn publish_files(&self, gnome_payload: Vec<u8>, uri_list: Vec<u8>) -> BackendResult<()> {
+    fn publish_files(
+        &self,
+        gnome_payload: Secret<Content>,
+        uri_list: Secret<Content>,
+    ) -> BackendResult<()> {
         clipboard_options(true)
             .copy_multi(vec![
                 MimeSource {
-                    source: Source::Bytes(gnome_payload.into_boxed_slice()),
+                    source: Source::Bytes(plain(&gnome_payload).into()),
                     mime_type: MimeType::Specific("x-special/gnome-copied-files".into()),
                 },
                 MimeSource {
-                    source: Source::Bytes(uri_list.into_boxed_slice()),
+                    source: Source::Bytes(plain(&uri_list).into()),
                     mime_type: MimeType::Specific("text/uri-list".into()),
                 },
             ])
@@ -116,7 +137,7 @@ pub struct SelectionService {
 struct Nowhere;
 #[cfg(test)]
 impl SelectionPublisher for Nowhere {
-    fn publish(&self, _: &str, _: Vec<u8>) -> BackendResult<()> {
+    fn publish(&self, _: &str, _: Secret<Content>) -> BackendResult<()> {
         Err(selection_error("a test has no clipboard".into()))
     }
     fn clear(&self) -> Result<(), Uncleared> {
@@ -142,9 +163,14 @@ impl SelectionService {
         Self { publisher }
     }
 
-    pub fn publish(&self, mime: &str, bytes: Vec<u8>, configured_limit: u64) -> BackendResult<()> {
+    pub fn publish(
+        &self,
+        mime: &str,
+        bytes: Secret<Content>,
+        configured_limit: u64,
+    ) -> BackendResult<()> {
         validate_mime(mime)?;
-        validate_size(bytes.len() as u64, configured_limit)?;
+        validate_size(plain(&bytes).len() as u64, configured_limit)?;
         self.publisher.publish(mime, bytes)
     }
 
@@ -157,24 +183,28 @@ impl SelectionService {
         self.publisher.publish_sensitive(text, seconds)
     }
 
-    pub fn publish_file_link(&self, uri: Vec<u8>, configured_limit: u64) -> BackendResult<()> {
-        validate_size(uri.len() as u64, configured_limit)?;
+    pub fn publish_file_link(
+        &self,
+        uri: Secret<Content>,
+        configured_limit: u64,
+    ) -> BackendResult<()> {
+        validate_size(plain(&uri).len() as u64, configured_limit)?;
         self.publisher.publish_file_link(uri)
     }
 
     pub fn publish_files(
         &self,
         operation: FileSelectionOperation,
-        uri_list: Vec<u8>,
+        uri_list: Secret<Content>,
         configured_limit: u64,
     ) -> BackendResult<()> {
         let operation = file_word(operation);
         // This payload includes the entire URI list plus its operation header.
         validate_size(
-            uri_list.len() as u64 + operation.len() as u64 + 1,
+            plain(&uri_list).len() as u64 + operation.len() as u64 + 1,
             configured_limit,
         )?;
-        let gnome_payload = [operation.as_bytes(), b"\n", uri_list.as_slice()].concat();
+        let gnome_payload = secret([operation.as_bytes(), b"\n", plain(&uri_list)].concat());
         self.publisher.publish_files(gnome_payload, uri_list)
     }
 
@@ -186,7 +216,7 @@ impl SelectionService {
     ) -> BackendResult<()> {
         validate_mime(mime)?;
         self.publisher
-            .publish(mime, read_path(path, configured_limit)?)
+            .publish(mime, secret(read_path(path, configured_limit)?))
     }
 }
 
@@ -306,9 +336,12 @@ mod tests {
     use std::sync::{Arc, Mutex};
 
     use super::{
-        MAX_WAYLAND_SELECTION_BYTES, SelectionPublisher, SelectionService, effective_limit,
+        MAX_WAYLAND_SELECTION_BYTES, SelectionPublisher, SelectionService, effective_limit, plain,
+        secret,
     };
     use crate::backend::BackendResult;
+    use clip_api::params::Content;
+    use shelllist_daemon_core::socket::Secret;
 
     #[derive(Default)]
     struct RecordingPublisher {
@@ -316,15 +349,25 @@ mod tests {
     }
 
     impl SelectionPublisher for RecordingPublisher {
-        fn publish(&self, mime: &str, bytes: Vec<u8>) -> BackendResult<()> {
-            self.values.lock().unwrap().push((mime.to_owned(), bytes));
+        fn publish(&self, mime: &str, bytes: Secret<Content>) -> BackendResult<()> {
+            self.values
+                .lock()
+                .unwrap()
+                .push((mime.to_owned(), plain(&bytes).to_vec()));
             Ok(())
         }
 
-        fn publish_files(&self, gnome_payload: Vec<u8>, uri_list: Vec<u8>) -> BackendResult<()> {
+        fn publish_files(
+            &self,
+            gnome_payload: Secret<Content>,
+            uri_list: Secret<Content>,
+        ) -> BackendResult<()> {
             let mut values = self.values.lock().unwrap();
-            values.push(("x-special/gnome-copied-files".into(), gnome_payload));
-            values.push(("text/uri-list".into(), uri_list));
+            values.push((
+                "x-special/gnome-copied-files".into(),
+                plain(&gnome_payload).to_vec(),
+            ));
+            values.push(("text/uri-list".into(), plain(&uri_list).to_vec()));
             Ok(())
         }
     }
@@ -347,14 +390,14 @@ mod tests {
             ("text/plain\nimage/png", vec![]),
             ("text/uri-list", vec![0; 1025]),
         ] {
-            assert!(service.publish(mime, bytes, 1024).is_err());
+            assert!(service.publish(mime, secret(bytes), 1024).is_err());
         }
         let uri = b"file:///tmp/file\r\n";
         let size = (uri.len() + b"cut\n".len()) as u64;
         for (operation, limit) in [(Copy, size - 2), (Cut, size - 1)] {
             assert_eq!(
                 service
-                    .publish_files(operation, uri.to_vec(), limit)
+                    .publish_files(operation, secret(uri), limit)
                     .unwrap_err()
                     .kind,
                 crate::backend::BackendErrorKind::TooLarge { most: limit }
@@ -372,7 +415,7 @@ mod tests {
         for (operation, header) in [(Copy, b"copy\n".as_slice()), (Cut, b"cut\n")] {
             let limit = (uri.len() + header.len()) as u64;
             service
-                .publish_files(operation, uri.to_vec(), limit)
+                .publish_files(operation, secret(uri), limit)
                 .unwrap();
             let values = std::mem::take(&mut *publisher.values.lock().unwrap());
             assert_eq!(
