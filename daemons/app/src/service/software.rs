@@ -152,7 +152,7 @@ mod tests {
             }),
             error: None,
         };
-        let mut cache = software::Cache::new("/nonexistent/update-daemon.sock".into());
+        let mut cache = software::Cache::new(Some("/nonexistent".as_ref()));
         cache.observations = Arc::new(observations);
         cache.attempted = Some(Instant::now());
         *service.software.lock().await = Some(cache);
@@ -214,6 +214,19 @@ mod tests {
         ));
     }
 
+    /// Nobody is looked for in whatever folder this was started in.
+    #[tokio::test]
+    async fn without_a_folder_for_sockets_nobody_is_asked_and_the_versions_are_not_known() {
+        let directory = tempfile::tempdir().unwrap();
+        let (service, _fixture) = stored_service(directory.path()).await;
+        *service.software.lock().await = Some(software::Cache::new(None));
+        let catalog = service.software_catalog(true).await.unwrap();
+        assert!(!catalog.inventory_available);
+        let why = catalog.error.unwrap();
+        assert!(why.contains("XDG_RUNTIME_DIR names no folder"), "{why}");
+        service.shutdown().await;
+    }
+
     #[tokio::test]
     async fn queries_and_catalog_reads_never_ask_the_update_daemon() {
         let directory = tempfile::tempdir().unwrap();
@@ -225,7 +238,7 @@ mod tests {
         let (service, _fixture) = stored_service(directory.path()).await;
         // Never attempted: a query path that asks would wait for it inline.
         *service.software.lock().await =
-            Some(software::Cache::new(directory.path().join("missing.sock")));
+            Some(software::Cache::new(Some(directory.path())));
         let query = QueryParams {
             query: String::new(),
             category: String::new(),

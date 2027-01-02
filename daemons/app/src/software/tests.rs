@@ -204,7 +204,7 @@ async fn the_update_daemon_is_asked_at_its_socket_and_why_it_cannot_say_is_kept(
         .permissions(std::os::unix::fs::PermissionsExt::from_mode(0o700))
         .tempdir_in("/tmp")?;
     let socket = runtime.path().join("update-daemon.sock");
-    let error = ask(socket.clone()).await.unwrap_err();
+    let error = ask(Some(socket.clone())).await.unwrap_err();
     assert_eq!(error.downcast_ref(), Some(&CannotConnect::NotRunning));
     let refused = |why| Err(Refused::Said(why));
     for (answer, says) in [
@@ -221,7 +221,7 @@ async fn the_update_daemon_is_asked_at_its_socket_and_why_it_cannot_say_is_kept(
             let _ = stopped.await;
         });
         let serving = tokio::spawn(serving);
-        let asked = ask(socket.clone()).await;
+        let asked = ask(Some(socket.clone())).await;
         match says {
             None => assert_eq!(asked?, examples::software()),
             Some(says) => {

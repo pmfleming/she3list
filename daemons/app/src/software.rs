@@ -97,7 +97,9 @@ impl Observations {
 }
 
 /// Asks the update daemon at `socket`.
-pub(crate) async fn ask(socket: PathBuf) -> Result<Software> {
+pub(crate) async fn ask(socket: Option<PathBuf>) -> Result<Software> {
+    let socket = socket
+        .context("The installed versions are not known: XDG_RUNTIME_DIR names no folder")?;
     tokio::task::spawn_blocking(move || ask_blocking(&socket)).await?
 }
 
@@ -126,13 +128,15 @@ fn ask_blocking(socket: &Path) -> Result<Software> {
 pub(crate) struct Cache {
     pub observations: Arc<Observations>,
     pub attempted: Option<Instant>,
-    /// The socket of the update daemon.
-    pub updates: PathBuf,
+    /// The socket of the update daemon. `None`: there is no folder for sockets, so nobody is
+    /// asked, and what is installed is not known.
+    pub updates: Option<PathBuf>,
     current: Option<Arc<Snapshot>>,
 }
 
 impl Cache {
-    pub(crate) fn new(updates: PathBuf) -> Self {
+    pub(crate) fn new(runtime_dir: Option<&Path>) -> Self {
+        let updates = runtime_dir.map(|it| it.join(format!("{}.sock", UpdateDaemon::SOCKET)));
         Self {
             observations: Arc::default(),
             attempted: None,
