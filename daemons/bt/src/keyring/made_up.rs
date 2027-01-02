@@ -40,8 +40,19 @@ pub struct Thing {
     locked: bool,
 }
 
+/// What its owner does with the window.
+#[derive(Clone, Copy, Default, PartialEq)]
+pub enum Owner {
+    /// Nothing.
+    #[default]
+    IsAway,
+    TypesThePassword,
+    ClosesTheWindow,
+}
+
 #[derive(Default)]
 pub struct Kept {
+    pub owner: Owner,
     pub items: BTreeMap<u32, Thing>,
     last: u32,
     pub locked: bool,
@@ -262,10 +273,15 @@ impl Service {
         Ok(read.map(|(path, value)| (path, secret(value))).collect())
     }
 
-    /// Nobody has asked for a window: the daemon never calls this.
-    fn unlock(&self, _items: Vec<OwnedObjectPath>) -> (Vec<OwnedObjectPath>, OwnedObjectPath) {
-        self.0.kept().done.push("Unlock");
-        (vec![], path(PROMPT))
+    fn unlock(&self, items: Vec<OwnedObjectPath>) -> (Vec<OwnedObjectPath>, OwnedObjectPath) {
+        assert_eq!(items, [path(COLLECTION)]);
+        let mut kept = self.0.kept();
+        kept.done.push("Unlock");
+        if kept.locked {
+            (vec![], path(PROMPT))
+        } else {
+            (items, path("/"))
+        }
     }
 
     #[zbus(signal)]
@@ -360,10 +376,50 @@ struct Prompt(Store);
 
 #[zbus::interface(name = "org.freedesktop.Secret.Prompt")]
 impl Prompt {
-    fn prompt(&self, _window: &str) {
-        self.0.kept().done.push("Prompt");
+    async fn prompt(
+        &self,
+        _window: &str,
+        #[zbus(connection)] connection: &Connection,
+    ) -> Result<(), Error> {
+        let owner = {
+            let mut kept = self.0.kept();
+            kept.done.push("Prompt");
+            if kept.owner == Owner::TypesThePassword {
+                kept.locked = false;
+            }
+            kept.owner
+        };
+        if owner != Owner::IsAway {
+            let dismissed = owner == Owner::ClosesTheWindow;
+            Self::ends(connection, dismissed).await?;
+        }
+        if owner == Owner::TypesThePassword {
+            self.0.say(connection).await;
+        }
+        Ok(())
     }
-    fn dismiss(&self) {
+
+    async fn dismiss(&self, #[zbus(connection)] connection: &Connection) -> Result<(), Error> {
         self.0.kept().done.push("Dismiss");
+        Ok(Self::ends(connection, true).await?)
+    }
+
+    #[zbus(signal)]
+    async fn completed(
+        emitter: &SignalEmitter<'_>,
+        dismissed: bool,
+        result: Variant<'_>,
+    ) -> zbus::Result<()>;
+}
+
+impl Prompt {
+    async fn ends(connection: &Connection, dismissed: bool) -> zbus::Result<()> {
+        let emitter = SignalEmitter::new(connection, PROMPT)?;
+        let opened = if dismissed {
+            vec![]
+        } else {
+            vec![path(COLLECTION)]
+        };
+        Self::completed(&emitter, dismissed, Variant::from(opened)).await
     }
 }

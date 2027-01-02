@@ -52,6 +52,7 @@ struct BluetoothDaemon {
     operations: Arc<OperationCoordinator>,
     scans: ScanCoordinator,
     obex: Arc<ObexCoordinator>,
+    keyring: Arc<Keyring>,
     bluetooth: watch::Sender<Bluetooth>,
     sound: watch::Sender<Sound>,
     /// The daemon stops. From then on nothing new begins.
@@ -64,6 +65,7 @@ impl BluetoothDaemon {
     fn new(
         backend: Arc<dyn BluetoothBackend>,
         pairing: Arc<PairingBroker>,
+        keyring: Arc<Keyring>,
         config: &Config,
         stopping: Stopping,
     ) -> Self {
@@ -82,6 +84,7 @@ impl BluetoothDaemon {
             leaving: Stopping::default(),
             backend,
             pairing,
+            keyring,
             stopping,
         }
     }
@@ -154,11 +157,11 @@ async fn connect(obex: &ObexCoordinator) -> Result<zbus::Connection> {
 async fn serve(
     listener: FrameListener,
     daemon: Arc<BluetoothDaemon>,
-    keyring: Arc<Keyring>,
     mut stop: run::Stop,
     left: &mut run::Left,
 ) -> Result<()> {
     let stopping = daemon.stopping.clone();
+    let keyring = Arc::clone(&daemon.keyring);
     let mut changes = daemon.backend.subscribe_changes();
     let (audio_events, mut audio_changes) = broadcast::channel(32);
     let tasks = Arc::new(shelllist_daemon_tokio::TaskGroup::default());

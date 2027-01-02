@@ -1,9 +1,12 @@
 use super::{
     AccountKey, KEY_TYPE, Kept, Keyring,
-    made_up::Store,
+    made_up::{Owner, Store},
 };
 use crate::{identity::DeviceIdentityRegistry, test_bus::Bus};
-use bt_api::{model::Keyring as Seen, refusals::Trouble};
+use bt_api::{
+    model::Keyring as Seen,
+    refusals::{NotOpened, Trouble},
+};
 use shelllist_daemon_core::socket::{Refused, Secret};
 use shelllist_daemon_tokio::frames::refusal;
 use std::{
@@ -213,10 +216,46 @@ async fn the_wait_ends_with_the_reason() {
     rig.store.kept().locked = true;
     let _service = rig.serve().await;
     rig.is(Seen::Locked).await;
+    assert_eq!(rig.keyring.waiting(), 0);
     let end = soon();
-    let locked = rig.keyring.opened(end, || {});
+    let locked = rig.keyring.opened(end, || {
+        // Whoever is told of changes knows then that a device waits.
+        assert_eq!(rig.keyring.waiting(), 1);
+    });
     assert_eq!(said(locked.await), Trouble::KeyringLocked);
+    assert_eq!(rig.keyring.waiting(), 0);
     rig.nobody_was_asked();
+}
+
+/// A person asks for the window, and does nothing with it. It does not stay for ever.
+#[tokio::test]
+async fn a_window_that_nobody_answers_is_taken_away() {
+    let mut rig = Rig::new();
+    let keyring = Arc::get_mut(&mut rig.keyring).unwrap();
+    keyring.window_limit = Duration::from_millis(300);
+    rig.store.kept().locked = true;
+    let _service = rig.serve().await;
+    rig.watch().await;
+    rig.is(Seen::Locked).await;
+    let late = Err(Refused::Said(NotOpened::Late));
+    // Two at once have one window and one answer.
+    let (one, other) = tokio::join!(rig.keyring.open(), rig.keyring.open());
+    assert_eq!((one, other), (late.clone(), late));
+    assert_eq!(
+        (rig.store.done("Prompt"), rig.store.done("Dismiss")),
+        (1, 1)
+    );
+    assert_eq!(rig.keyring.seen(), Seen::Locked);
+
+    // The next one is another window. Then the keyring is open, and needs none.
+    rig.store.kept().owner = Owner::TypesThePassword;
+    rig.keyring.open().await.unwrap();
+    assert_eq!(rig.keyring.seen(), Seen::Open);
+    rig.keyring.open().await.unwrap();
+    assert_eq!(
+        (rig.store.done("Prompt"), rig.store.done("Dismiss")),
+        (2, 1)
+    );
 }
 
 /// A keyring that comes after the daemon is found by itself, and so is one that comes back.

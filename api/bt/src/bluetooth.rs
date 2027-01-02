@@ -14,7 +14,7 @@ use crate::{
         ManagementChange, PairingAnswer, RequestParams, SendFile as SendFileParams, SetDefault,
         SetPowered, SetProfile, StartScan as StartScanParams, StopScan as StopScanParams,
     },
-    refusals::{NoRequest, NoScan, NoSound, NotBegun, NotSent, Trouble},
+    refusals::{NoRequest, NoScan, NoSound, NotBegun, NotOpened, NotSent, Trouble},
     requests::{
         File, FileService, FileState, Operation, Prompts, Requests, Scan, ScanState, ScansStopped,
         Stage,
@@ -30,6 +30,8 @@ const IN_TURN: MethodPolicy = MethodPolicy {
     ack_budget_ms: 180_000,
     ..EFFECT
 };
+/// A person types a password.
+const WITH_A_PERSON: MethodPolicy = IN_TURN;
 const OPERATION: MethodPolicy =
     MethodPolicy::new(ExecutionMode::Operation, Sensitivity::Effect, "bluetooth");
 
@@ -184,6 +186,14 @@ shelllist_daemon_core::declare_api! {
                 accept: true,
                 value: Some(Secret::new("made up".into())),
             },
+        }
+        /// Brings up the window in which the keyring asks its owner for the password, and
+        /// answers when the keyring is open. Only for a person who has asked for that: the
+        /// daemon never does it by itself. It does not see the password. Whoever calls while the
+        /// window is there waits for the same one.
+        OpenKeyring {
+            name: "bluetooth.keyring.open", params: (), result: (), refuses: NotOpened,
+            handler: open_keyring, policy: WITH_A_PERSON, example: (),
         }
         /// Asks `obexd`, and so starts it.
         GetFileService {

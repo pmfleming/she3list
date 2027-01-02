@@ -166,6 +166,7 @@ pub fn snapshot() -> Snapshot {
             hard_blocked: false,
         },
         keyring: Keyring::Open,
+        keys_waiting: 1,
         keys_to_delete: 2,
         management: ManagementPolicy {
             preferred_adapter_key: ADAPTER.into(),

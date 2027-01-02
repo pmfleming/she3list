@@ -17,7 +17,7 @@ use bt_api::{
         DeviceOperationParams, DevicePolicyUpdate, FileAnswer, ManagementChange, PairingAnswer,
         RequestParams, SetDefault, SetPowered, SetProfile, StopScan,
     },
-    refusals::{NoRequest, NoScan, NoSound, NotBegun, NotSent, Trouble},
+    refusals::{NoRequest, NoScan, NoSound, NotBegun, NotOpened, NotSent, Trouble},
     requests::{File, FileService, Operation, Requests, Scan, ScansStopped},
 };
 use shelllist_daemon_core::{
@@ -224,6 +224,10 @@ impl Handler for BluetoothDaemon {
 
     async fn pairing_respond(&self, answer: PairingAnswer, _: Asker) -> Answer<(), NoRequest> {
         self.pairing.respond(&answer)
+    }
+
+    async fn open_keyring(&self, (): (), _: Asker) -> Answer<(), NotOpened> {
+        self.change(self.keyring.open()).await
     }
 
     async fn file_service(&self, (): (), _: Asker) -> Answer<FileService, Never> {

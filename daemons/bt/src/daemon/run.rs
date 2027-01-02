@@ -145,14 +145,14 @@ async fn whole(config: Config, stop: Stop) -> (Result<()>, Left) {
     left.watch("the known devices", &backend.identity_registry());
     let stopping = Stopping::default();
     backend.start_recovery(pairing.clone(), stopping.clone());
-    let daemon = BluetoothDaemon::new(backend.clone(), pairing.clone(), &config, stopping.clone());
-    let served = serve(
-        listener,
-        Arc::new(daemon),
+    let daemon = BluetoothDaemon::new(
+        backend.clone(),
+        pairing.clone(),
         backend.keyring(),
-        stop,
-        &mut left,
+        &config,
+        stopping.clone(),
     );
+    let served = serve(listener, Arc::new(daemon), stop, &mut left);
     let result = served.await;
     // It may have ended before anybody could ask for anything.
     stopping.begin();

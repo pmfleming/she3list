@@ -31,6 +31,10 @@ pub enum Seen {
 pub struct Snapshot {
     pub radio: RadioState,
     pub keyring: Keyring,
+    /// So many devices were just paired and wait for the keyring: none is given a key before
+    /// that is open. Each waits for no longer than the minute after its pairing. While the
+    /// keyring is locked, [`OpenKeyring`](crate::bluetooth::OpenKeyring) lets its owner open it.
+    pub keys_waiting: usize,
     /// So many devices were removed while the keyring could not be asked. If it has keys of
     /// theirs, they are deleted as soon as it can be.
     pub keys_to_delete: usize,
@@ -46,7 +50,8 @@ pub enum Keyring {
     /// No program of the session has one, or it does not answer.
     #[default]
     Away,
-    /// It is there, and its owner has to open it.
+    /// It is there, and its owner has to open it. The daemon never asks for that by itself:
+    /// [`OpenKeyring`](crate::bluetooth::OpenKeyring) does.
     Locked,
     Open,
 }

@@ -65,6 +65,17 @@ pub enum NotBegun {
     DeviceBusy,
 }
 
+/// Why the keyring was not opened.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum NotOpened {
+    /// The window of the keyring is closed, and the keyring is locked as before.
+    Dismissed,
+    /// Nobody answered the window, and the daemon has taken it away again.
+    Late,
+    /// There is no keyring, it went away, or it does not answer.
+    Away,
+}
+
 /// Why there is no search.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum NoScan {

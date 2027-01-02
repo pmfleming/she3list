@@ -1,15 +1,20 @@
 //! Fast Pair and the keyring: pairing waits for it, and a key that is in there is not left
 //! behind without a word.
 use bt_api::{
-    bluetooth::{Changed, OperateDevice},
+    bluetooth::{Changed, OpenKeyring, OperateDevice},
     model::{Keyring, Provisioning, Seen},
     params::{DeviceOperation, DeviceOperationParams},
-    refusals::{Fault, Trouble},
+    refusals::{Fault, NotOpened, Trouble},
     requests::{Operation, Stage},
 };
-use shelllist_daemon_core::socket::Ended;
+use rustix::process::{Pid, Signal, kill_process};
+use shelllist_daemon_core::socket::{Ended, Refused, Unknown};
 
-use super::{Caller, KEYBOARD, LANTERN, Story, device, keyring::Store, until};
+use super::{
+    Caller, KEYBOARD, LANTERN, Story, answer, ask, device,
+    keyring::{Owner, Store},
+    until,
+};
 
 /// The base point of the curve: a public key that is right, and nobody's.
 pub const PUBLIC_KEY: &str = "6b17d1f2e12c4247f8bce6e563a440f277037d812deb33a0f4a13945d898c296\
@@ -54,7 +59,10 @@ async fn the_key_of_a_new_device_waits_for_the_keyring() {
     let store = Store::default();
     store.kept().locked = true;
     let keyring = store.serve(story.bus.builder()).await;
-    story.until_state(|it| it.keyring == Keyring::Locked).await;
+    // So that whoever shows it knows when to offer the window.
+    story
+        .until_state(|it| it.keyring == Keyring::Locked && it.keys_waiting == 1)
+        .await;
     let waiting = told
         .until(|it| it.revision > waiting.revision)
         .await
@@ -70,6 +78,7 @@ async fn the_key_of_a_new_device_waits_for_the_keyring() {
     assert!(matches!(last.stage, Stage::Failed(_)), "{last:?}");
     assert_eq!(told.end().await.unwrap(), Ended::Finished);
     assert_eq!(store.done("CreateItem"), 0);
+    story.until_state(|it| it.keys_waiting == 0).await;
     // Nobody had asked for a window.
     assert_eq!((store.done("Unlock"), store.done("Prompt")), (0, 0));
     assert!(
@@ -78,6 +87,86 @@ async fn the_key_of_a_new_device_waits_for_the_keyring() {
             .join("state/fast-pair-account-keys.json")
             .exists()
     );
+}
+
+/// Only when a person asks for it does the keyring show its window. The daemon says what came of
+/// that, and not before.
+#[tokio::test]
+async fn a_person_has_the_keyring_opened() {
+    let mut story = Story::begins().await;
+    let lantern = story.device(LANTERN).await;
+    let refused = |why| Err(Refused::Said(why));
+    let away = answer::<OpenKeyring>(&mut story.caller, &()).await;
+    assert_eq!(away, refused(NotOpened::Away));
+
+    let store = Store::default();
+    store.put(&[SCHEMA, ("device", &lantern)], &[4; 16]);
+    store.kept().locked = true;
+    let keyring = store.serve(story.bus.builder()).await;
+    story.until_state(|it| it.keyring == Keyring::Locked).await;
+    assert_eq!((store.done("Unlock"), store.done("Prompt")), (0, 0));
+    // No device waits, and it can be opened all the same.
+    assert_eq!(story.state().await.keys_waiting, 0);
+
+    store.kept().owner = Owner::ClosesTheWindow;
+    let closed = answer::<OpenKeyring>(&mut story.caller, &()).await;
+    assert_eq!(closed, refused(NotOpened::Dismissed));
+    assert_eq!(story.state().await.keyring, Keyring::Locked);
+    store.kept().owner = Owner::TypesThePassword;
+    ask::<OpenKeyring>(&mut story.caller, &()).await;
+    story.until_state(|it| it.keyring == Keyring::Open).await;
+    assert_eq!((store.done("Prompt"), store.done("Dismiss")), (2, 0));
+    // It is open, and needs no window.
+    ask::<OpenKeyring>(&mut story.caller, &()).await;
+    assert_eq!(store.done("Prompt"), 2);
+
+    // It goes away while its window is there.
+    store.kept().owner = Owner::IsAway;
+    store.lock(&keyring, true).await;
+    story.until_state(|it| it.keyring == Keyring::Locked).await;
+    let mut asked = story.caller.ask::<OpenKeyring>(&()).await.unwrap();
+    until("the window", async || store.done("Prompt") == 3).await;
+    keyring.close().await.unwrap();
+    assert_eq!(asked.answer().await.unwrap(), refused(NotOpened::Away));
+}
+
+/// It is there for a while, and holds up nobody: two wait for the same one, everybody else goes
+/// on, and if the keyring is opened in another way, it goes.
+#[tokio::test]
+async fn a_window_that_nobody_answers_holds_up_nobody() {
+    let mut story = Story::begins().await;
+    let lantern = story.device(LANTERN).await;
+    let store = Store::default();
+    store.kept().locked = true;
+    let keyring = store.serve(story.bus.builder()).await;
+    story.until_state(|it| it.keyring == Keyring::Locked).await;
+    let mut other = story.other().await;
+    let mut one = story.caller.ask::<OpenKeyring>(&()).await.unwrap();
+    until("the window", async || store.done("Prompt") == 1).await;
+    let mut two = other.ask::<OpenKeyring>(&()).await.unwrap();
+    let trusts = ends(
+        &mut story.caller,
+        &lantern,
+        DeviceOperation::SetTrusted(true),
+    )
+    .await;
+    assert_eq!(trusts.stage, Stage::Completed);
+    let removed = ends(&mut story.caller, &lantern, DeviceOperation::Remove).await;
+    assert_eq!(removed.stage, Stage::Completed);
+
+    store.lock(&keyring, false).await;
+    assert_eq!(one.answer().await.unwrap(), Ok(()));
+    assert_eq!(two.answer().await.unwrap(), Ok(()));
+    assert_eq!((store.done("Prompt"), store.done("Dismiss")), (1, 1));
+
+    // The end of the daemon does not wait for a person.
+    store.lock(&keyring, true).await;
+    story.until_state(|it| it.keyring == Keyring::Locked).await;
+    let mut asked = story.caller.ask::<OpenKeyring>(&()).await.unwrap();
+    until("the window", async || store.done("Prompt") == 2).await;
+    kill_process(Pid::from_child(&story.daemon.0), Signal::TERM).unwrap();
+    let unconfirmed = Err(Refused::Unknown(Unknown::Unconfirmed));
+    assert_eq!(asked.answer().await.unwrap(), unconfirmed);
 }
 
 /// A locked keyring does not hold up the removal. What is still to be done is told.

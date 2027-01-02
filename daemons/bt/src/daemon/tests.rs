@@ -21,6 +21,7 @@ use shelllist_daemon_core::socket::Refused;
 use crate::{
     backend::{BluetoothBackend, ObexRemote, ObexTarget, OperationProgress},
     identity::DeviceIdentityRegistry,
+    keyring::Keyring,
     pairing::PairingBroker,
 };
 
@@ -344,9 +345,17 @@ async fn a_read_and_an_event_are_the_same_state() {
         adapter: Arc::clone(&effects),
         ..Default::default()
     });
-    let pairing = PairingBroker::new(DeviceIdentityRegistry::in_memory());
+    let identities = DeviceIdentityRegistry::in_memory();
+    let pairing = PairingBroker::new(Arc::clone(&identities));
+    let keyring = Keyring::new(identities, tokio::sync::broadcast::channel(1).0);
     let config = crate::Config::default();
-    let daemon = BluetoothDaemon::new(backend, pairing, &config, Default::default());
+    let daemon = BluetoothDaemon::new(
+        backend,
+        pairing,
+        Arc::new(keyring),
+        &config,
+        Default::default(),
+    );
     let mut events = daemon.bluetooth.subscribe();
     assert_eq!(events.borrow_and_update().seen, Seen::Loading);
 
