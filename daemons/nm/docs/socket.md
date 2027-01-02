@@ -4,6 +4,8 @@ The messages are the crate [`nm-api`](../../../api/README.md) in `api/nm`. Its t
 
 A parameter that breaks a rule is refused with `Invalid`, which names the field and the rule, before anything is done. Whatever NetworkManager says comes back as a [`Problem`](../../../api/nm/src/refusals.rs), and an operation that fails ends with the same `Problem` in a `Failure`. An answer that got lost does not say that nothing happened.
 
+`NoNetworkManager` is said only when nobody answered: NetworkManager does not run, was not started, or gave no answer in time. When it did answer and said no, that is another thing: `NotAllowed`, `NotFound` for what is not there any more, or what the list of problems has. A no that is none of these is `Failed` with a `ticket`. Its name and its words are in the journal under that ticket, as an error.
+
 ## Operations
 
 `wifi.scan`, `wifi.connectTarget`, `wifi.qr.connect`, `wifi.band.set`, `network.statistics.watch`, `hotspot.start` and `vpn.connect` answer `Started` with a `request_id` at once. Their states follow under the number of the same call, to the end. They belong to the connection that began them: no other can watch, ask about or cancel them, and when it ends they are cancelled.
