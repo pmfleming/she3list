@@ -7403,6 +7403,7 @@ dependencies = [
  "shelllist-update-status",
  "tempfile",
  "tokio",
+ "tracing",
  "turso",
  "update-api",
 ]

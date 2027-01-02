@@ -27,6 +27,42 @@ pub struct Store {
 const ATTEMPTS: u32 = 5;
 const BETWEEN: Duration = Duration::from_millis(30);
 
+/// It has no identity and no schema. Whoever writes it first may be about to give it both.
+#[derive(Debug)]
+struct NotBegun;
+
+impl std::fmt::Display for NotBegun {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Unsupported update database identity/schema: nobody has begun it")
+    }
+}
+impl std::error::Error for NotBegun {}
+
+/// Another process is opening or closing it now. Nothing that says whose file it is or what is
+/// in it is among these.
+fn is_momentary(error: &anyhow::Error) -> bool {
+    match error.downcast_ref::<turso::Error>() {
+        Some(turso::Error::Busy(_)) => true,
+        Some(turso::Error::IoError(kind, _)) => *kind == std::io::ErrorKind::NotFound,
+        _ => error.is::<NotBegun>(),
+    }
+}
+
+/// What `open` gives, tried again where the failure is one that passes.
+fn opened<T>(mut open: impl FnMut() -> Result<T>) -> Result<T> {
+    for attempt in 1..ATTEMPTS {
+        match open() {
+            Err(error) if is_momentary(&error) => {
+                let error = format!("{error:#}");
+                tracing::warn!(attempt, error, "the ledger is opened again in a moment");
+            }
+            done => return done,
+        }
+        std::thread::sleep(BETWEEN);
+    }
+    open()
+}
+
 fn regular(path: &Path, write: bool, create: bool, owner: u32, mode: u32) -> Result<File> {
     // Linux O_NOFOLLOW/O_NONBLOCK: reject links and avoid waiting on special files.
     let file = OpenOptions::new()
@@ -97,7 +133,11 @@ fn check_sidecars(path: &Path, write: bool, owner: u32, mode: u32) -> Result<()>
                 exists,
                 "Orphaned update database sidecar; restore the matched database and WAL"
             );
-            regular(&side, write, false, owner, mode)?;
+            let trusted = regular(&side, write, false, owner, mode);
+            // It can have gone by now, with the last one that had the database open.
+            if present(&side)? {
+                trusted?;
+            }
         }
     }
     Ok(())
@@ -123,8 +163,8 @@ impl Store {
     }
 
     /// Opens it. While another process opens it for the first time or closes it last, the files
-    /// beside it come and go, and it can look as if it were another database or none. So a
-    /// failure counts only when it is still there a moment later.
+    /// beside it come and go, and it can look as if nobody had begun it. So such a failure
+    /// counts only when it is still there a moment later, and every other one at once.
     pub fn open(path: &Path, write: bool, public: bool) -> Result<Self> {
         let mode = if public { 0o644 } else { 0o600 };
         let owner = trusted_directory(path, write)?;
@@ -135,14 +175,7 @@ impl Store {
         } else {
             None
         };
-        let mut attempts = 1;
-        let store = loop {
-            match Self::connect(path, write, mode, owner) {
-                Err(_) if attempts < ATTEMPTS => attempts += 1,
-                store => break store?,
-            }
-            std::thread::sleep(BETWEEN);
-        };
+        let store = opened(|| Self::connect(path, write, mode, owner))?;
         Ok(Self {
             _lock: lock,
             ..store
@@ -178,12 +211,14 @@ impl Store {
             store.initialize()?;
             store.permissions()?;
         }
-        ensure!(
-            store.integer("PRAGMA application_id")? == APPLICATION
-                && store.integer("PRAGMA user_version")? == SCHEMA,
-            "Unsupported update database identity/schema"
-        );
-        Ok(store)
+        match (
+            store.integer("PRAGMA application_id")?,
+            store.integer("PRAGMA user_version")?,
+        ) {
+            (APPLICATION, SCHEMA) => Ok(store),
+            (0, 0) => Err(NotBegun.into()),
+            _ => anyhow::bail!("Unsupported update database identity/schema"),
+        }
     }
 
     fn integer(&self, sql: &str) -> Result<i64> {

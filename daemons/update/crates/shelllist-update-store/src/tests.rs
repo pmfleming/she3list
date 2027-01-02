@@ -243,13 +243,48 @@ fn turso_coordination_sidecar_is_private_and_rejects_substitution() {
 fn an_opening_that_fails_for_a_moment_is_tried_again() {
     let root = tempfile::tempdir().unwrap();
     let path = root.path().join(FILE_NAME);
-    let alone = root.path().join(format!("{FILE_NAME}-wal"));
-    std::fs::write(&alone, b"").unwrap();
-    assert!(Store::open(&path, true, false).is_err(), "it stays so");
-    let other = std::thread::spawn(move || {
-        std::thread::sleep(super::BETWEEN + super::BETWEEN / 2);
-        std::fs::remove_file(alone).unwrap();
-    });
-    Store::open(&path, true, false).unwrap();
-    other.join().unwrap();
+    fs::write(&path, b"").unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+    let not_begun = Store::open(&path, false, false).err().unwrap();
+    assert!(super::is_momentary(&not_begun), "{not_begun:#}");
+    let attempts = |fail_until: u32, error: fn() -> anyhow::Error| {
+        let mut attempts = 0;
+        let done = super::opened(|| {
+            attempts += 1;
+            if attempts < fail_until {
+                Err(error())
+            } else {
+                Ok(())
+            }
+        });
+        (attempts, done.is_ok())
+    };
+    assert_eq!(attempts(3, || super::NotBegun.into()), (3, true));
+    let for_ever = attempts(u32::MAX, || super::NotBegun.into());
+    assert_eq!(for_ever, (super::ATTEMPTS, false));
+    let refused = attempts(3, || anyhow::anyhow!("Untrusted"));
+    assert_eq!(refused, (1, false), "no other failure is tried again");
+}
+
+/// Whose file it is and what is in it does not change by waiting.
+#[test]
+fn an_opening_that_is_refused_for_what_is_there_is_refused_at_once() {
+    let fails = |path: &Path, write| {
+        let error = Store::open(path, write, false).err().unwrap();
+        assert!(!super::is_momentary(&error), "{error:#}");
+        error.to_string()
+    };
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join(FILE_NAME);
+    fails(&path, false);
+    let orphan = root.path().join(format!("{FILE_NAME}-wal"));
+    fs::write(&orphan, b"").unwrap();
+    assert!(fails(&path, true).contains("Orphaned"));
+    fs::remove_file(orphan).unwrap();
+    let store = Store::open(&path, true, false).unwrap();
+    block_on(store.connection.execute("PRAGMA user_version=999", ())).unwrap();
+    drop(store);
+    assert!(fails(&path, false).contains("Unsupported"));
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o666)).unwrap();
+    assert!(fails(&path, false).contains("Untrusted"));
 }
