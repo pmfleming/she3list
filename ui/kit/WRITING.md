@@ -136,7 +136,7 @@ entered must never be lost.
 | a number, a text, an address, and whatever the arrow keys have moved | With Enter, Tab or Shift Tab. |
 
 Esc gives the value up. So a page has no "Save", no "Apply" and no "Done", and no button that
-says it in other words.
+says it in other words. Some still have one: see below.
 
 - **A button does something**: it locks, connects, plays or removes. It is named after that.
 - **A guard is no save button.** A question before something that is hard to take back, or a much
@@ -145,9 +145,14 @@ says it in other words.
   about needs them all, as a code and a name are needed to pair. A question that would only store
   them is a page with fields.
 
-One thing does not keep to this yet: whoever leaves an open field in another way, as by a press
-somewhere else, gets the old value back, and the status line says "Name unchanged" (EDIT-4 in
-[ENGINE.md](../kit-core/ENGINE.md)).
+Two things do not keep to this yet:
+
+- **Time & Weather still has a save button.** A city that was looked up goes into the list with
+  "Save Lisbon, Portugal" or "Save" on its row, or Alt A. These buttons are to go.
+- **An open field that is left in another way loses what was entered.** After a press somewhere
+  else it has its old value back, and the status line says "Name unchanged" (EDIT-4 in
+  [ENGINE.md](../kit-core/ENGINE.md)). After a press on a switch the line does not say even that:
+  it goes on to the switch, and only the panel is told, by `Effect::DraftLost` (Q1 there).
 
 ## The rules, and what holds them
 
