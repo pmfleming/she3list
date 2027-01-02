@@ -46,13 +46,8 @@ async fn break_it(root: &Path, wrong: &str, copies: Copies) {
     if copies != Copies::None {
         store.snapshot().await.result.unwrap();
     }
-    let filler: Vec<_> = (0..200)
-        .map(|index| {
-            let text = format!("new {index} {}", "x".repeat(300));
-            store::sql!("INSERT INTO alpha__notes(body) VALUES (?1)", text)
-        })
-        .collect();
-    handle.write(filler).await.unwrap();
+    let filler = (0..200).map(|index| format!("new {index} {}", "x".repeat(300)));
+    add_many(&handle, "alpha", filler).await;
     assert!(store.shutdown(SOON).await);
     if copies == Copies::Damaged {
         damage_file(&snapshots(root, "alpha")[0]).unwrap();
