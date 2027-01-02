@@ -60,6 +60,12 @@ published/stored as cancelled without portal proof; if completion wins, late
 cancellation cannot queue an activation abort. That a terminal state did not arrive
 does not replace the retained outcome with a transport error.
 
+A connect whose NetworkManager goes away or begins anew ends with `Lost`, and not with
+`Cancelled`: nobody cancelled it. Whoever ended it first gives it its end, so a connect that
+was cancelled, or ran out of time, before NetworkManager went away stays `Cancelled`. A wrong
+password that was found by then is remembered, however the connect ended, and the same
+password is not tried again at once.
+
 Clients can recover after a quiet interval using `operation.status`.
 Only an owned terminal result releases their pending connection state. Unknown
 or failed status reads are not success. Existing transport failure
