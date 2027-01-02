@@ -135,16 +135,18 @@ systemd 258, and a line in `[Service]`, without which systemd gives the daemon n
 NotifyAccess=main
 ```
 
-Two of these services have the line but do not send the message yet: `update-daemon`, which
-waits for its end in code of its own, and the idle service, which is hypridle with a message
-of its own for the start. `bar-daemon idle` gives hypridle the address when it goes on as
-hypridle, and that takes it out of its own environment when it has used it.
+`update-daemon` has the line but does not send the message yet: it waits for its end in code of
+its own. The idle service is hypridle, and sends it from our patch, 60 to 65 seconds after it
+was ready. `bar-daemon idle` gives hypridle the address when it goes on as hypridle, and that
+takes it out of its environment before it starts anything.
 
 Not like this are the jobs of `storage` and `update`, which end by themselves, and
 `storage-daemon`, which has no `Restart` and runs when it is called. Of the services of
-the system, `nm-cast-policy` and `location-timezone-agent` have the five settings above. Neither
-says that it has run well: the policy waits for no stop signal, and the agent is a program of
-GeoClue. `bt-rssi-helper`, `bar-battery-helper` and `location-timezone` keep the limits they had.
+the system, `nm-cast-policy`, `location-timezone` and `location-timezone-agent` have the five
+settings above. None of them says that it has run well: the policy waits for no stop signal,
+`location-timezone` has an end of its own and no socket of the framework, and the agent is a
+program of GeoClue. `bt-rssi-helper` and `bar-battery-helper` keep the limits they had: each is
+started by its daemon, when that needs it.
 
 ## Moving a daemon onto the store
 

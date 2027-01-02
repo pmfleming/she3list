@@ -86,7 +86,8 @@ autostart defaults off; the dedicated agent's `geoclue-demo-agent` identity is
 explicitly whitelisted and its separate agent-enabled package retained. The agent
 has read-only system/home isolation and only AF_UNIX access in a private network
 namespace. It re-registers when GeoClue returns after idle shutdown. After a failure
-it is started again for as long as it takes, after waits that grow from 2 to 30 seconds. NMEA discovery
+it is started again for as long as it takes, after waits that grow from 2 to 30 seconds, and so
+is the timezone authority itself. NMEA discovery
 defaults off but hosts may override provider configuration. This is not strict
 application isolation: NixOS still supplies browser application permissions, and
 hosts may explicitly enable desktop agents.

@@ -81,9 +81,19 @@ assert session.systemd.user.services.hypridle.serviceConfig.Type == "notify";
 assert !(helper.systemd.user.services ? bar-daemon);
 assert !(location.systemd.user.services ? bar-daemon);
 assert location.systemd.services ? location-timezone-agent;
-assert comesBack location.systemd.services.location-timezone-agent;
-# It is a program of GeoClue and says nothing of ours to systemd, so it is given no socket for that.
-assert !(location.systemd.services.location-timezone-agent.serviceConfig ? NotifyAccess);
+# Neither says anything to systemd, so neither is given a socket for that.
+assert builtins.all
+  (
+    name:
+    let
+      unit = location.systemd.services.${name};
+    in
+    comesBack unit && !(unit.serviceConfig ? NotifyAccess)
+  )
+  [
+    "location-timezone"
+    "location-timezone-agent"
+  ];
 assert location.services.geoclue2.enable;
 assert !location.services.geoclue2.enableDemoAgent;
 assert !(location.systemd.user.services ? geoclue-agent);

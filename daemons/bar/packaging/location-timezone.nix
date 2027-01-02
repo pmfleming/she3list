@@ -98,13 +98,15 @@ in
         "location-timezone-agent.service"
       ];
       environment.TZDIR = "${pkgs.tzdata}/share/zoneinfo";
+      unitConfig = comeBack.Unit;
       serviceConfig = {
         Type = "exec";
         User = "automatic-timezoned";
         ExecStart = "${cfg.package}/bin/bar-location-daemon";
         ExecReload = "${pkgs.coreutils}/bin/kill -HUP $MAINPID";
         Restart = "on-failure";
-        RestartSec = 10;
+        # Not `NotifyAccess`: it has an end of its own and never says that it has run well.
+        inherit (comeBack.Service) RestartSec RestartSteps RestartMaxDelaySec;
         TimeoutStopSec = 25;
         StateDirectory = "location-timezone";
         StateDirectoryMode = "0700";
