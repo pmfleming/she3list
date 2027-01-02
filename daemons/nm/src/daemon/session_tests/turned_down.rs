@@ -46,7 +46,8 @@ enum Answer {
     No(&'static str, &'static str),
     /// It is done, with something that nobody asked for.
     Unreadable,
-    /// The same as the first, and NetworkManager is gone by then.
+    /// The same as the first, and NetworkManager is gone by then when it was asked for its
+    /// devices. The daemon also asks for other things, whenever it likes.
     Leaves(&'static str),
 }
 
@@ -65,7 +66,9 @@ async fn turning_down(answer: Arc<Mutex<Answer>>) -> Result<Connection> {
                     Answer::No(name, text) => answers.reply_error(&header, name, &text).await,
                     Answer::Unreadable => answers.reply(&header, &(7_u8, 7_u8)).await,
                     Answer::Leaves(name) => {
-                        let _ = answers.release_name(NM_DEST).await;
+                        if header.member().is_some_and(|member| member == "GetDevices") {
+                            let _ = answers.release_name(NM_DEST).await;
+                        }
                         answers.reply_error(&header, name, &"made up").await
                     }
                 };
