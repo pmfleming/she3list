@@ -434,6 +434,8 @@ impl SettingsManager {
     /// nobody asked for it.
     pub(crate) async fn observe_drops(&self) {
         let mut dropped = self.capture.dropped();
+        // What was lost before this, since recording began.
+        self.tell();
         while dropped.changed().await.is_ok() {
             self.tell();
         }
@@ -571,6 +573,7 @@ mod tests {
         paused: std::sync::atomic::AtomicBool,
         policy: std::sync::Mutex<StorePolicy>,
         fail_policy: std::sync::atomic::AtomicBool,
+        dropped: tokio::sync::watch::Sender<Option<String>>,
     }
 
     #[async_trait::async_trait]
@@ -592,6 +595,9 @@ mod tests {
 
     #[async_trait::async_trait]
     impl crate::capture::CaptureControl for MockServices {
+        fn dropped(&self) -> tokio::sync::watch::Receiver<Option<String>> {
+            self.dropped.subscribe()
+        }
         async fn set_paused(&self, paused: bool, _: u64) -> Result<(), String> {
             self.attempts.fetch_add(1, SeqCst);
             if self.fail.load(SeqCst) || (!paused && self.fail_resume.load(SeqCst)) {
@@ -604,6 +610,26 @@ mod tests {
         async fn is_paused(&self) -> Result<bool, String> {
             Ok(self.paused.load(SeqCst))
         }
+    }
+
+    /// The daemon records before anybody looks for what is lost.
+    #[tokio::test]
+    async fn a_copy_that_was_lost_before_anybody_looked_is_told() {
+        let (manager, services) = manager(None);
+        manager.reconcile_capture().await.unwrap();
+        let mut told = manager.watch_capture();
+        services.dropped.send_replace(Some("made up".into()));
+        let looking = manager.observe_drops();
+        let heard = async {
+            told.changed().await.unwrap();
+            told.borrow().last_dropped.clone()
+        };
+        let heard = async { tokio::time::timeout(std::time::Duration::from_secs(2), heard).await };
+        let heard = tokio::select! {
+            heard = heard => heard,
+            () = looking => unreachable!("it looks as long as the daemon runs"),
+        };
+        assert_eq!(heard.expect("nothing was told"), Some("made up".into()));
     }
 
     #[tokio::test]
