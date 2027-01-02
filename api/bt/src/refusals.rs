@@ -18,8 +18,8 @@ pub enum Trouble {
     /// BlueZ is not there, or not ready. The daemon goes on looking for it. What BlueZ was doing
     /// when it went away may be done.
     BluezAway,
-    /// Too much is asked of BlueZ at once, and the bus did not take this. Nothing was done. Try
-    /// again.
+    /// Too much is asked of BlueZ at once, and the bus did not take this step. The step was not
+    /// done; what came before it in the same operation stays done. Try again.
     Busy,
     /// BlueZ does not take this value.
     NotTaken,
