@@ -24,7 +24,16 @@ enum Expect {
     Snapshot,
 }
 
-pub fn judge(options: &Options, damaged_at: Option<i64>) -> Vec<String> {
+/// A file was damaged by the driver.
+#[derive(Clone, Copy)]
+pub struct Damaged {
+    /// For the first time then.
+    pub at_ms: i64,
+    /// When the newest snapshot was taken that was there before that, if there was one.
+    pub snapshot_ms: Option<i64>,
+}
+
+pub fn judge(options: &Options, damaged: Option<Damaged>) -> Vec<String> {
     let mut problems = Vec::new();
     let waits = waits(&options.directory, options.workers);
     if let (Some(last), Some(middle)) = (waits.last(), waits.get(waits.len() / 2)) {
@@ -40,7 +49,7 @@ pub fn judge(options: &Options, damaged_at: Option<i64>) -> Vec<String> {
     }
     let mut lost = None;
     if options.files == Files::PerNamespace {
-        judge_separate(options, damaged_at.is_some(), &mut problems);
+        judge_separate(options, damaged, &mut problems);
         return problems;
     }
     if options.layer == Layer::Store {
@@ -52,17 +61,18 @@ pub fn judge(options: &Options, damaged_at: Option<i64>) -> Vec<String> {
             wait_for(store);
             store.health().last_recovery
         });
-        match (damaged_at, recovery) {
+        match (damaged, recovery) {
             (None, None) => {}
             (None, Some(record)) => problems.push(format!("a recovery without damage: {record:?}")),
             (Some(_), None) => problems.push("the damage was never repaired".into()),
-            (Some(at), Some(record)) => {
+            (Some(damaged), Some(record)) => {
                 println!(
                     "recovered {} ms after the damage from a snapshot taken {:?} ms before it; reason: {}",
-                    record.at_ms - at,
-                    record.restored_from_ms.map(|from| at - from),
+                    record.at_ms - damaged.at_ms,
+                    record.restored_from_ms.map(|from| damaged.at_ms - from),
                     record.reason
                 );
+                problems.extend(too_old(record.restored_from_ms, damaged.snapshot_ms));
                 lost = Some((record.restored_from_ms.unwrap_or(i64::MIN), record.at_ms));
             }
         }
@@ -87,6 +97,21 @@ pub fn judge(options: &Options, damaged_at: Option<i64>) -> Vec<String> {
     problems
 }
 
+/// What is wrong with a recovery although the store reports it itself. If there was a snapshot of
+/// `there_ms` when the file was damaged, nothing older may have been restored, and the file may
+/// not have begun empty.
+fn too_old(restored_from_ms: Option<i64>, there_ms: Option<i64>) -> Option<String> {
+    let there_ms = there_ms?;
+    match restored_from_ms {
+        Some(from) if from >= there_ms => None,
+        Some(from) => Some(format!(
+            "a snapshot was restored that is {} ms older than one that was there",
+            there_ms - from
+        )),
+        None => Some("the file began empty although there was a snapshot".into()),
+    }
+}
+
 fn wait_for(store: &Store) {
     let deadline = Instant::now() + Duration::from_secs(60);
     while !store.health().open && Instant::now() < deadline {
@@ -96,7 +121,7 @@ fn wait_for(store: &Store) {
 
 /// Every worker has a file of its own, and only damage to that one may have
 /// cost it anything.
-fn judge_separate(options: &Options, damaged: bool, problems: &mut Vec<String>) {
+fn judge_separate(options: &Options, damaged: Option<Damaged>, problems: &mut Vec<String>) {
     let config = options.config();
     let namespaces = (0..options.workers)
         .map(store_layer::registration)
@@ -106,22 +131,25 @@ fn judge_separate(options: &Options, damaged: bool, problems: &mut Vec<String>) 
         store.health().files
     });
     for (worker, file) in files.iter().enumerate() {
-        let hurt = damaged && worker == 0;
-        match &file.last_recovery {
-            Some(record) if hurt => println!(
-                "recovered from the snapshot of {:?}; reason: {}",
-                record.restored_from_ms, record.reason
-            ),
-            None if hurt => problems.push("the damage was never repaired".into()),
-            Some(record) => problems.push(format!("a recovery without damage: {record:?}")),
-            None => {}
+        let hurt = damaged.filter(|_| worker == 0);
+        match (&file.last_recovery, hurt) {
+            (Some(record), Some(damaged)) => {
+                println!(
+                    "recovered from the snapshot of {:?}; reason: {}",
+                    record.restored_from_ms, record.reason
+                );
+                problems.extend(too_old(record.restored_from_ms, damaged.snapshot_ms));
+            }
+            (None, Some(_)) => problems.push("the damage was never repaired".into()),
+            (Some(record), None) => problems.push(format!("a recovery without damage: {record:?}")),
+            (None, None) => {}
         }
         if !file.open {
             problems.push(format!("worker {worker} cannot be opened: {}", file.detail));
         }
         // A worker that was killed, or ended, before it had heard of the recovery has not
         // written down what that may have cost it. The store's own report has it.
-        let report = file.last_recovery.as_ref().filter(|_| hurt);
+        let report = file.last_recovery.as_ref().filter(|_| hurt.is_some());
         let lost = report.map(|it| (it.restored_from_ms.unwrap_or(i64::MIN), it.at_ms));
         let expect = Expect::Everything { lost };
         let name = format!("file of worker {worker}");
@@ -360,6 +388,25 @@ fn judge_worker(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The store's own report does not excuse that the newest snapshot was not restored.
+    #[test]
+    fn a_recovery_from_less_than_was_there_is_a_finding() {
+        for (restored_from_ms, found) in [
+            (None, true),
+            (Some(99), true),
+            (Some(100), false),
+            (Some(101), false),
+        ] {
+            let problem = too_old(restored_from_ms, Some(100));
+            assert_eq!(
+                problem.is_some(),
+                found,
+                "{restored_from_ms:?}: {problem:?}"
+            );
+            assert_eq!(too_old(restored_from_ms, None), None, "nothing was there");
+        }
+    }
 
     /// A table that cannot be read is a finding as soon as one transaction had to be in it: one
     /// that was confirmed outside the time that a recovery has cost.

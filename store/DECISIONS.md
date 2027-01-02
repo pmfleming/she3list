@@ -336,18 +336,24 @@ it checks the file, or while it replaces it. This is what the store does about i
   set aside, because nobody writes into it after that: its seven days begin when the clock has passed that
   change. (Before, a clock that was ten days behind had a log deleted minutes after it was set aside.)
   **A correction while the store runs** takes no days from a log. The system also counts how long the computer has
-  been on, without that clock, and the process that has a database open compares the two at every look, before it
-  deletes anything. If the clock has jumped ahead by a minute or more, each log that this process has given its
-  name gets one that is later by as much. So it goes seven days after it was set aside, and not before. It does
-  not matter how old the last change in it is, nor by how much the clock was behind. A log that was there when
-  the process began keeps its time, because nobody knows by which clock it has it. If it were made younger as
-  well, a computer that is ten days behind at every start could keep it for ever.
+  been on, without that clock, and the process that has a database open compares the two every few seconds, and
+  before it deletes anything. If the clock has jumped ahead by a minute or more, each log that was not there when
+  the process looked for the first time gets a name that is later by as much. One that this process has set aside
+  so goes seven days after that, and not before. It does not matter how old the last change in it is, nor by how
+  much the clock was behind. Two others can be among them: one that another process of the shared file has set
+  aside since, and one that got its name after the jump and before this process noticed it. Their new time may be
+  too late, and then their days begin again when the process has run for an hour. So they stay for seven days at
+  the least, and for longer. A log that was there when the process began keeps its time, because nobody knows by
+  which clock it has it. If it were made younger as well, a computer that is ten days behind at every start could
+  keep it for ever. (Before the same evening the two clocks were compared once an hour. If the process ended
+  within that hour, the log kept the wrong name.)
   **The rule that is left:** how old a log seems to be is the present time less the time in its name. So it goes
   too early by as much as the clock is later at the look than it was for the name, beyond the time that has
   really passed, if the process that looks is not the one that gave the name or did not see the jump. There are
-  two cases. The clock was behind when the log got its name, and is right now: the process had ended by then,
-  another one had the database, or the computer was off. (If the last change in the log is younger than that
-  name, the days begin again, as above.) Or the clock was right then and is ahead now. In both, a log that seems
+  two cases. The clock was behind when the log got its name, and is right now: the process had ended before the
+  clock was corrected, or in the seconds after that, another one had the database, or the computer was off. (If
+  the last change in the log is younger than that name, the days begin again, as above.) Or the clock was right
+  then and is ahead now. In both, a log that seems
   older than thirty days has its seven days again, and under a minute nothing is done. A log can also get such a
   name if it was set aside with the right clock: where the clock is still behind after the first hour, every log
   from the future gets its time. If that is so at every start, the days begin again each time. Two tests hold

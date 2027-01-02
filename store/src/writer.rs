@@ -373,7 +373,15 @@ impl Writer {
     /// when that of the next one is, whether the database is open or a question about it.
     fn expire(&self) {
         let (now, clock) = (Instant::now(), files::now_ms());
-        if now < self.next_expiry.get() {
+        if self.shared.config.faults.strikes(Fault::ClockCorrected) {
+            self.clock
+                .borrow_mut()
+                .was_behind(Duration::from_secs(24 * 60 * 60));
+        }
+        // Not at the next look: the process may have ended by then, and the one after it does
+        // not know by which clock a log has its name.
+        let corrected = self.clock.borrow().is_corrected(clock, files::up_ms());
+        if now < self.next_expiry.get() && !corrected {
             return;
         }
         let layout = &self.shared.layout;

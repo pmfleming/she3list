@@ -921,8 +921,10 @@ pub(crate) fn delete_foreign_logs(layout: &Layout) -> io::Result<()> {
 /// process finds that out: how long the computer has been on is counted without this clock.
 #[derive(Debug, Default)]
 pub(crate) struct Clock {
-    /// When the computer was started, as the clock had it at the last look.
+    /// When the computer was started, as the clock had it at the last look that was finished.
     started_ms: i64,
+    /// The same at the last look of all.
+    looked_ms: i64,
     /// The logs that were there at the first look. Their names are not from this process, and
     /// nobody knows by which clock they are.
     earlier: Option<Vec<PathBuf>>,
@@ -935,14 +937,28 @@ pub(crate) fn up_ms() -> i64 {
 }
 
 impl Clock {
+    /// As if it had been behind at the last look.
+    pub(crate) fn was_behind(&mut self, by: Duration) {
+        let by = i64::try_from(by.as_millis()).unwrap_or_default();
+        (self.started_ms, self.looked_ms) = (self.started_ms - by, self.looked_ms - by);
+    }
+
+    /// Whether the clock is another one than at the last look. One that could not be finished is
+    /// not made again for that: each makes the names later that the one before has given.
+    pub(crate) fn is_corrected(&self, now: i64, up: i64) -> bool {
+        let moved = now.saturating_sub(up).saturating_sub(self.looked_ms);
+        self.earlier.is_some() && moved.saturating_abs() >= CORRECTED_MS
+    }
+
     /// If the clock was behind until now, the logs that this process has set aside have names
     /// that are too old by as much. Give them the right ones, and say whether there were any.
     ///
     /// Not those from before. A computer may be that much behind at every start, and then each
     /// of them would make such a log younger, so that it is never deleted.
     pub(crate) fn correct(&mut self, layout: &Layout, now: i64, up: i64) -> io::Result<bool> {
-        let logs = parted(layout)?;
         let started = now.saturating_sub(up);
+        self.looked_ms = started;
+        let logs = parted(layout)?;
         let behind = started.saturating_sub(self.started_ms);
         let Some(earlier) = &self.earlier else {
             self.earlier = Some(logs.into_iter().map(|(path, _)| path).collect());
@@ -1505,6 +1521,64 @@ mod tests {
             expire_foreign_logs(&layout, NOW, true)?;
             let found = foreign_logs(&layout)?.first().map(|log| log.until_ms - NOW);
             assert_eq!(found, left, "{late} ms late, seen: {seen}");
+        }
+        Ok(())
+    }
+
+    /// The writer asks that at every tick. A look that cannot be finished is not made again at
+    /// each of them, and a later one still makes the correction good.
+    #[test]
+    fn a_correction_is_noticed_once() -> io::Result<()> {
+        const DAY: i64 = 24 * 60 * 60 * 1000;
+        const NOW: i64 = 20_000 * DAY;
+        let (root, layout) = one_directory()?;
+        let mut clock = Clock::default();
+        assert!(!clock.is_corrected(NOW, 1), "nobody has looked yet");
+        clock.correct(&layout, NOW, 1)?;
+        let log = beside(&layout.main(), &format!("{FOREIGN}{NOW}{LOG}"));
+        fs::write(&log, "a log")?;
+        assert!(!clock.is_corrected(NOW + 1000 + CORRECTED_MS - 1, 1001));
+        for moved in [CORRECTED_MS, -CORRECTED_MS, DAY] {
+            assert!(clock.is_corrected(NOW + 1000 + moved, 1001), "{moved}");
+        }
+        let away = root.path().with_extension("away");
+        fs::rename(root.path(), &away)?;
+        fs::write(root.path(), "no directory")?;
+        assert!(clock.correct(&layout, NOW + DAY, 1).is_err());
+        fs::remove_file(root.path())?;
+        fs::rename(&away, root.path())?;
+        assert!(!clock.is_corrected(NOW + DAY, 1), "not at every tick");
+        assert!(clock.correct(&layout, NOW + DAY, 1)?);
+        let kept = foreign_logs(&layout)?;
+        assert_eq!(kept[0].until_ms, NOW + DAY + KEPT_ASIDE_MS);
+        Ok(())
+    }
+
+    /// A log is taken away, turns out to be the right one, and yet another log has its name by
+    /// then. That one stays, because nobody has judged it, and the first is set aside and not
+    /// lost. The same at the next start, if the process was killed in between.
+    #[test]
+    fn a_log_whose_name_is_taken_meanwhile_is_set_aside() -> io::Result<()> {
+        for killed in [false, true] {
+            let (_root, layout) = one_directory()?;
+            let main = layout.main();
+            let (log, taken) = (beside(&main, LOG), beside(&main, PARTING));
+            fs::write(&log, "the right one")?;
+            if killed {
+                fs::rename(&log, &taken)?;
+                fs::write(&log, "another one")?;
+                return_log(&main)?;
+            } else {
+                let found = part(&main, &Faults::default(), |_| {
+                    fs::write(&log, "another one").map(|()| false)
+                })?;
+                assert_eq!(found, None, "nobody is told that it was set aside for good");
+            }
+            assert_eq!(fs::read_to_string(&log)?, "another one", "{killed}");
+            assert!(!taken.exists(), "{killed}");
+            let kept = foreign_logs(&layout)?;
+            assert_eq!(kept.len(), 1, "{killed}: {kept:?}");
+            assert_eq!(fs::read_to_string(&kept[0].path)?, "the right one");
         }
         Ok(())
     }

@@ -90,6 +90,8 @@ struct Writer<'a> {
     copies: Vec<Child>,
     /// The last transaction that was announced.
     last: i64,
+    /// When the newest snapshot was taken that was there before the last damage.
+    snapshot_ms: Option<i64>,
 }
 
 impl Writer<'_> {
@@ -190,6 +192,7 @@ pub fn drive(options: &Options) -> ExitCode {
         options,
         copies: Vec::new(),
         last: 0,
+        snapshot_ms: None,
     };
     writer.start(&mut rng);
     if case == "twins" {
@@ -253,7 +256,11 @@ pub fn drive(options: &Options) -> ExitCode {
         println!("bare engine: {count} x {error}");
     }
     large::print_logs(&options.directory);
-    problems.extend(judge::judge(options, (case == "restore").then_some(0)));
+    let damaged = (case == "restore").then_some(judge::Damaged {
+        at_ms: 0,
+        snapshot_ms: writer.snapshot_ms,
+    });
+    problems.extend(judge::judge(options, damaged));
     crate::verdict(options, &problems)
 }
 
@@ -332,6 +339,7 @@ fn round(
         }
     }
     if case == "restore" {
+        writer.snapshot_ms = crate::can_be_restored(options);
         spoil(options, rng);
         let working = options.data().join("she3list.w0.recovering");
         let report = options.last_recovery();

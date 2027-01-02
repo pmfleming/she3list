@@ -33,6 +33,8 @@ pub enum Fault {
     PartingPanics,
     /// The log of a database that is gone is deleted, and then the disk fails.
     DeletedLogNotSynced,
+    /// The clock of the computer was a day behind until now, and is corrected.
+    ClockCorrected,
     /// The other database takes its place as soon as that is open.
     ReplaceAfterOpening,
     /// The same after the check, before the replacement of a damaged database

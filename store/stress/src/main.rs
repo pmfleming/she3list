@@ -342,25 +342,29 @@ fn damage(options: &Options, only: Option<u64>) -> Option<u64> {
     Some(found.ino())
 }
 
-/// Whether there is a snapshot of the file that is to be damaged, made while that was in use.
-/// Before the first one nothing can be restored, and if its first opening was killed, the store
-/// does not even know which engine wrote the file. It asks then, and the workers do not answer.
-fn can_be_restored(options: &Options) -> bool {
+/// When the newest snapshot of the file that is to be damaged was taken, made while that was in
+/// use. Before the first one nothing can be restored, and if its first opening was killed, the
+/// store does not even know which engine wrote the file. It asks then, and the workers do not
+/// answer.
+fn can_be_restored(options: &Options) -> Option<i64> {
     let begin = match options.files {
         Files::Shared => "she3list-",
         Files::PerNamespace => "she3list.w0-",
     };
     let found = std::fs::read_dir(options.data().join("snapshots"));
-    let mut names = found
+    let names = found
         .into_iter()
         .flatten()
         .flatten()
         .map(|it| it.file_name());
-    names.any(|name| {
-        let name = name.to_string_lossy();
-        let whole = name.ends_with(".db") && !name.contains("partial");
-        name.starts_with(begin) && whole && !name.contains("-before-")
-    })
+    // One that is not finished, or was made before a change of the engine, has more in its name
+    // than the time.
+    names
+        .filter_map(|name| {
+            let time = name.to_str()?.strip_prefix(begin)?.strip_suffix(".db")?;
+            time.parse().ok()
+        })
+        .max()
 }
 
 /// Replace a worker, in one of the ways a service manager or a user does it.
@@ -434,9 +438,10 @@ fn drive(options: &Options) -> ExitCode {
     let mut styles = [0_u32; 5];
     let mut left = std::collections::BTreeMap::<String, u32>::new();
     let wal = options.database(0).with_extension("db-wal");
-    // When the first damage was done, to which file, and when the last.
-    let mut damaged: Option<(i64, u64, Instant)> = None;
+    // The first damage, to which file the last was done, and when.
+    let mut damaged: Option<(judge::Damaged, u64, Instant)> = None;
     let mut asked = false;
+    let mut extra = None;
     let mut stalled: Option<(usize, Instant)> = None;
     let after = |every: u64, rng: &mut Rng| match every {
         0 => Duration::MAX,
@@ -454,6 +459,9 @@ fn drive(options: &Options) -> ExitCode {
             break;
         }
         let over = start.elapsed() >= time;
+        if over {
+            extra = Some(start.elapsed().saturating_sub(time));
+        }
         std::thread::sleep(Duration::from_millis(5));
         wal_peak = wal_peak.max(std::fs::metadata(&wal).map_or(0, |meta| meta.len()));
         for (worker, child) in children.iter_mut().enumerate() {
@@ -499,7 +507,8 @@ fn drive(options: &Options) -> ExitCode {
         if options.damage_at > 0
             && start.elapsed() >= Duration::from_secs(options.damage_at)
             && !options.last_recovery().exists()
-            && (damaged.is_some() || can_be_restored(options))
+            && let Some(snapshot_ms) =
+                damaged.map_or_else(|| can_be_restored(options), |(first, ..)| first.snapshot_ms)
         {
             match damaged {
                 Some((.., last)) if last.elapsed() < Duration::from_secs(1) => {}
@@ -524,7 +533,11 @@ fn drive(options: &Options) -> ExitCode {
                     let before = damaged.map(|(_, file, _)| file);
                     if let Some(file) = damage(options, before) {
                         asked = false;
-                        let first = damaged.map_or_else(now_ms, |(first, ..)| first);
+                        let now = || judge::Damaged {
+                            at_ms: now_ms(),
+                            snapshot_ms: Some(snapshot_ms),
+                        };
+                        let first = damaged.map_or_else(now, |(first, ..)| first);
                         damaged = Some((first, file, Instant::now()));
                     }
                 }
@@ -561,7 +574,13 @@ fn drive(options: &Options) -> ExitCode {
     if options.aimed {
         println!("aimed kills, by the note and the log that they left: {left:?}");
     }
-    let mut problems = judge::judge(options, damaged.map(|(at, ..)| at));
+    if let Some(extra) = extra {
+        println!(
+            "the run went on for {} ms after its time, without kills, because the damage was not repaired",
+            extra.as_millis()
+        );
+    }
+    let mut problems = judge::judge(options, damaged.map(|(first, ..)| first));
     if options.damage_at > 0 && damaged.is_none() {
         problems.push("nothing was damaged: there was no snapshot in time".into());
     }

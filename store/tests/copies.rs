@@ -2706,6 +2706,88 @@ async fn a_log_is_not_deleted_because_the_clock_was_behind() {
     assert!((0..60_000).contains(&late), "{late}");
 }
 
+/// The clock is corrected a moment after a log was set aside. The process may end at any time,
+/// and the next one does not know that the time in the name is a day too old. So the log gets the
+/// right one within moments, and not at the next look an hour later: while the database is open,
+/// and while there is a question about it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_corrected_clock_is_noticed_at_once() {
+    const DAY_MS: i64 = 24 * 60 * 60 * 1000;
+    for open in [true, false] {
+        let copies = Copies::Snapshots;
+        let (root, theirs) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let log = log_of(&main_file(root.path()));
+        let faults = Faults::default();
+        with_secret(root.path(), copies).await;
+        killed_with(theirs.path(), copies, "only in their log").await;
+        let theirs = main_file(theirs.path());
+        std::fs::rename(log_of(&theirs), &log).unwrap();
+        let store = Store::start(config(root.path()).with_faults(&faults), alpha(copies));
+        let found = broken(&store, "alpha").await;
+        assert_eq!(found.problem, Problem::ForeignLog);
+        if !open {
+            // The next look does not get past the check, and asks about that.
+            faults.always(Fault::CheckPanics);
+        }
+        let namespace = store.namespace("alpha");
+        let _ = namespace.go_on_without_log(found.found_ms).await;
+        until("the log is set aside", || foreign_logs(&store).len() == 1).await;
+        looked_at(&store).await;
+        let until_ms = || store.health().files.remove(0).foreign_logs[0].until_ms;
+        let before = until_ms();
+        faults.once(Fault::ClockCorrected);
+        until("it has the right time", || until_ms() >= before + DAY_MS).await;
+        assert!(until_ms() < before + DAY_MS + 1000, "not twice");
+        assert_eq!(store.namespace("alpha").ready().is_ok(), open);
+    }
+}
+
+/// The process was killed while a log had the name of one that nobody has looked at, and now yet
+/// another log lies in its place. The first is set aside, with a row that is nowhere else. The
+/// other one is judged like any log: it is not the one of this database, so somebody is asked.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_log_that_cannot_have_its_name_back_is_kept() {
+    for copies in [Copies::Snapshots].into_iter().chain(NO_SNAPSHOTS) {
+        let (root, theirs) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        killed_with(root.path(), copies, "only in the log").await;
+        killed_with(theirs.path(), copies, "only in their log").await;
+        let main = main_file(root.path());
+        let log = log_of(&main);
+        let own = std::fs::read(&log).unwrap();
+        std::fs::rename(&log, format!("{}.parting-wal", main.display())).unwrap();
+        std::fs::rename(log_of(&main_file(theirs.path())), &log).unwrap();
+        let store = start(root.path(), alpha(copies));
+        let found = broken(&store, "alpha").await;
+        assert_eq!(found.problem, Problem::ForeignLog, "{copies:?}");
+        let kept = foreign_logs(&store);
+        assert_eq!(kept.len(), 1, "{copies:?}: {kept:?}");
+        assert!(std::fs::read(&kept[0]).unwrap() == own, "{copies:?}");
+        assert!(log.exists(), "{copies:?}: nobody has answered");
+        assert!(!store.health().files[0].deleted_log, "{copies:?}");
+    }
+}
+
+/// A database was made and is damaged before its first opening has ended, so nobody has written
+/// down which engine it is from. The store cannot know whether another version could read it. It
+/// asks under every kind, says that the version is unknown, and leaves the file as it is.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_damaged_database_of_which_no_engine_is_known_is_asked_about() {
+    for copies in [Copies::Snapshots].into_iter().chain(NO_SNAPSHOTS) {
+        let root = tempfile::tempdir().unwrap();
+        let main = main_file(root.path());
+        std::fs::write(&main, "not a database".repeat(1000)).unwrap();
+        let before = std::fs::read(&main).unwrap();
+        let store = start(root.path(), alpha(copies));
+        let found = broken(&store, "alpha").await;
+        assert_eq!(found.problem, Problem::OtherEngine, "{copies:?}");
+        let told = "cannot read the database that Turso of unknown version wrote";
+        assert!(found.detail.contains(told), "{copies:?}: {}", found.detail);
+        assert_eq!(found.snapshot_ms, None, "{copies:?}");
+        assert_eq!(store.health().last_recovery, None, "{copies:?}");
+        assert!(std::fs::read(&main).unwrap() == before, "{copies:?}");
+    }
+}
+
 /// Whoever wants to go on without the log, and gets the database with it because it is back,
 /// has lost nothing, and the store does not say so. That holds to the last moment before the
 /// database is opened.
