@@ -418,6 +418,39 @@ async fn connect_hyprland(sandbox: &mut Sandbox) -> Result<()> {
     }
 }
 
+/// Without a keyboard the compositor pastes nowhere. A headless one has none, and a nested one
+/// may lose that of its parent while it starts, for good. So it gets one of its own, as long
+/// as the process runs.
+async fn give_keyboard(sandbox: &Sandbox) -> Result<Process> {
+    #[derive(Deserialize)]
+    struct Devices {
+        keyboards: Vec<Keyboard>,
+    }
+    #[derive(Deserialize)]
+    struct Keyboard {
+        name: String,
+    }
+    let hyprctl = tool("hyprctl")?;
+    // It has just the keys that it is to press: those that are sent in this rehearsal. It never
+    // presses them itself, because it waits for a day before the first.
+    let keys = ["-s", "86400000", "-k", "v", "-k", "Return", "-k", "Escape"];
+    let keyboard = sandbox.spawn("keyboard", &tool("wtype")?, &keys, None)?;
+    let begun = Instant::now();
+    loop {
+        let devices = sandbox.run(&hyprctl, &["-j", "devices"], &[])?;
+        let devices: Devices = serde_json::from_slice(&devices)?;
+        if devices.keyboards.iter().any(|it| it.name.contains("wtype")) {
+            return Ok(keyboard);
+        }
+        ensure!(
+            begun.elapsed() < DEADLINE,
+            "the compositor lists no keyboard after {} seconds",
+            DEADLINE.as_secs()
+        );
+        tokio::time::sleep(Duration::from_millis(40)).await;
+    }
+}
+
 /// What the compositor says of its keyboards and windows at the end, while it still runs.
 struct LastWords(Vec<Command>);
 
@@ -882,6 +915,7 @@ async fn rehearse(args: &Args, sandbox: &mut Sandbox) -> Result<()> {
 
     connect_hyprland(sandbox).await?;
     let _last_words = LastWords::of(sandbox)?;
+    let _keyboard = give_keyboard(sandbox).await?;
     prepare_output(sandbox).await?;
     sandbox
         .env

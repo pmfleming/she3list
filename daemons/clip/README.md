@@ -33,12 +33,15 @@ just backend-regressions
 just benchmark-history
 just benchmark-search
 just live-acceptance
+just rehearse
 ```
 
 The native acceptance harness creates a private HOME, runtime folder, database and nested
 compositor; it never changes production services or opens normal clipboard history.
 `just package-acceptance /nix/store/...-clip-daemon` additionally checks the
-installed files and rehearses with the installed daemon.
+installed files and rehearses with the installed daemon. Both open a window on the display
+they are started from. [`just rehearse`](examples/rehearse.sh) opens none: it runs the same
+in a sandbox with a headless parent, and takes `--package` too.
 
 `just check` includes formatting, strict Clippy, tests, unused dependencies and
 RustSec. Advisory refresh requires network access. Native desktop checks require
