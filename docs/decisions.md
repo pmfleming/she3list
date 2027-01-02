@@ -21,6 +21,7 @@ does. All others need work that is not done unless a document says so.
 | No tokio in the shell. | 31 Dec 2026 |
 | Nothing is carried over from the old shell's data: no history, no pinned clipboard entries, no application categories or workspaces. The new shell starts empty. | 31 Dec 2026 |
 | The Bluetooth daemon takes over no device that the old one knew. What it remembered of them and their policies stays unread in the old files, and a key that the old daemon put into the keyring stays there untouched. | 2 Jan 2027 |
+| The Bluetooth daemon begins without the settings of the old one too: power at login, connecting again after waking up, trust after pairing, the preferred adapter, the two switches for the list, and which adapters were on. A person sets them again once; the old files stay, unread. | 2 Jan 2027 |
 | Commits carry no credit for AI tools. | 31 Dec 2026 |
 | No JSON between our own programs: they speak the binary socket, and JSON stays only where another program or format dictates it. The daemons move one by one; `app` is the first. | 1 Jan 2027 |
 

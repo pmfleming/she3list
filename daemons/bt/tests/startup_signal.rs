@@ -139,7 +139,7 @@ fn an_error_that_ends_the_daemon_does_not_say_an_address() {
     let state = home.path().join(".local/state/bt-daemon");
     std::fs::create_dir_all(&state).unwrap();
     // The error names the file.
-    std::fs::write(state.join("runtime-state.json"), "torn").unwrap();
+    std::fs::write(state.join("last-seen-state.json"), "torn").unwrap();
     let mut daemon = Daemon::start(home, None);
     let (status, log) = (daemon.end(), daemon.log());
     assert_eq!(status.code(), Some(1), "{log}");

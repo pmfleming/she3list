@@ -166,10 +166,24 @@ not in the database. In memory there is a copy for as long as the keyring is ope
   same user, who can ask the keyring as well.
 
 What the daemon of the old shell remembered is stranded: this one begins without any device and
-learns from BlueZ which are paired, and `device-identities.json`, `device-policy.json` and
+without any setting, and learns from BlueZ which devices are paired. `device-identities.json`,
+`device-policy.json`, `management-policy.json`, `runtime-state.json` and
 `fast-pair-account-keys.json` stay where they are, unread and unchanged, with the devices, their
-policies and their keys in them. A key that an old daemon put into the keyring stays there
-untouched too, and a device from then has to be paired again to be given a new one.
+policies and their keys in them, whatever they say. A key that an old daemon put into the keyring
+stays there untouched too, and a device from then has to be paired again to be given a new one.
+
+**What a person sets again, once:**
+
+| What | It begins as |
+|---|---|
+| Bluetooth at login: as it was, on, or off | as it was |
+| Devices are connected again after the machine wakes up | yes |
+| A device is trusted when it is paired | yes |
+| The preferred adapter | none |
+| The list shows devices that are blocked, and devices that were there lately | neither |
+
+Which adapters were on is not known at the first start: they stay as BlueZ has them, and from then
+on the daemon remembers it. What one device had of its own is set again with that device.
 
 **Those old keys can be removed by hand only.** This daemon cannot tell whose they are, so it
 names them nowhere. Each is an item of the keyring with the attributes `xdg:schema`, which is
@@ -319,7 +333,7 @@ The others are leftovers of our own, each with the job it goes with.
 
 | What | Where | Goes with |
 |---|---|---|
-| The policies, and the state from before the last stop (`management-policy.json`, `known-device-policies.json`, `runtime-state.json`) | `management.rs`, through `state.rs` | job 12, state into the store |
+| The policies, and the state from before the last stop (`settings.json`, `known-device-policies.json`, `last-seen-state.json`) | `management.rs`, through `state.rs` | job 12, state into the store |
 | The opaque keys of the devices, what is remembered of them, and which of them have an account key in the keyring or are known to have none (`known-devices.json`) | `identity/persistence.rs`, through `state.rs` | job 12, state into the store |
 | The models that whoever runs the machine trusts (`/etc/bluetooth/fast-pair-models.json`) | `fast_pair/metadata.rs` | stays: a person writes it |
 | The default endpoints in the metadata of PipeWire | `audio.rs` | stays: PipeWire has them so |

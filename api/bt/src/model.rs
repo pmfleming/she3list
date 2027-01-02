@@ -381,7 +381,7 @@ pub enum AudioRoute {
     Switch,
 }
 
-/// What the daemon does by itself with every device. Also a file, `management-policy.json`.
+/// What the daemon does by itself with every device. Also a file, `settings.json`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ManagementPolicy {

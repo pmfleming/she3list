@@ -140,9 +140,10 @@ impl Drop for Expected<'_> {
 impl ManagementStore {
     pub fn configured(config: &Config) -> Result<Self> {
         Self::load(
-            Some(config.state_file("management-policy.json")?),
-            Some(config.state_file("runtime-state.json")?),
-            // By the same keys as the devices, so it is another file than the old daemon had.
+            // The daemon before this one had `management-policy.json`, `runtime-state.json` and
+            // `device-policy.json`. They stay as they are, unread.
+            Some(config.state_file("settings.json")?),
+            Some(config.state_file("last-seen-state.json")?),
             Some(config.state_file("known-device-policies.json")?),
         )
     }
@@ -733,7 +734,7 @@ mod tests {
     #[test]
     fn the_settings_for_every_device_are_saved_one_by_one() {
         let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("management-policy.json");
+        let path = directory.path().join("settings.json");
         let load = || ManagementStore::load(Some(path.clone()), None, None);
         let store = load().unwrap();
         let mut expected = ManagementPolicy::default();
@@ -792,7 +793,7 @@ mod tests {
             Some(path)
         };
         let policy = file(
-            "management-policy.json",
+            "settings.json",
             r#"{"version":1,"launch_state":"disable","trust_after_pair":false}"#,
         );
         let devices = file(

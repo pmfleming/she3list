@@ -361,7 +361,9 @@ impl World {
         reason = "the job \"state into the store\" takes this file away"
     )]
     pub fn remembered(&self) -> Remembered {
-        let file = self.home.join(".local/state/bt-daemon/runtime-state.json");
+        let file = self
+            .home
+            .join(".local/state/bt-daemon/last-seen-state.json");
         let text = std::fs::read_to_string(file);
         text.map_or_else(
             |_| Remembered::default(),

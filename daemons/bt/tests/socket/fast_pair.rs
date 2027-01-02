@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use bt_api::{
     bluetooth::{CancelOperation, OpenKeyring, OperateDevice, UpdateDevicePolicy},
-    model::{Keyring, Provisioning, Snapshot},
+    model::{Keyring, ManagementPolicy, Provisioning, Snapshot},
     params::{
         DeviceOperation, DeviceOperationParams, DevicePolicyChange, DevicePolicyUpdate,
         RequestParams,
@@ -16,7 +16,7 @@ use rustix::process::{Pid, Signal, kill_process};
 use shelllist_daemon_core::socket::{Ended, Refused, Unknown};
 
 use super::{
-    BELL, Caller, KEYBOARD, LANTERN, Story, answer, ask, bluez, device,
+    BELL, Caller, KEYBOARD, LANTERN, Story, adapter, answer, ask, bluez, device,
     keyring::{Owner, Store},
     until,
 };
@@ -461,30 +461,48 @@ async fn a_locked_keyring_that_finds_nothing_proves_nothing() {
     assert_eq!(removed.stage, Stage::Completed);
 }
 
-/// What the old daemon remembered is stranded: this one reads none of it and changes none of it.
-/// Its files are in the same folder.
+/// What the old daemon had is stranded, its settings too: this one reads none of it and changes
+/// none of it, whatever it says. Its files are in the same folder.
 #[tokio::test]
 async fn nothing_is_taken_over_from_the_old_daemon() {
     let mut story = Story::begins().await;
+    // Made of the address, and so the same with the old daemon.
+    let study = story.adapter(super::STUDY).await;
     story.stops();
     let state = story.home.join("state");
     // It may not have written anything yet.
     let _ = std::fs::remove_dir_all(&state);
     std::fs::create_dir(&state).unwrap();
-    let old = [
+    let mut old = [
         (
             "device-identities.json",
             r#"{"version":1,
                 "adapters":{"hci0":"02:00:00:00:00:A0"},
                 "devices":{"02:00:00:00:00:A0:02:00:00:00:00:01":"device-old-lantern",
-                           "02:00:00:00:00:A0:02:00:00:00:00:07":"device-old-gone"}}"#,
+                           "02:00:00:00:00:A0:02:00:00:00:00:07":"device-old-gone"},
+                "presentations":{"device-old-lantern":{"icon":"audio-headset"}}}"#
+                .to_owned(),
         ),
         (
             "device-policy.json",
-            r#"{"version":1,"devices":{"device-old-lantern":{"reconnect_on_resume":false}}}"#,
+            r#"{"version":1,"devices":{"device-old-lantern":{"reconnect_on_resume":false}}}"#
+                .into(),
+        ),
+        (
+            "management-policy.json",
+            r#"{"version":1,"launch_state":"disable","reconnect_on_resume":false,
+                "trust_after_pair":false,"preferred_adapter_key":"STUDY",
+                "show_blocked_devices":true,"show_recent_devices":true}"#
+                .replace("STUDY", &study),
+        ),
+        (
+            "runtime-state.json",
+            r#"{"version":1,"adapter_power":{"STUDY":false},
+                "connected_device_keys":["device-old-lantern"]}"#
+                .replace("STUDY", &study),
         ),
     ];
-    for (name, text) in old {
+    for (name, text) in &old {
         std::fs::write(state.join(name), text).unwrap();
     }
     let store = Store::default();
@@ -497,6 +515,9 @@ async fn nothing_is_taken_over_from_the_old_daemon() {
     let lantern = device(&now, LANTERN);
     assert!(lantern.state.paired && lantern.policy.reconnect_on_resume);
     assert_ne!(lantern.key, "device-old-lantern");
+    // And it has the settings that it has without any.
+    assert_eq!(now.management, ManagementPolicy::default());
+    assert!(adapter(&now, super::STUDY).powered);
     story.has_a_policy(&lantern.key).await;
     until("it is on the disk", async || {
         story.knows_on_the_disk(&lantern.key)
@@ -506,10 +527,18 @@ async fn nothing_is_taken_over_from_the_old_daemon() {
     assert_eq!(removed.stage, Stage::Completed);
     // The address of one that only the old daemon knew.
     assert!(!story.knows_on_the_disk("02:00:00:00:00:07"));
-    for (name, text) in old {
-        assert_eq!(std::fs::read_to_string(state.join(name)).unwrap(), text);
+    for (name, text) in &old {
+        let left = std::fs::read_to_string(state.join(name)).unwrap();
+        assert_eq!(&left, text, "{name}");
     }
     assert_eq!(store.secrets("device", "device-old-lantern").len(), 1);
+
+    // No file of then can keep the daemon from starting.
+    for (name, text) in &mut old {
+        "torn".clone_into(text);
+        std::fs::write(state.join(name), text).unwrap();
+    }
+    story.begins_again().await;
 }
 
 /// Somebody has paired it with another program, and the daemon sees it for the first time. It
