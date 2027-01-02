@@ -35,10 +35,17 @@ use crate::{
     test_support::workflows::{ACTIVE, PROFILE},
 };
 
-type Name = Arc<Mutex<&'static str>>;
+/// How everything is answered.
+#[derive(Clone, Copy)]
+enum Answer {
+    /// The name of an error, and what it says.
+    No(&'static str, &'static str),
+    /// It is done, with something that nobody asked for.
+    Unreadable,
+}
 
-/// Has the name of NetworkManager and answers everything with one error.
-async fn turning_down(name: Name) -> Result<Connection> {
+/// Has the name of NetworkManager and answers everything in one way.
+async fn turning_down(answer: Arc<Mutex<Answer>>) -> Result<Connection> {
     let bus = Connection::system().await?;
     let mut messages = MessageStream::from(&bus);
     bus.request_name(NM_DEST).await?;
@@ -47,8 +54,11 @@ async fn turning_down(name: Name) -> Result<Connection> {
         while let Some(Ok(message)) = messages.next().await {
             let header = message.header();
             if header.message_type() == Type::MethodCall {
-                let name = *name.lock().unwrap();
-                let _ = answers.reply_error(&header, name, &"made up").await;
+                let answer = *answer.lock().unwrap();
+                let _ = match answer {
+                    Answer::No(name, text) => answers.reply_error(&header, name, &text).await,
+                    Answer::Unreadable => answers.reply(&header, &(7_u8, 7_u8)).await,
+                };
             }
         }
     });
@@ -197,6 +207,52 @@ async fn ask_everything(peer: &mut Peer) -> Result<Told> {
     Ok(asking.told)
 }
 
+/// It says so in an answer, and with a name that it has for anything else as well.
+#[test]
+fn a_networkmanager_that_is_stopping_is_not_there() -> Result<()> {
+    session(
+        concat!(
+            module_path!(),
+            "::a_networkmanager_that_is_stopping_is_not_there"
+        ),
+        with([]),
+        async |session| {
+            let mut peer = session.peer().await?;
+            let fake = session.fake.peer.server.inner();
+            fake.release_name(NM_DEST).await?;
+            let name = "org.freedesktop.DBus.Error.Failed";
+            let answer = Answer::No(name, "NetworkManager is exiting");
+            let _bus = turning_down(Arc::new(Mutex::new(answer))).await?;
+            let mut told = ask_everything(&mut peer).await?;
+            told.retain(|(_, why)| *why != Some(Refused::Said(Problem::NoNetworkManager)));
+            ensure!(told.is_empty(), "{told:#?}");
+            Ok(())
+        },
+    )
+}
+
+/// NetworkManager is there, and to wait for it would not help.
+#[test]
+fn an_answer_that_cannot_be_read_is_a_failure() -> Result<()> {
+    session(
+        concat!(
+            module_path!(),
+            "::an_answer_that_cannot_be_read_is_a_failure"
+        ),
+        with([]),
+        async |session| {
+            let mut peer = session.peer().await?;
+            let fake = session.fake.peer.server.inner();
+            fake.release_name(NM_DEST).await?;
+            let _bus = turning_down(Arc::new(Mutex::new(Answer::Unreadable))).await?;
+            let mut told = ask_everything(&mut peer).await?;
+            told.retain(|(_, why)| !matches!(why, Some(Refused::Failed { .. })));
+            ensure!(told.is_empty(), "{told:#?}");
+            Ok(())
+        },
+    )
+}
+
 #[test]
 fn no_is_another_answer_than_not_there() -> Result<()> {
     session(
@@ -204,10 +260,11 @@ fn no_is_another_answer_than_not_there() -> Result<()> {
         with([]),
         async |session| {
             let mut peer = session.peer().await?;
-            let name = Name::new(Mutex::new("org.freedesktop.DBus.Error.ServiceUnknown"));
+            let no = |name| Answer::No(name, "made up");
+            let answer = Arc::new(Mutex::new(no("org.freedesktop.DBus.Error.ServiceUnknown")));
             let fake = session.fake.peer.server.inner();
             fake.release_name(NM_DEST).await?;
-            let _bus = turning_down(Arc::clone(&name)).await?;
+            let _bus = turning_down(Arc::clone(&answer)).await?;
             let mut wrong = Vec::new();
             // It is not there, was there a moment ago, or cannot be started.
             for not_there in [
@@ -218,7 +275,7 @@ fn no_is_another_answer_than_not_there() -> Result<()> {
                 "org.freedesktop.DBus.Error.TimedOut",
                 "org.freedesktop.systemd1.NoSuchUnit",
             ] {
-                *name.lock().unwrap() = not_there;
+                *answer.lock().unwrap() = no(not_there);
                 for (method, why) in ask_everything(&mut peer).await? {
                     if why != Some(Refused::Said(Problem::NoNetworkManager)) {
                         wrong.push(format!("{not_there}: {method}: {why:?}"));
@@ -226,7 +283,7 @@ fn no_is_another_answer_than_not_there() -> Result<()> {
                 }
             }
             // It is there. What it named is not, or the daemon asked for what it does not do.
-            for (no, not_found) in [
+            for (name, not_found) in [
                 ("org.freedesktop.DBus.Error.InvalidArgs", false),
                 ("org.freedesktop.DBus.Error.NotSupported", false),
                 ("org.freedesktop.DBus.Error.Failed", false),
@@ -237,7 +294,7 @@ fn no_is_another_answer_than_not_there() -> Result<()> {
                 ("org.freedesktop.DBus.Error.UnknownObject", true),
                 ("org.freedesktop.DBus.Error.UnknownMethod", true),
             ] {
-                *name.lock().unwrap() = no;
+                *answer.lock().unwrap() = no(name);
                 for (method, why) in ask_everything(&mut peer).await? {
                     let fits = match &why {
                         Some(Refused::Failed { .. }) => !not_found,
@@ -245,7 +302,7 @@ fn no_is_another_answer_than_not_there() -> Result<()> {
                         _ => false,
                     };
                     if !fits {
-                        wrong.push(format!("{no}: {method}: {why:?}"));
+                        wrong.push(format!("{name}: {method}: {why:?}"));
                     }
                 }
             }

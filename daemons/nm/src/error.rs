@@ -623,6 +623,9 @@ fn zbus_error_code(error: &zbus::Error, operation: ErrorOperation) -> ErrorCode 
         _ if name.is_some_and(dbus_name_is_absence) && networkmanager_operation(operation) => {
             ErrorCode::NetworkmanagerUnavailable
         }
+        _ if networkmanager_is_stopping(error) && networkmanager_operation(operation) => {
+            ErrorCode::NetworkmanagerUnavailable
+        }
         _ if name.is_some_and(dbus_name_is_absent_service) => ErrorCode::NotFound,
         _ if name.is_some_and(dbus_name_is_not_found) => ErrorCode::NotFound,
         _ if name.is_some_and(dbus_name_is_gone) && networkmanager_operation(operation) => {
@@ -641,12 +644,17 @@ fn zbus_error_code(error: &zbus::Error, operation: ErrorOperation) -> ErrorCode 
         zbus::Error::Unsupported if operation == ErrorOperation::Connect => {
             ErrorCode::UnsupportedAuth
         }
-        // Without a name nobody has answered: the connection to the bus broke.
-        _ if name.is_none() && networkmanager_operation(operation) => {
+        // Nobody has answered: the connection to the bus broke, or there was none.
+        zbus::Error::InputOutput(_)
+        | zbus::Error::Connection(..)
+        | zbus::Error::Handshake(_)
+        | zbus::Error::Address(_)
+            if networkmanager_operation(operation) =>
+        {
             ErrorCode::NetworkmanagerUnavailable
         }
-        // NetworkManager is there and says no, with a name that is in none of the lists. That is
-        // not for the person to wait for, and the log has the name.
+        // NetworkManager is there and says no, with a name that is in none of the lists, or says
+        // what cannot be read. That is not for the person to wait for, and the log has it.
         _ => ErrorCode::InternalError,
     }
 }
@@ -714,6 +722,15 @@ fn dbus_name_is_absence(name: &str) -> bool {
         )
 }
 
+/// Until it has gone, NetworkManager answers everything with this. The name alone is one that it
+/// has for anything else as well.
+fn networkmanager_is_stopping(error: &zbus::Error) -> bool {
+    let zbus::Error::FDO(error) = error else {
+        return false;
+    };
+    matches!(&**error, zbus::fdo::Error::Failed(text) if text == "NetworkManager is exiting")
+}
+
 fn dbus_name_is_absent_service(name: &str) -> bool {
     matches!(
         name,
@@ -747,7 +764,7 @@ mod tests {
     };
     #[test]
     fn reports_preserve_typed_errors_and_classify_sources_in_operation_context() {
-        let cases: [(ErrorOperation, anyhow::Error, ErrorCode, ErrorSource); 4] = [
+        let cases: [(ErrorOperation, anyhow::Error, ErrorCode, ErrorSource); 5] = [
             (
                 ErrorOperation::Connect,
                 DomainError::validation(
@@ -769,8 +786,15 @@ mod tests {
             ),
             (
                 ErrorOperation::Status,
-                zbus::Error::Failure("arbitrary".into()).into(),
+                zbus::Error::from(std::io::Error::other("arbitrary")).into(),
                 ErrorCode::NetworkmanagerUnavailable,
+                ErrorSource::Dbus,
+            ),
+            // So zbus calls a message that it cannot read.
+            (
+                ErrorOperation::Status,
+                zbus::Error::Failure("arbitrary".into()).into(),
+                ErrorCode::InternalError,
                 ErrorSource::Dbus,
             ),
             (

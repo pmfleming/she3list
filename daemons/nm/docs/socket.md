@@ -4,7 +4,7 @@ The messages are the crate [`nm-api`](../../../api/README.md) in `api/nm`. Its t
 
 A parameter that breaks a rule is refused with `Invalid`, which names the field and the rule, before anything is done. Whatever NetworkManager says comes back as a [`Problem`](../../../api/nm/src/refusals.rs), and an operation that fails ends with the same `Problem` in a `Failure`. An answer that got lost does not say that nothing happened.
 
-`NoNetworkManager` is said only when nobody answered: NetworkManager does not run, was not started, or gave no answer in time. When it did answer and said no, that is another thing: `NotAllowed`, `NotFound` for what is not there any more, or what the list of problems has. A no that is none of these is `Failed` with a `ticket`. Its name and its words are in the journal under that ticket, as an error.
+`NoNetworkManager` is said when nobody answered: NetworkManager does not run, was not started, or gave no answer in time. It is also said when NetworkManager answers that it is stopping. Waiting helps with all of these. When it did answer and said no, that is another thing: `NotAllowed`, `NotFound` for what is not there any more, or what the list of problems has. A no that is none of these is `Failed` with a `ticket`, and so is an answer that cannot be read: NetworkManager is there, and waiting would not help. What it said is in the journal under that ticket, as an error.
 
 ## Operations
 
