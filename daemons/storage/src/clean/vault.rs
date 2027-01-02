@@ -8,7 +8,7 @@
 //   <n>.from  a link to where it was. All three are there before anything is moved
 //   <n>.held  moved and not compared yet. It is not deleted: after a crash it goes back
 //   <n>.gone  compared. It is deleted, by a later cleanup too, if that one may
-//   <n>.upto  a link to the folder in it where its deletion was stopped
+//   <n>.upto  a link to the folder in it where its deletion was stopped. Its ctime says when
 use crate::{
     model::{Kind, Pins, now, on_request},
     state::Owner,
@@ -224,7 +224,7 @@ struct Since {
     // When it was written down, just before the move.
     at: Time,
     // The folder where the deletion was stopped, and when. Until then it had deleted something
-    // there and in the folders around it, and nowhere else.
+    // there and in the folders around it, and nowhere else. Of a single file only the time.
     upto: Option<(PathBuf, Time)>,
     // Files with several names, as this removal of one of them left them.
     relinked: HashMap<(u64, u64), Seen>,
@@ -252,8 +252,11 @@ impl Known<'_, '_> {
         match self {
             Self::Measured(path, measured) if nowhere(below) => measured.same_but_moved(path, seen),
             Self::Measured(path, measured) => measured.same(&joined(path, below), seen),
-            // The move has changed its ctime.
-            Self::Since(since) if nowhere(below) => seen.modified < since.at,
+            // The move has changed its ctime. What counts is when it was left.
+            Self::Since(since) if nowhere(below) => {
+                let left = since.upto.as_ref().is_some_and(|it| seen.changed < it.1);
+                left && seen.modified < since.at
+            }
             Self::Since(since) => {
                 let relinked = since.relinked.get(&seen.inode);
                 seen.changed < since.at || relinked.is_some_and(|it| it.same(seen))
@@ -410,7 +413,8 @@ impl Place {
         })
     }
     // Where a deletion was stopped. Without it the next one takes the folders in which this one
-    // has deleted something for changed by somebody, and they go back.
+    // has deleted something, or the single file that it was, for changed by somebody, and they
+    // go back.
     fn stopped_in(&self, stem: &str, below: &Path) {
         let _ = unlinkat(&self.folder, name(stem, UPTO), AtFlags::empty());
         // Later than the last deletion, also for a clock that goes in steps.
@@ -490,6 +494,10 @@ impl Place {
         let top = Seen::at(&self.folder, &gone)?;
         if !top.is_dir() {
             if report.stop() {
+                // Only the cleanup that compared it can say from when on it has to stay as it is.
+                if matches!(known, Known::Measured(..)) {
+                    self.stopped_in(stem, &nowhere);
+                }
                 return Ok(Destroyed::Stopped);
             }
             if let Err(error) = self.unlink((&self.folder, &gone), top, &nowhere, known, report) {

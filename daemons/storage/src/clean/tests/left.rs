@@ -1,6 +1,7 @@
 // What a removal that was stopped has taken out: what of it goes later, and what does not.
 use super::*;
 use rustix::fs::{AtFlags, Mode, RenameFlags, linkat, mkdirat, renameat_with};
+use std::io::Write as _;
 
 const THEIRS: &str = "theirs";
 // How many files with their text there are in the cache's home, outside of what is on its
@@ -82,6 +83,46 @@ fn what_is_moved_later_into_what_was_taken_out_goes_back_however_old_it_is() {
             assert!(new.exists(), "{case} in {place}: {run:?}");
             assert_eq!(on_its_way(&config), 0, "{case} in {place}");
         }
+    }
+}
+
+#[test]
+fn a_single_file_that_somebody_writes_while_it_waits_goes_back_with_its_old_time_too() {
+    for writes in [true, false] {
+        let (_temp, config, modules) = node_modules();
+        // It is moved by itself, since the folder that it is in stays.
+        let path = modules.join("0.js");
+        fs::write(&path, "0.js").unwrap();
+        fs::remove_dir_all(modules.join("pkg")).unwrap();
+        let mut file = File::options().append(true).open(&path).unwrap();
+        let written = file.metadata().unwrap().modified().unwrap();
+        let removals = state::removals(&config);
+        let compared = || {
+            tree_files(&removals)
+                .iter()
+                .any(|it| it.extension().is_some_and(|it| it == "gone"))
+        };
+        let at = now() + 31 * DAY;
+        let snapshot = measured(&config, at, &idle);
+        let stop = |_| compared();
+        let stopped = run(&config, &snapshot, Trigger::Shutdown, at, &idle, &stop);
+        assert!(stopped.timed_out && compared(), "{stopped:?}");
+        assert_eq!((stopped.removed, path.exists()), (0, false));
+        if writes {
+            file.write_all(THEIRS.as_bytes()).unwrap();
+            file.set_modified(written).unwrap();
+        }
+        // Another cleanup that has to stop at once changes nothing of what is known about it.
+        let snapshot = measured(&config, now(), &idle);
+        let steps = Cell::new(0);
+        let soon = |_| steps.replace(steps.get() + 1) > 1;
+        run(&config, &snapshot, Trigger::Manual, now(), &idle, &soon);
+        let run = manual(&config, &idle);
+        assert_eq!(path.exists(), writes, "{run:?}");
+        if writes {
+            assert_eq!(fs::read_to_string(&path).unwrap(), "0.jstheirs");
+        }
+        assert_eq!(on_its_way(&config), 0);
     }
 }
 
