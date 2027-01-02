@@ -28,6 +28,9 @@ use crate::model::{Ssid, WifiConnectTarget};
 use crate::nm::Nm;
 use crate::text::{NOT_KNOWN, Text, Why};
 
+#[cfg(test)]
+mod tests;
+
 /// For the opening of the daemon, which comes at once if it works.
 const GREETING: Duration = Duration::from_secs(5);
 /// For an answer. NetworkManager can take long to begin or to end something.
@@ -47,7 +50,13 @@ pub async fn run_command(command: Command, direct: bool, config: Config) -> Resu
             _ if direct || std::env::var_os("NM_DAEMON_DIRECT").is_some() => None,
             _ => running_daemon(&config),
         };
-        Line { config, daemon }.run(command)
+        let patience = PATIENCE;
+        Line {
+            config,
+            daemon,
+            patience,
+        }
+        .run(command)
     })
     .await
     .context("join blocking command task")
@@ -85,6 +94,8 @@ pub(crate) fn socket(config: &Config) -> Option<std::path::PathBuf> {
 struct Line {
     config: Config,
     daemon: Option<BlockingCaller<NmDaemon>>,
+    /// How long it waits for an answer.
+    patience: Duration,
 }
 
 impl Line {
@@ -334,7 +345,7 @@ impl Line {
     {
         match &mut self.daemon {
             Some(daemon) => {
-                let answer = daemon.call::<M>(&params, PATIENCE);
+                let answer = daemon.call::<M>(&params, self.patience);
                 print(&answer.map_err(|why| unanswered(&why))?)
             }
             None => print(&self.here(|nm| here(&application(nm, &Inline(nm)), params))?),
@@ -354,7 +365,7 @@ impl Line {
         let Some(daemon) = &mut self.daemon else {
             return self.here(|nm| here(&application(nm, &Inline(nm)), params));
         };
-        let begun = daemon.call_then::<M>(&params, PATIENCE);
+        let begun = daemon.call_then::<M>(&params, self.patience);
         let (_, rest) = begun.map_err(|why| unanswered(&why))?;
         let mut done = None;
         let ended = rest.watch(|event| {
