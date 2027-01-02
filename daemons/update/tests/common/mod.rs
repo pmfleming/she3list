@@ -39,30 +39,18 @@ pub async fn terminate(child: &mut tokio::process::Child, seconds: u64) -> ExitS
 fn effects_template() -> PathBuf {
     let built = built_effects();
     let at = fs::metadata(&built).and_then(|it| it.modified()).unwrap();
-    let sources = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let newer = ["src", "tests/support"].map(|it| newer_file(&sources.join(it), at));
-    if let Some(source) = newer.into_iter().flatten().next() {
-        panic!(
-            "{} is older than {}: cargo build --locked -p update-worker --example test-effects",
+    // Cargo goes by the same times, and has written down what it was made from.
+    let sources = fs::read_to_string(built.with_extension("d")).unwrap_or_default();
+    for source in sources.split_whitespace().skip(1) {
+        let changed = fs::metadata(source).and_then(|it| it.modified());
+        assert!(
+            !changed.is_ok_and(|changed| changed > at),
+            "{} is older than {source}: \
+             cargo build --locked -p update-worker --example test-effects",
             built.display(),
-            source.display()
         );
     }
     built
-}
-
-/// Cargo goes by the same times.
-fn newer_file(directory: &Path, than: std::time::SystemTime) -> Option<PathBuf> {
-    let entries = fs::read_dir(directory).into_iter().flatten().flatten();
-    entries
-        .filter_map(|entry| {
-            let (path, meta) = (entry.path(), entry.metadata().ok()?);
-            if meta.is_dir() {
-                return newer_file(&path, than);
-            }
-            (meta.modified().ok()? > than).then_some(path)
-        })
-        .next()
 }
 
 /// `cargo test` builds `examples/test-effects`; `--all-targets` (coverage) only the hashed

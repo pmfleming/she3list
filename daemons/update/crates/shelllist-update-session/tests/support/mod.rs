@@ -90,6 +90,16 @@ fn played_worker() -> Result<PathBuf> {
         played.is_file(),
         "build the example `played-worker` before one test target alone"
     );
+    // Cargo has written down what it was made from, and goes by the same times.
+    let at = fs::metadata(&played)?.modified()?;
+    let sources = fs::read_to_string(played.with_extension("d")).unwrap_or_default();
+    for source in sources.split_whitespace().skip(1) {
+        let changed = fs::metadata(source).and_then(|it| it.modified());
+        ensure!(
+            !changed.is_ok_and(|changed| changed > at),
+            "the example `played-worker` is older than {source}: build it"
+        );
+    }
     Ok(played)
 }
 
