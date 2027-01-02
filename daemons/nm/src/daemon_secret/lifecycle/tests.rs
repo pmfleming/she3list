@@ -297,7 +297,8 @@ fn restart_recovers_registration_and_fences_pending_work_and_secrets() -> Result
             })?;
             assert_eq!(new_calls.deletes(), 1);
             let stale = secret_request(&old)?;
-            assert!(super::super::register_pending(&stale, vec!["frontend".into()]).is_err());
+            let asked = vec!["frontend".into()];
+            assert!(super::super::register_pending(&stale, asked, Vec::new()).is_err());
             assert!(super::super::ensure_request_owner(&stale).is_err());
 
             assert_delete_secrets_cancels_profile(&executor, &connection, &new)?;
@@ -337,7 +338,7 @@ fn assert_delete_secrets_cancels_profile(
     let writer = executor.block_on(super::super::persistence::writer_guard_for_test());
     let request = secret_request(nm_owner)?;
     let _inflight = super::super::InflightRegistration::new(&request)?;
-    let (pending, _) = super::super::register_pending(&request, vec!["frontend".into()])?;
+    let pending = super::super::register_pending(&request, vec!["frontend".into()], Vec::new())?;
     let save_proxy = agent_proxy(nm_owner, name(agent))?;
     for flags in [0u32, 1u32] {
         let opaque = ConnectionSettings::from([(

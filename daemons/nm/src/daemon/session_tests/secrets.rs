@@ -57,7 +57,7 @@ impl Session<'_> {
     fn ask(&self, setting: &'static str, hints: &[&str], kept: bool) -> Result<Answered> {
         let mut settings = saved_profile(u32::from(!kept))?;
         // A plugin has names of its own for its secrets, and this one is asked each time.
-        let data = HashMap::from([("gateway-code-flags", "2")]);
+        let data = HashMap::from([("gateway-code-flags", "2"), ("password-flags", "2")]);
         settings.insert("vpn".into(), value_map([("data", data.into())])?);
         let hints: Vec<_> = hints.iter().map(ToString::to_string).collect();
         let (agent, bus) = self.agent_and_bus()?;
@@ -204,7 +204,7 @@ fn a_prompt_that_nobody_answers_is_closed() -> Result<()> {
 
             let mut asked = watch(&mut peer).await?;
             let mut theirs = watch(&mut other).await?;
-            // The person says no. The other window hears of it when it answers.
+            // The person says no. An answer of the other window comes too late.
             let answered = session.ask("vpn", &["gateway-code"], false)?;
             let first = prompt(&mut asked).await?;
             ensure!(first.plugin_defined_secret_names, "{first:?}");
@@ -215,21 +215,18 @@ fn a_prompt_that_nobody_answers_is_closed() -> Result<()> {
             ensure!(answered.await?.is_err(), "there was no answer");
             let late = give::<ProvideSecret>(&mut other, &answer(&first, false)).await?;
             assert_eq!(late.status, SecretAnswer::Unavailable);
+            closed([&mut asked, &mut theirs], &first).await?;
             // NetworkManager withdraws its question.
             let answered = session.ask(SECURITY, &["psk"], true)?;
             let second = prompt(&mut asked).await?;
             session.withdraw(SECURITY).await?;
             ensure!(answered.await?.is_err(), "there was no answer");
-            let closed = |now: &SecretEvent| matches!(now, SecretEvent::Cancelled { request_id, .. } if *request_id == second.request_id);
-            asked.until(closed).await?;
+            assert_eq!(prompt(&mut theirs).await?, second);
+            closed([&mut asked, &mut theirs], &second).await?;
 
             // Another one can answer when the first one has gone.
             let answered = session.ask(SECURITY, &["psk"], false)?;
-            // That the prompt is closed may be told twice: it was withdrawn, and nobody waits for it.
-            let new = |now: &SecretEvent| matches!(now, SecretEvent::Requested(_));
-            let SecretEvent::Requested(third) = asked.until(new).await? else {
-                anyhow::bail!("no prompt");
-            };
+            let third = prompt(&mut asked).await?;
             drop(peer);
             let refused = refuse::<ProvideSecret>(&mut other, &answer(&third, true)).await?;
             assert_eq!(refused, Refused::Said(NotDelivered::MigrationRequired));
@@ -240,6 +237,135 @@ fn a_prompt_that_nobody_answers_is_closed() -> Result<()> {
             other.stop(theirs).await?;
             ensure!(session.ask(SECURITY, &["psk"], true)?.await?.is_err());
             Ok(())
+        },
+    )
+}
+
+/// The next that is told of a prompt, by every connection that was asked.
+async fn closed(asked: [&mut Watching<Secrets>; 2], prompt: &SecretPrompt) -> Result<()> {
+    for watching in asked {
+        let closed = SecretEvent::Cancelled {
+            request_id: prompt.request_id.clone(),
+            reason: None,
+        };
+        assert_eq!(watching.state().await?, closed);
+    }
+    Ok(())
+}
+
+/// One person says no, and nobody else is left with a prompt that leads nowhere.
+#[test]
+fn a_prompt_that_one_refuses_is_closed_for_all() -> Result<()> {
+    session(
+        concat!(
+            module_path!(),
+            "::a_prompt_that_one_refuses_is_closed_for_all"
+        ),
+        taking_agents([]),
+        async |session| {
+            let (mut peer, mut other) = (session.peer().await?, session.peer().await?);
+            session.agent(&mut peer).await?;
+            let (mut asked, mut theirs) = (watch(&mut peer).await?, watch(&mut other).await?);
+            let answered = session.ask(SECURITY, &["psk"], true)?;
+            let open = prompt(&mut asked).await?;
+            assert_eq!(prompt(&mut theirs).await?, open);
+            give::<ProvideSecret>(&mut peer, &no_thanks(&open)).await?;
+            ensure!(answered.await?.is_err(), "there was no answer");
+            closed([&mut asked, &mut theirs], &open).await?;
+
+            // Once is enough: what comes next is about the next prompt.
+            let answered = session.ask(SECURITY, &["psk"], true)?;
+            let next = prompt(&mut asked).await?;
+            assert_eq!(prompt(&mut theirs).await?, next);
+            session.withdraw(SECURITY).await?;
+            ensure!(answered.await?.is_err(), "there was no answer");
+            closed([&mut asked, &mut theirs], &next).await?;
+            let answered = session.ask(SECURITY, &["psk"], true)?;
+            let last = prompt(&mut asked).await?;
+            assert_eq!(prompt(&mut theirs).await?, last);
+            give::<ProvideSecret>(&mut other, &answer(&last, true)).await?;
+            assert_eq!(psk(&answered.await??).as_deref(), Some(PASSWORD));
+            Ok(())
+        },
+    )
+}
+
+/// It cannot be right, so whoever sent it hears that, and can send a whole one.
+#[test]
+fn an_answer_that_is_not_whole_leaves_the_prompt_open() -> Result<()> {
+    session(
+        concat!(
+            module_path!(),
+            "::an_answer_that_is_not_whole_leaves_the_prompt_open"
+        ),
+        taking_agents([]),
+        async |session| {
+            let mut peer = session.peer().await?;
+            session.agent(&mut peer).await?;
+            let mut asked = watch(&mut peer).await?;
+            let answered = session.ask("vpn", &["gateway-code", "password"], false)?;
+            let open = prompt(&mut asked).await?;
+            assert_eq!(open.secret_keys, ["gateway-code", "password"]);
+            let with = |values: &[(&str, &str)]| SecretProvideParams {
+                password: None,
+                values: values
+                    .iter()
+                    .map(|(name, value)| ((*name).to_owned(), Secret::new((*value).to_owned())))
+                    .collect(),
+                ..answer(&open, false)
+            };
+            for partial in [
+                with(&[]),
+                with(&[("gateway-code", PASSWORD)]),
+                with(&[("gateway-code", PASSWORD), ("password", "")]),
+                with(&[("gateway-code", PASSWORD), ("other", PASSWORD)]),
+                // That is the first of the names, and the second is still not there.
+                answer(&open, false),
+            ] {
+                let told = refuse::<ProvideSecret>(&mut peer, &partial).await?;
+                assert_eq!(told, Refused::Said(NotDelivered::Incomplete));
+                ensure!(!answered.is_finished(), "the prompt is over");
+            }
+            let whole = with(&[("gateway-code", PASSWORD), ("password", PASSWORD)]);
+            let taken = give::<ProvideSecret>(&mut peer, &whole).await?;
+            assert_eq!(taken.status, SecretAnswer::Accepted);
+            let given = answered.await??;
+            let given = crate::variant::value_string_map(&given["vpn"]["secrets"]);
+            assert_eq!(given.context("no secrets")?.len(), 2);
+            let delivered = SecretEvent::Delivered {
+                request_id: open.request_id.clone(),
+            };
+            assert_eq!(asked.state().await?, delivered);
+            Ok(())
+        },
+    )
+}
+
+/// It was whole, and cannot go to NetworkManager: no text on the bus has a zero byte. That
+/// shows only afterwards.
+#[test]
+fn an_answer_that_cannot_be_used_closes_the_prompt_for_all() -> Result<()> {
+    session(
+        concat!(
+            module_path!(),
+            "::an_answer_that_cannot_be_used_closes_the_prompt_for_all"
+        ),
+        taking_agents([]),
+        async |session| {
+            let (mut peer, mut other) = (session.peer().await?, session.peer().await?);
+            session.agent(&mut peer).await?;
+            let (mut asked, mut theirs) = (watch(&mut peer).await?, watch(&mut other).await?);
+            let answered = session.ask(SECURITY, &["psk"], false)?;
+            let open = prompt(&mut asked).await?;
+            assert_eq!(prompt(&mut theirs).await?, open);
+            let odd = SecretProvideParams {
+                password: Some(Secret::new("synthetic\0password".into())),
+                ..answer(&open, false)
+            };
+            let taken = give::<ProvideSecret>(&mut peer, &odd).await?;
+            assert_eq!(taken.status, SecretAnswer::Accepted);
+            ensure!(answered.await?.is_err(), "there was no answer");
+            closed([&mut asked, &mut theirs], &open).await
         },
     )
 }

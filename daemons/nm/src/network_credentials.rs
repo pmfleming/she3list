@@ -401,6 +401,11 @@ pub(crate) fn set_text(
     key: &str,
     value: &str,
 ) -> Result<()> {
+    // No text on the bus has one, and it would show only when NetworkManager gets nothing.
+    ensure!(
+        key == "password-raw" || !value.contains('\0'),
+        "a secret cannot have a zero byte"
+    );
     if section == "vpn" {
         extend_vpn_map(
             settings.entry(section.into()).or_default(),

@@ -49,10 +49,7 @@ impl DeferredReply {
         let release = self.release.clone();
         persistence::after_reply(
             "synthetic-password".into(),
-            "test-dispatch".into(),
-            "/test/profile".into(),
-            None,
-            true,
+            Arc::new(request()),
             Some(Box::new(move |_| {
                 entered.send(()).unwrap();
                 release

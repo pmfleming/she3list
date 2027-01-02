@@ -97,8 +97,8 @@ pub enum NoPortal {
     NotRecorded,
 }
 
-/// Why an answer to a prompt was not handed on: its `save` does not go with the profile.
-/// NetworkManager got nothing, and the prompt is still open.
+/// Why an answer to a prompt was not handed on. NetworkManager got nothing, and the prompt is
+/// still open, for who sent it and for everyone else who was asked.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum NotDelivered {
     /// The profile keeps this secret, so an answer for this once needs a connection of its
@@ -107,6 +107,9 @@ pub enum NotDelivered {
     /// The profile has its secrets elsewhere, and has to be moved before NetworkManager can
     /// keep one.
     MigrationRequired,
+    /// Not every value that the prompt names is there. An empty one counts as none. A person
+    /// who has none says no with `cancel`.
+    Incomplete,
 }
 
 /// Why there is no page of the log.

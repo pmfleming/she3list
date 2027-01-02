@@ -206,8 +206,8 @@ pub enum SecretEvent {
         open: Vec<SecretPrompt>,
     },
     Requested(SecretPrompt),
-    /// Close the prompt. Without a reason the person said no, or NetworkManager withdrew
-    /// or replaced it.
+    /// Close the prompt. Everyone who was asked is told, and once. Without a reason a person
+    /// said no, NetworkManager withdrew or replaced it, or had no use for the answer.
     Cancelled {
         request_id: String,
         reason: Option<PromptRetired>,

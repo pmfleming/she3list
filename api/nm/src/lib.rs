@@ -72,17 +72,18 @@
 //!   With two panels a person sees two prompts.
 //! * The first answer counts. A second caller gets a good result with `accepted: false` and
 //!   the status `Unavailable`, the same as for a prompt that expired or never was.
-//! * Nobody is told that another took the prompt. The others learn it from the events that
-//!   follow (`Delivered`, `Persistence` or `Cancelled`), which all of them get, so they must
-//!   close the prompt on each of these.
+//! * Nobody is told that another took the prompt. Everyone who was asked gets the event that
+//!   closes it, exactly once, and it is either `Delivered` or `Cancelled`. A prompt that one
+//!   person refuses is `Cancelled` for all, and so is one whose answer was of no use.
 //! * Who begins to watch while a prompt is open does not get it, and cannot answer it. That
 //!   is also a panel that starts again: the prompt waits for nobody until its time is over.
 //! * Without anybody who watches, NetworkManager gets "no secrets" at once and the connect
 //!   fails.
 //! * When NetworkManager asks again for the same setting of the same profile, the older
 //!   prompt is `Cancelled`, without a reason.
-//! * An answer with a choice of `save` that the profile does not allow is refused with
-//!   [`refusals::NotDelivered`]. The prompt stays open.
+//! * An answer that cannot be handed on is refused with [`refusals::NotDelivered`]: its `save`
+//!   is one that the profile does not allow, or it is empty or not whole. Only its sender
+//!   hears that, and the prompt stays open for all.
 //!
 //! There is a second way to ask, before NetworkManager is involved: a network says in
 //! [`model::NetworkEntry::connect_prompt`] what `wifi.connectTarget` needs, a hidden one in
