@@ -2,8 +2,13 @@
 # their units, and asked by real accounts. The battery is the one that the kernel plays.
 { self, pkgs }:
 let
+  inherit (pkgs) lib;
   worker = self.packages.${pkgs.stdenv.hostPlatform.system}.default;
   lock = self.lib.deploymentLock { inherit pkgs; };
+  # The first program that a build starts. It never ends here, so the build goes on until it is
+  # stopped, and nothing is built.
+  held = pkgs.writeShellScript "held" "exec ${pkgs.coreutils}/bin/sleep infinity";
+  runuser = "${lib.getBin pkgs.util-linux}/bin/runuser";
 in
 pkgs.testers.runNixOSTest {
   name = "update-units";
@@ -37,11 +42,15 @@ pkgs.testers.runNixOSTest {
       # Nothing is built or installed here. That it was begun is all there is to see.
       systemd.services."nixos-update-apply@".serviceConfig.ExecStart =
         lib.mkForce "${pkgs.coreutils}/bin/touch /run/begun-%i";
+      systemd.services.nixos-update-build.serviceConfig.BindReadOnlyPaths = [ "${held}:${runuser}" ];
       systemd.timers.nixos-update-check.enable = false;
     };
 
   testScript = ''
     UNIT = "nixos-update-actions@"
+    BUILD = "nixos-update-build.service"
+    NOT_KNOWN = "what the computer runs on is not known, so it counts as the battery"
+    KNOWN = "what the computer runs on is known again"
     TSHM = "/var/lib/nixos-delayed-updates-v2/updates-turso-v1.db-tshm"
 
     def ask(words, who="example-user"):
@@ -54,6 +63,8 @@ pkgs.testers.runNixOSTest {
     machine.wait_for_unit("multi-user.target")
     machine.succeed("ln -sfn $(readlink -f /run/current-system) /nix/var/nix/profiles/system")
     machine.fail("systemd-ac-power")
+    # Here nothing starts it before somebody asks it, and then it has one second for an answer.
+    machine.succeed("systemctl start upower.service")
     plan = machine.succeed("${worker.testSupport}/bin/update-worker-ask-root prepare ${worker.testConfig}").strip().splitlines()[-1]
     begun = f"/run/begun-{plan}"
 
@@ -97,7 +108,66 @@ pkgs.testers.runNixOSTest {
         t.assertIn("NotYours", ask("builds off off", "another-admin"))
         for words in [f"press-warned {plan}", "builds off off"]:
             machine.fail(f"runuser -u guest -- ${worker.testSupport}/bin/update-worker-ask-root {words}")
+        t.assertIn("NotYours", ask("policy", "another-admin"))
         t.assertIn("on_battery: true", ask("builds", "guest"))
         machine.fail(f"test -e {begun}")
+
+    with subtest("Where UPower does not answer, mains power counts as the battery"):
+        t.assertIn("on_battery: false", ask("builds off off"))
+        machine.succeed("echo on > /sys/module/test_power/parameters/ac_online")
+        machine.wait_until_succeeds("systemd-ac-power", timeout=30)
+        t.assertEqual(ask(f"press {plan}"), "Ok(())")
+        machine.wait_for_file(begun)
+        gone = "/run/systemd/system/upower.service.d"
+        machine.succeed(
+            f"rm {begun}",
+            f"mkdir -p {gone}",
+            f"printf '[Service]\\nExecStart=\\nExecStart=${pkgs.coreutils}/bin/false\\n' > {gone}/gone.conf",
+            "systemctl daemon-reload",
+            "systemctl stop upower.service",
+        )
+        t.assertFalse(journal_says(NOT_KNOWN))
+        t.assertIn("NotOnMains { power: Unknown }", ask(f"press {plan}"))
+        machine.fail(f"test -e {begun}")
+        t.assertTrue(journal_says(NOT_KNOWN))
+        t.assertEqual(ask(f"press-warned {plan}"), "Ok(())")
+        machine.wait_for_file(begun)
+        machine.succeed(f"rm {begun}")
+
+    with subtest("A build in the background waits for UPower and begins when it answers"):
+        t.assertIn("in_background: true", ask("builds on off"))
+        machine.wait_until_succeeds(f"journalctl -o cat -u {BUILD} | grep -F '{NOT_KNOWN}'", timeout=30)
+        t.assertEqual(ask("background"), "Ok(None)")
+        machine.succeed(
+            f"rm -r {gone}",
+            "systemctl daemon-reload",
+            "systemctl reset-failed upower.service",
+            "systemctl start upower.service",
+        )
+        machine.wait_until_succeeds(f"journalctl -o cat -u {BUILD} | grep -F '{KNOWN}'", timeout=30)
+        t.assertEqual(machine.succeed(f"journalctl -o cat -u {BUILD} | grep -cF '{NOT_KNOWN}'").strip(), "1")
+
+    with subtest("Who turns it off while it builds is warned first, and then the build is stopped"):
+        machine.wait_until_succeeds("pgrep -x sleep", timeout=30)
+        t.assertIn("state: Begun", ask("background"))
+        t.assertIn("NotYours", ask("builds-warned off off", "another-admin"))
+        t.assertIn("BuildRuns", ask("builds off off"))
+        t.assertIn("in_background: true", ask("builds", "guest"))
+        machine.succeed(f"systemctl show -P ActiveState {BUILD} | grep -x activating")
+        t.assertIn("stops: true", ask("builds-warned off off"))
+        machine.wait_until_succeeds(f"systemctl show -P ActiveState {BUILD} | grep -x inactive", timeout=30)
+        t.assertEqual(machine.succeed(f"systemctl show -P Result {BUILD}").strip(), "success")
+        t.assertIn("state: Stopped", ask("background"))
+        t.assertIn("in_background: false", ask("builds", "guest"))
+
+    with subtest("It begins again when it is turned on, and without a build it is off at once"):
+        machine.succeed(f"systemctl start {BUILD}")
+        t.assertIn("state: Stopped", ask("background"))
+        t.assertIn("in_background: true", ask("builds on off"))
+        machine.wait_until_succeeds("pgrep -x sleep", timeout=30)
+        t.assertIn("state: Begun", ask("background"))
+        t.assertIn("stops: true", ask("builds-warned off off"))
+        machine.wait_until_succeeds(f"systemctl show -P ActiveState {BUILD} | grep -x inactive", timeout=30)
+        t.assertIn("stops: false", ask("builds off off"))
   '';
 }
