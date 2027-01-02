@@ -59,6 +59,10 @@ pkgs.testers.runNixOSTest {
     def journal_says(text):
         return text in machine.succeed(f"journalctl --no-pager -o cat -u '{UNIT}*'")
 
+    def begins():
+        asked = "runuser -u guest -- ${worker.testSupport}/bin/update-worker-ask-root background"
+        machine.wait_until_succeeds(f"{asked} | grep -F 'state: Begun'", timeout=30)
+
     machine.wait_for_unit("sockets.target")
     machine.wait_for_unit("multi-user.target")
     machine.succeed("ln -sfn $(readlink -f /run/current-system) /nix/var/nix/profiles/system")
@@ -148,8 +152,7 @@ pkgs.testers.runNixOSTest {
         t.assertEqual(machine.succeed(f"journalctl -o cat -u {BUILD} | grep -cF '{NOT_KNOWN}'").strip(), "1")
 
     with subtest("Who turns it off while it builds is warned first, and then the build is stopped"):
-        machine.wait_until_succeeds("pgrep -x sleep", timeout=30)
-        t.assertIn("state: Begun", ask("background"))
+        begins()
         t.assertIn("NotYours", ask("builds-warned off off", "another-admin"))
         t.assertIn("BuildRuns", ask("builds off off"))
         t.assertIn("in_background: true", ask("builds", "guest"))
@@ -164,8 +167,7 @@ pkgs.testers.runNixOSTest {
         machine.succeed(f"systemctl start {BUILD}")
         t.assertIn("state: Stopped", ask("background"))
         t.assertIn("in_background: true", ask("builds on off"))
-        machine.wait_until_succeeds("pgrep -x sleep", timeout=30)
-        t.assertIn("state: Begun", ask("background"))
+        begins()
         t.assertIn("stops: true", ask("builds-warned off off"))
         machine.wait_until_succeeds(f"systemctl show -P ActiveState {BUILD} | grep -x inactive", timeout=30)
         t.assertIn("stops: false", ask("builds off off"))
