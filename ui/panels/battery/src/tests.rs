@@ -1902,6 +1902,18 @@ fn tab_past_what_nobody_has_changed_asks_for_nothing() {
     assert_ne!(desk.edits(), Some(MOMENT));
 }
 
+/// What is only read has nothing to keep. So Tab goes on from it, also if nobody could take a
+/// value now.
+#[test]
+fn tab_goes_on_from_what_is_only_read_while_the_service_is_away() {
+    for keys in ["enter left tab", "enter left shift-tab"] {
+        let mut desk = Desk::open();
+        desk.keys("right").mark(MOMENT).tell(News::Down).keys(keys);
+        assert_eq!(desk.asked(), vec![], "{keys}");
+        assert_ne!(desk.edits(), Some(MOMENT), "{keys}");
+    }
+}
+
 /// A number that cannot be is not kept by Tab either. It stays in the hand, as after Enter,
 /// and so does one that nobody can take now.
 #[test]
