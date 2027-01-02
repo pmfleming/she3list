@@ -775,6 +775,7 @@ pub(crate) fn had_ended(error: &zbus::Error) -> bool {
     dbus_error_name(error).as_deref() == Some("org.freedesktop.NetworkManager.ConnectionNotActive")
 }
 
+/// Each of these can only be a thing that has gone, so there is nothing to warn of.
 fn dbus_name_is_not_found(name: &str) -> bool {
     matches!(
         name,

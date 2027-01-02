@@ -409,6 +409,7 @@ fn no_is_another_answer_than_not_there() -> Result<()> {
                 ),
                 ("org.freedesktop.DBus.Error.UnknownObject", true),
                 ("org.freedesktop.DBus.Error.UnknownMethod", true),
+                ("org.freedesktop.DBus.Error.UnknownInterface", true),
             ] {
                 *answer.lock().unwrap() = no(name);
                 for (method, why) in ask_everything(&mut peer).await? {
@@ -425,10 +426,18 @@ fn no_is_another_answer_than_not_there() -> Result<()> {
             ensure!(wrong.is_empty(), "{wrong:#?}");
             // A ticket leads to the name.
             ensure!(logged(session, "ERROR", "Error.InvalidArgs") > 0);
-            // A method that NetworkManager does not have sounds like an object that has gone.
-            let details = r#"("dbus_error_name", "org.freedesktop.DBus.Error.UnknownMethod")"#;
-            ensure!(logged(session, "WARN", details) > 0);
-            ensure!(logged(session, "DEBUG", details) == 0);
+            // A method or an interface that NetworkManager does not have sounds like an object
+            // that has gone. The third name is only ever an object.
+            for (name, warns) in [
+                ("UnknownMethod", true),
+                ("UnknownInterface", true),
+                ("UnknownObject", false),
+            ] {
+                let details =
+                    format!(r#"("dbus_error_name", "org.freedesktop.DBus.Error.{name}")"#);
+                let lines = ["WARN", "DEBUG"].map(|level| logged(session, level, &details) > 0);
+                assert_eq!(lines, [warns, !warns], "{name}");
+            }
             Ok(())
         },
     )
