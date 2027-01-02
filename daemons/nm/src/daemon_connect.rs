@@ -146,26 +146,28 @@ fn run(
         })
     });
     let mut turned_down = false;
-    let step = match connected {
-        Ok(ConnectOutcome::Succeeded(result)) => ConnectStep::Connected(Box::new(result)),
+    let told = match connected {
+        Ok(ConnectOutcome::Succeeded(result)) => {
+            operation.step(ConnectStep::Connected(Box::new(result)))
+        }
         Ok(ConnectOutcome::Cancelled { wrong_password }) => {
             turned_down = wrong_password;
-            ConnectStep::Cancelled { timed_out: false }
+            operation.step(ConnectStep::Cancelled { timed_out: false })
         }
         Ok(ConnectOutcome::Failed { result, error }) => {
             turned_down = result.reason == WRONG_PASSWORD;
-            ConnectStep::Failed(Box::new(ConnectFailed {
+            operation.fail(|| ConnectFailed {
                 reason: result.reason,
                 failure: error.failure(),
                 attempt: Attempt::Tried(Box::new(result)),
-            }))
+            })
         }
-        Err(error) => before_an_access_point(&error),
+        Err(error) => before_an_access_point(operation, &error),
     };
     // What was told counts, and not what was found: a cancellation may have been first. Only a
     // password that was turned down stays so, and would be again.
     let found = WRONG_PASSWORD.filter(|_| turned_down);
-    let Some(told) = operation.step(step) else {
+    let Some(told) = told else {
         return (found, false);
     };
     log_end(operation.id(), &told);
@@ -179,20 +181,23 @@ fn run(
 const WRONG_PASSWORD: Option<ConnectFailureReason> = Some(ConnectFailureReason::WrongPassword);
 
 /// It never reached one.
-fn before_an_access_point(error: &anyhow::Error) -> ConnectStep {
+fn before_an_access_point(
+    operation: &Operation<ConnectProgress>,
+    error: &anyhow::Error,
+) -> Option<ConnectProgress> {
     let report = ErrorReport::from_error(error, ErrorOperation::Connect);
     if report.code == ErrorCode::Cancelled {
-        return ConnectStep::Cancelled { timed_out: false };
+        return operation.step(ConnectStep::Cancelled { timed_out: false });
     }
     let reason = report.code.connect_reason();
     let recovery_prompt = reason.and_then(crate::model::prompts::recovery);
-    ConnectStep::Failed(Box::new(ConnectFailed {
+    operation.fail(|| ConnectFailed {
         reason,
         failure: report.failure(),
         attempt: Attempt::NotTried {
             recovery_prompt: recovery_prompt.map(Box::new),
         },
-    }))
+    })
 }
 
 fn log_end(request_id: &str, told: &ConnectProgress) {

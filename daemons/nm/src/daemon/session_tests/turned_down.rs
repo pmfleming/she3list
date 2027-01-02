@@ -13,9 +13,10 @@ use nm_api::{
         Inventory, SetAirplaneMode, StartHotspot, StopHotspot, VpnList, WatchStatistics,
     },
     params::{
-        ActivateProfileParams, BandSetParams, BandStatusParams, DeactivateParams,
-        HotspotStartParams, NetworksParams, ProfileOperationParams as Operation, QrConnectParams,
-        ScanParams, SetEnabledParams, StatisticsWatchParams, VpnConnectParams, VpnSelectParams,
+        ActivateProfileParams, BandSetParams, BandStatusParams, ConnectTargetParams,
+        DeactivateParams, HotspotStartParams, NetworksParams, ProfileOperationParams as Operation,
+        QrConnectParams, ScanParams, SetEnabledParams, StatisticsWatchParams, VpnConnectParams,
+        VpnSelectParams,
     },
     refusals::{Failure, Problem},
     wifi::{
@@ -29,7 +30,10 @@ use shelllist_daemon_core::{
 };
 use zbus::{Connection, MessageStream, message::Type};
 
-use super::{Peer, Session, session, to_open_network, with};
+use super::{
+    NETWORK_KEY, Peer, Session, session, to_open_network, with,
+    work::{begin, outcome},
+};
 use crate::{
     nm::NM_DEST,
     test_support::workflows::{ACTIVE, PROFILE},
@@ -42,6 +46,8 @@ enum Answer {
     No(&'static str, &'static str),
     /// It is done, with something that nobody asked for.
     Unreadable,
+    /// The same as the first, and NetworkManager is gone by then.
+    Leaves(&'static str),
 }
 
 /// Has the name of NetworkManager and answers everything in one way.
@@ -58,6 +64,10 @@ async fn turning_down(answer: Arc<Mutex<Answer>>) -> Result<Connection> {
                 let _ = match answer {
                     Answer::No(name, text) => answers.reply_error(&header, name, &text).await,
                     Answer::Unreadable => answers.reply(&header, &(7_u8, 7_u8)).await,
+                    Answer::Leaves(name) => {
+                        let _ = answers.release_name(NM_DEST).await;
+                        answers.reply_error(&header, name, &"made up").await
+                    }
                 };
             }
         }
@@ -264,6 +274,39 @@ fn an_answer_that_cannot_be_read_is_a_failure() -> Result<()> {
             let mut told = ask_everything(&mut peer).await?;
             told.retain(|(_, why)| !matches!(why, Some(Refused::Failed { .. })));
             ensure!(told.is_empty(), "{told:#?}");
+            Ok(())
+        },
+    )
+}
+
+/// What a connect found does not count when it was lost by then, so it has no ticket: nobody
+/// would be told of it.
+#[test]
+fn a_connect_that_is_lost_leaves_no_ticket() -> Result<()> {
+    session(
+        concat!(module_path!(), "::a_connect_that_is_lost_leaves_no_ticket"),
+        with([]),
+        async |session| {
+            let mut peer = session.peer().await?;
+            let fake = session.fake.peer.server.inner();
+            fake.release_name(NM_DEST).await?;
+            let name = "org.freedesktop.DBus.Error.InvalidArgs";
+            let answer = Arc::new(Mutex::new(Answer::No(name, "made up")));
+            let _bus = turning_down(Arc::clone(&answer)).await?;
+            // It fails before it comes to an access point.
+            let to_listed = ConnectTargetParams {
+                key: Some(NETWORK_KEY.into()),
+                ..ConnectTargetParams::default()
+            };
+            let (_, mut steps) = begin(&mut peer, &to_listed).await?;
+            let last = outcome(&mut steps).await?.step;
+            ensure!(matches!(last, ConnectStep::Failed(_)), "{last:?}");
+            let with_ticket = || logged(session, "ERROR", "operation=connect ");
+            assert_eq!(with_ticket(), 1);
+            *answer.lock().unwrap() = Answer::Leaves(name);
+            let (_, mut steps) = begin(&mut peer, &to_listed).await?;
+            assert_eq!(outcome(&mut steps).await?.step, ConnectStep::Lost);
+            assert_eq!(with_ticket(), 1);
             Ok(())
         },
     )
