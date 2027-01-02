@@ -12,7 +12,7 @@ use shelllist_daemon_tokio::{
 };
 use tokio::{
     sync::{Semaphore, watch},
-    time::sleep,
+    time::{Instant, sleep, timeout_at},
 };
 
 use crate::{
@@ -29,9 +29,9 @@ mod streams;
 #[cfg(test)]
 mod tests;
 
-/// So long the end waits for the answers of what is being done. systemd kills the daemon after
-/// 90 seconds, and the history has to be closed by then.
-const WORK_HAS: Duration = Duration::from_secs(60);
+/// So long the end waits for what is being done. systemd kills the daemon after 30 seconds, and
+/// the history has to be closed by then.
+const WORK_HAS: Duration = Duration::from_secs(20);
 /// So long it waits for the answers to whoever only asks.
 const QUESTIONS_HAVE: Duration = Duration::from_secs(3);
 /// More calls than there can be at once.
@@ -68,9 +68,16 @@ impl ClipDaemon {
         self.calls.acquire().await.ok()
     }
 
-    /// Waits until nothing is being done any more, and nothing begins after that.
-    async fn finish_calls(&self) {
-        let _all = self.calls.acquire_many(CALLS).await;
+    /// Waits until nothing is being done any more, but not for longer than `until`, and nothing
+    /// begins after that.
+    async fn finish_calls(&self, until: Instant) {
+        if timeout_at(until, self.calls.acquire_many(CALLS))
+            .await
+            .is_err()
+        {
+            let unfinished = CALLS as usize - self.calls.available_permits();
+            tracing::error!(unfinished, "clip-daemon ends before all its work is done");
+        }
         self.calls.close();
     }
 
@@ -202,6 +209,7 @@ async fn serve(
     tracing::info!(socket = %listener.path().display(), "clip-daemon started");
     let mut failed = Ok(());
     let mut stopped = None;
+    let mut ending = Instant::now();
     let daemon = Arc::new(ClipDaemon::new(api.clone()));
     let limits = FrameLimits {
         closing: WORK_HAS,
@@ -216,6 +224,7 @@ async fn serve(
                     failed = Err(error);
                 }
             }
+            ending = Instant::now();
             daemon.ending.send_replace(true);
             // Before the callers are waited for. This barrier also settles what capture has
             // accepted already.
@@ -227,7 +236,7 @@ async fn serve(
         None => api.stop_capture().await,
     };
     // Who asked for it may be gone. The history is closed after this.
-    daemon.finish_calls().await;
+    daemon.finish_calls(ending + WORK_HAS).await;
     tasks.shutdown().await;
     failed.and(stopped.map_err(Into::into)).and(served)
 }

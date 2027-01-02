@@ -224,6 +224,27 @@ async fn a_daemon_that_stops_finishes_what_somebody_who_is_gone_has_asked() {
     assert_eq!(text.unwrap().reveal_secret(), "edited");
 }
 
+/// Or systemd would kill it with the history open.
+#[tokio::test]
+async fn work_that_never_ends_does_not_keep_the_daemon_for_ever() {
+    let unit = include_str!("../../packaging/systemd/clip-daemon.service");
+    let killed = unit
+        .lines()
+        .find_map(|it| it.strip_prefix("TimeoutStopSec="));
+    let killed = killed.and_then(|it| it.strip_suffix('s')).unwrap();
+    let killed = Duration::from_secs(killed.parse().unwrap());
+    assert!(super::WORK_HAS + Duration::from_secs(10) <= killed);
+
+    let api = ApiService::new(Arc::new(FakeBackend::default()));
+    let daemon = super::ClipDaemon::new(Arc::new(api));
+    let _endless = daemon.entered().await.unwrap();
+    let begun = tokio::time::Instant::now();
+    let has = Duration::from_millis(100);
+    let ended = tokio::time::timeout(killed, daemon.finish_calls(begun + has)).await;
+    assert!(ended.is_ok() && begun.elapsed() >= has);
+    assert!(daemon.entered().await.is_none(), "nothing begins any more");
+}
+
 /// Who only asks is told in time that there is no answer.
 #[tokio::test]
 async fn a_question_does_not_keep_the_daemon_from_its_end() {
