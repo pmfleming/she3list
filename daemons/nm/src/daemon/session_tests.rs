@@ -32,6 +32,8 @@ use crate::{
 
 mod absent;
 mod ends;
+mod failures;
+mod large;
 mod reads;
 mod refusals;
 mod secrets;

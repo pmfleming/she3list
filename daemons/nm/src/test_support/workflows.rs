@@ -31,6 +31,10 @@ pub(crate) enum Outcome {
     Connected,
     DhcpFailed,
     NoSecrets,
+    /// The access point ended it, which it does when the password is wrong.
+    WrongPassword,
+    /// It did not come up, and nobody says why.
+    NotActivated,
     AwaitingSecrets,
     CancelBeforeWait,
     CancelOnSuccess,
@@ -45,6 +49,8 @@ pub(crate) struct State {
     hotspot: bool,
     vpn: bool,
     pub(crate) settings: ConnectionSettings,
+    /// Other profiles with the same settings, see [`FakeNm::save_profiles`].
+    others: Vec<OwnedObjectPath>,
     pub(crate) persist: Option<String>,
     pub(crate) activations: Vec<String>,
     pub(crate) deactivated: Vec<String>,
@@ -147,6 +153,17 @@ impl FakeNm {
         Ok(())
     }
 
+    /// Has this many profiles, all with the same settings, once it has settings.
+    pub(crate) fn save_profiles(&self, count: usize) -> Result<()> {
+        let server = self.peer.server.object_server();
+        for number in 2..=count {
+            let path = path(&format!("{SETTINGS_PATH}/{number}"));
+            server.at(path.clone(), Profile(self.state.clone()))?;
+            self.state.lock().unwrap().others.push(path);
+        }
+        Ok(())
+    }
+
     fn with_peer(
         peer: TestPeer,
         script: impl IntoIterator<Item = Outcome>,
@@ -174,6 +191,7 @@ impl FakeNm {
             hotspot: false,
             vpn,
             settings,
+            others: Vec::new(),
             persist: None,
             activations: Vec::new(),
             deactivated: Vec::new(),
@@ -434,11 +452,12 @@ struct Settings(Arc<Mutex<State>>);
 #[zbus::interface(name = "org.freedesktop.NetworkManager.Settings")]
 impl Settings {
     fn list_connections(&self) -> Vec<OwnedObjectPath> {
-        if self.0.lock().unwrap().settings.is_empty() {
-            vec![]
-        } else {
-            vec![path(PROFILE)]
+        let state = self.0.lock().unwrap();
+        if state.settings.is_empty() {
+            return vec![];
         }
+        let others = state.others.iter().cloned();
+        std::iter::once(path(PROFILE)).chain(others).collect()
     }
 }
 struct Profile(Arc<Mutex<State>>);
@@ -536,6 +555,8 @@ impl Device {
         let reason = match self.0.lock().unwrap().current {
             Some(Outcome::DhcpFailed) => 17,
             Some(Outcome::NoSecrets) => 7,
+            Some(Outcome::WrongPassword) => 8,
+            Some(Outcome::NotActivated) => 1,
             _ => 0,
         };
         (self.state(), reason)

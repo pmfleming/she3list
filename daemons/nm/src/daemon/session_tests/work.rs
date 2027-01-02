@@ -51,7 +51,7 @@ pub(super) async fn begin(
 }
 
 /// How a connect ended, and that nothing comes after it.
-async fn outcome(steps: &mut Watching<Connecting>) -> Result<ConnectProgress> {
+pub(super) async fn outcome(steps: &mut Watching<Connecting>) -> Result<ConnectProgress> {
     let last = steps.until(|now| now.step.is_over()).await?;
     assert_eq!(steps.end().await?, Ended::Finished);
     Ok(last)
