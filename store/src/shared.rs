@@ -174,6 +174,8 @@ pub(crate) struct Inner {
     pub(crate) asked: Option<Asked>,
     /// The database that is open, or was last, was opened without its log.
     pub(crate) without_log: bool,
+    /// `FileHealth::deleted_log`.
+    pub(crate) deleted_log: bool,
     /// Damage met outside the writer thread.
     pub(crate) damage: Option<String>,
     /// Something other than a job wants the writer's attention.
@@ -275,6 +277,7 @@ impl Shared {
                 broken: None,
                 asked: None,
                 without_log: false,
+                deleted_log: false,
                 damage: None,
                 attention: false,
                 snapshot_requests: Vec::new(),

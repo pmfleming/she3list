@@ -170,6 +170,8 @@ pub(crate) struct Writer {
     next_expiry: Cell<Instant>,
     /// How long to wait for the owner's lock of a file of its own.
     patience: Duration,
+    /// The store has deleted the log of another database since it opened this one last.
+    deleted_log: Cell<bool>,
 }
 
 impl Writer {
@@ -201,6 +203,7 @@ impl Writer {
             false_alarms: 0,
             next_expiry: Cell::new(Instant::now()),
             patience: DYING,
+            deleted_log: Cell::new(false),
         }
     }
 
@@ -367,11 +370,11 @@ impl Writer {
             return;
         }
         let found = files::expire_foreign_logs(&self.shared.layout, clock);
-        let (deleted, next) = found.unwrap_or_else(|error| {
+        let (changed, next) = found.unwrap_or_else(|error| {
             tracing::warn!(%error, "the logs that were set aside cannot be looked at");
             (false, None)
         });
-        if deleted {
+        if changed {
             // Who shows where they lie looks again.
             self.shared.changed();
         }
@@ -496,6 +499,7 @@ impl Writer {
             answers: self.question.as_ref().map(|question| question.diagnosis),
             asked,
             distrusted,
+            deleted_log: &self.deleted_log,
         };
         let opened = session::open(config, &shared.layout, wish, || shared.stopping());
         if opened.as_ref().is_err_and(|refused| refused.alarmed) {
@@ -529,6 +533,7 @@ impl Writer {
         {
             let mut inner = shared.inner();
             inner.without_log = opened.without_log || (inner.without_log && !another);
+            inner.deleted_log = self.deleted_log.take() || (inner.deleted_log && !another);
         }
         if another {
             let detail = "another file has taken the place of the database";

@@ -40,6 +40,8 @@ const LOG: &str = SIDE_FILES[0];
 /// How long the store keeps such a log: what is in it may be nowhere else. Decided by the
 /// owner on 2 January 2027.
 const KEPT_ASIDE_MS: i64 = 7 * 24 * 60 * 60 * 1000;
+/// How old such a log can be. If it seems to be older, the clock was wrong, then or now.
+const BELIEVED_MS: i64 = 30 * 24 * 60 * 60 * 1000;
 
 /// Beside a database while it is being moved aside: under which name.
 const MOVING: &str = ".moving";
@@ -781,24 +783,28 @@ pub(crate) fn delete_taken(
 
 /// Move aside the log that lies beside a database and does not belong to it. What the engine
 /// has made for that log holds nothing that is not in there, and is deleted.
-pub(crate) fn part(main: &Path) -> io::Result<()> {
+///
+/// Returns where it is now. If there is another log in its place by then, nobody has judged that
+/// one, and it stays.
+pub(crate) fn part(main: &Path, faults: &Faults) -> io::Result<PathBuf> {
+    let log = free_name(main, now_ms())?;
+    rename_new(&beside(main, LOG), &log)?;
+    faults.replace(Fault::LogWhileParting, &beside(main, LOG))?;
+    for suffix in SIDE_FILES.into_iter().filter(|suffix| *suffix != LOG) {
+        remove_member(&beside(main, suffix))?;
+    }
+    main.parent().map_or(Ok(()), sync_directory)?;
+    Ok(log)
+}
+
+/// What a log is called that is set aside now.
+fn free_name(main: &Path, now: i64) -> io::Result<PathBuf> {
     let name = |stamp: i64| beside(main, &format!("{FOREIGN}{stamp}{LOG}"));
-    let mut stamp = now_ms();
+    let mut stamp = now;
     while present(&name(stamp))? {
         stamp += 1;
     }
-    let log = name(stamp);
-    rename_new(&beside(main, LOG), &log)?;
-    tracing::warn!(log = %log.display(), "a log that is not the one of the database is set aside");
-    delete_beside(main)
-}
-
-/// Delete the log that lies beside a database, and what the engine has made for it.
-pub(crate) fn delete_beside(main: &Path) -> io::Result<()> {
-    for suffix in SIDE_FILES {
-        remove_member(&beside(main, suffix))?;
-    }
-    main.parent().map_or(Ok(()), sync_directory)
+    Ok(name(stamp))
 }
 
 /// What an earlier version of `part` has moved as well, and when.
@@ -846,21 +852,37 @@ pub(crate) fn delete_foreign_logs(layout: &Layout) -> io::Result<()> {
     sync_directory(&layout.directory)
 }
 
-/// Delete the logs whose time is over. Say whether there were any, and when the time of the
-/// next one is over.
+/// Delete the logs whose time is over. Say whether anything was changed, and when the time of
+/// the next one is over.
+///
+/// Only the clock of the computer says how long a log has been there, and that may have been
+/// wrong then or be wrong now: without a battery it begins far in the past, until the network
+/// corrects it. So a log that seems to come from the future, or to be older than
+/// [`BELIEVED_MS`], is not deleted. Its time begins again.
 pub(crate) fn expire_foreign_logs(layout: &Layout, now: i64) -> io::Result<(bool, Option<i64>)> {
     let logs = foreign_logs(layout)?;
-    let mut deleted = false;
-    for (path, _) in parted(layout)? {
-        let log = logs.iter().find(|log| log.path == path);
-        if log.is_none_or(|log| log.until_ms <= now) {
+    let mut changed = false;
+    for (path, since) in parted(layout)? {
+        let age = now.saturating_sub(since);
+        let is_log = logs.iter().any(|log| log.path == path);
+        if is_log && (0..KEPT_ASIDE_MS).contains(&age) {
+            continue;
+        }
+        changed = true;
+        if is_log && !(0..=BELIEVED_MS).contains(&age) {
+            let name = free_name(&layout.main(), now)?;
+            rename_new(&path, &name)?;
+            tracing::warn!(
+                path = %name.display(),
+                "the clock has changed, so the time of a log that was set aside begins again"
+            );
+        } else {
             remove_member(&path)?;
-            deleted = true;
             tracing::info!(path = %path.display(), "a log that was set aside is deleted");
         }
     }
-    let left = logs.iter().map(|log| log.until_ms);
-    Ok((deleted, left.filter(|until| *until > now).min()))
+    let left = foreign_logs(layout)?.into_iter().map(|log| log.until_ms);
+    Ok((changed, left.min()))
 }
 
 /// What a move that was not finished has moved. Its name was free when it was
@@ -1136,6 +1158,56 @@ impl From<io::Error> for EngineError {
 mod tests {
     use super::*;
     use std::os::unix::fs::symlink;
+
+    /// The seven days are counted by the clock of the computer. If that was behind when a log was
+    /// set aside, or jumps ahead, the log has not been there for as long as it seems: the seven
+    /// days begin again, and none is deleted before they are over.
+    #[test]
+    fn a_clock_that_jumps_deletes_no_log() -> io::Result<()> {
+        const DAY: i64 = 24 * 60 * 60 * 1000;
+        const NOW: i64 = 20_000 * DAY;
+        for (since, deleted) in [
+            (NOW - 7 * DAY + 1, false),
+            (NOW - 7 * DAY, true),
+            (NOW - 30 * DAY, true),
+            // The clock has jumped ahead, or it was at its beginning then.
+            (NOW - 30 * DAY - 1, false),
+            (NOW - 400 * DAY, false),
+            (5 * DAY, false),
+            // It was ahead then.
+            (NOW + 1, false),
+            (NOW + 400 * DAY, false),
+        ] {
+            let root = tempfile::tempdir()?;
+            let layout = Layout {
+                directory: root.path().to_owned(),
+                only: Some("alpha"),
+                copies: store_logic::recovery::Copies::Snapshots,
+                with_contents: false,
+            };
+            let log = beside(&layout.main(), &format!("{FOREIGN}{since}{LOG}"));
+            fs::write(&log, "a log")?;
+            let (_, next) = expire_foreign_logs(&layout, NOW)?;
+            let left = foreign_logs(&layout)?;
+            assert_eq!(left.is_empty(), deleted, "{since}");
+            let Some(left) = left.first() else {
+                continue;
+            };
+            assert_eq!(fs::read(&left.path)?, b"a log", "{since}");
+            assert!(
+                (NOW..=NOW + 7 * DAY).contains(&left.until_ms),
+                "{since}: until {}",
+                left.until_ms
+            );
+            assert_eq!(next, Some(left.until_ms), "{since}");
+            // By then it goes, and not a moment before.
+            expire_foreign_logs(&layout, left.until_ms - 1)?;
+            assert_eq!(foreign_logs(&layout)?.len(), 1, "{since}");
+            assert_eq!(expire_foreign_logs(&layout, left.until_ms)?, (true, None));
+            assert_eq!(foreign_logs(&layout)?, [], "{since}");
+        }
+        Ok(())
+    }
 
     #[test]
     fn unsafe_files_and_directories_are_refused() -> io::Result<()> {

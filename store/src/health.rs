@@ -44,6 +44,10 @@ pub struct FileHealth {
     /// about it chose to try again. The changes that were only in there are lost. This is so
     /// until another database takes its place.
     pub without_log: bool,
+    /// The log of another database lay beside it, one that was there before. This process has
+    /// deleted it without a question, because nothing of that one may be kept
+    /// ([`Copies::Never`]). This is so until another database takes its place.
+    pub deleted_log: bool,
     /// Logs that lay beside it and were not its own. None of them was read, and what is in
     /// them may be nowhere else, so the store keeps each for seven days. All of them go
     /// at once when somebody chooses to delete the database, and where nothing may be
@@ -87,10 +91,11 @@ pub struct StoreHealth {
 }
 
 fn of_file(shared: &Shared) -> FileHealth {
-    let (open, detail, broken, without_log) = {
+    let (open, detail, broken, without_log, deleted_log) = {
         let inner = shared.inner();
         let (detail, broken) = (inner.detail.clone(), inner.broken.clone());
-        (inner.open, detail, broken, inner.without_log)
+        let logs = (inner.without_log, inner.deleted_log);
+        (inner.open, detail, broken, logs.0, logs.1)
     };
     FileHealth {
         path: shared.layout.main(),
@@ -101,6 +106,7 @@ fn of_file(shared: &Shared) -> FileHealth {
         last_snapshot: snapshots::last(&shared.layout),
         last_recovery: RecoveryRecord::read(&shared.layout),
         without_log,
+        deleted_log,
         foreign_logs: files::foreign_logs(&shared.layout).unwrap_or_default(),
     }
 }

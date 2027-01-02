@@ -2835,7 +2835,13 @@ async fn what_cannot_be_opened_is_named() {
 /// and sets that one aside as well.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_second_foreign_log_is_set_aside_as_well() {
-    for copies in [Copies::Snapshots].into_iter().chain(NO_SNAPSHOTS) {
+    for (copies, when) in [Copies::Snapshots]
+        .into_iter()
+        .chain(NO_SNAPSHOTS)
+        .flat_map(|copies| {
+            [Fault::LogAfterParting, Fault::LogWhileParting].map(|when| (copies, when))
+        })
+    {
         let root = tempfile::tempdir().unwrap();
         let main = main_file(root.path());
         let log = log_of(&main);
@@ -2853,18 +2859,21 @@ async fn a_second_foreign_log_is_set_aside_as_well() {
         std::fs::rename(&first, &log).unwrap();
 
         let faults = Faults::default();
-        faults.once(Fault::LogAfterParting);
+        faults.once(when);
         let store = Store::start(config(root.path()).with_faults(&faults), alpha(copies));
         let found = broken(&store, "alpha").await;
         let _ = answer(&store, "alpha", found.found_ms, answers(copies)[0]).await;
         looked_at(&store).await;
-        assert!(!second.exists(), "{copies:?}: it was put there");
-        assert_eq!(store.health().last_recovery, None, "{copies:?}");
-        assert!(std::fs::read(&main).unwrap() == before, "{copies:?}");
+        assert!(!second.exists(), "{copies:?}, {when:?}: it was put there");
+        assert_eq!(store.health().last_recovery, None, "{copies:?}, {when:?}");
+        assert!(
+            std::fs::read(&main).unwrap() == before,
+            "{copies:?}, {when:?}"
+        );
         ready(&store, "alpha").await;
         // The first is what he was asked about. Nobody has answered for the second.
         let kept = foreign_logs(&store);
         let keeps = if copies == Copies::Never { 1 } else { 2 };
-        assert_eq!(kept.len(), keeps, "{copies:?}: {kept:?}");
+        assert_eq!(kept.len(), keeps, "{copies:?}, {when:?}: {kept:?}");
     }
 }

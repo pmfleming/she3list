@@ -1381,7 +1381,7 @@ async fn a_history_goes_on_at_once_without_a_log_that_is_not_its_own() {
             .collect();
         if beside == "another database" {
             assert_eq!(held, [""; 0], "{beside}");
-            assert_eq!(state.detail, "", "{beside}");
+            assert!(state.detail.contains("is deleted"), "{beside}: {state:?}");
         } else {
             assert_eq!(held.len(), 1, "{beside}: {held:?}");
             assert!(state.detail.contains(&held[0]), "{beside}: {state:?}");

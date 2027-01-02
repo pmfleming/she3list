@@ -73,8 +73,9 @@ one file, its last recovery for example, and a test can break one and leave the 
   log: the log is renamed to `she3list.apphistory.db.foreign-<time>-wal`, the history is used as it is,
   and the journal and `detail` say where the log lies and until when. The store deletes it after
   seven days, or with the history if that is deleted before. If the log is that of a history that is
-  gone, because somebody has put another file there, it is deleted at once. For the preferences the
-  person is asked, and hears of it as `Unclear` with the reason in words.
+  gone, because somebody has put another file there, it is deleted at once, and `detail` says so until
+  the daemon ends. For the preferences the person is asked, and hears of it as `Unclear` with the
+  reason in words.
 * **A directory in the way** of a file that the engine makes, or anything else that the file system
   refuses before the check, is no question. The history is away with the reason and comes back
   when that is over.

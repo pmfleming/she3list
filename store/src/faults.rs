@@ -21,6 +21,8 @@ pub enum Fault {
     /// Another log is there as soon as the one that did not belong to the database was set
     /// aside. The test has put it beside that place, with the ending `.other`.
     LogAfterParting,
+    /// The same while that one is being set aside: it has its new name already.
+    LogWhileParting,
     /// The other database takes its place as soon as that is open.
     ReplaceAfterOpening,
     /// The same after the check, before the replacement of a damaged database

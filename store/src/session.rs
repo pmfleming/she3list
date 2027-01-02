@@ -19,6 +19,7 @@ use crate::{
     written::{self, Found, LogNote},
 };
 use std::{
+    cell::Cell,
     collections::BTreeMap,
     fs, io,
     path::{Path, PathBuf},
@@ -446,7 +447,7 @@ pub(crate) struct Finding {
 
 /// What the person has chosen, if anybody has.
 #[derive(Clone, Copy)]
-pub(crate) struct Wish {
+pub(crate) struct Wish<'a> {
     pub(crate) request: Option<Request>,
     /// To try again, and without the log if that is what the question was about.
     pub(crate) without_log: bool,
@@ -458,6 +459,9 @@ pub(crate) struct Wish {
     pub(crate) answers: Option<Diagnosis>,
     /// The question is open.
     pub(crate) asked: bool,
+    /// Set if the log of another database was deleted because nothing of that may be kept,
+    /// whatever comes of the rest.
+    pub(crate) deleted_log: &'a Cell<bool>,
     /// Its owner keeps finding damage in this file that no check confirms.
     pub(crate) distrusted: bool,
 }
@@ -634,21 +638,38 @@ fn noted_logs(layout: &Layout, name: &str) -> io::Result<Vec<Identity>> {
 ///
 /// It is set aside. It is deleted if somebody has heard of this very log and has chosen to
 /// delete, and then the earlier ones go too, or if it belonged to a database that is gone and
-/// of which nothing may be kept.
-fn take_log_away(layout: &Layout, gone: bool, choice: Option<Chose>) -> io::Result<()> {
-    let main = &layout.main();
+/// of which nothing may be kept. Whether it was deleted for that.
+///
+/// It gets another name in any case, and what is deleted has that name and is the log that was
+/// looked at. So if somebody puts another one there meanwhile, that stays.
+fn take_log_away(
+    layout: &Layout,
+    gone: bool,
+    choice: Option<Chose>,
+    faults: &Faults,
+) -> io::Result<bool> {
+    let log = log_beside(layout);
     let asked_about = files::read_line::<Mark>(&layout.asked(), "log")?;
-    let heard = asked_about.is_some() && asked_about == log_beside(layout);
-    if heard
+    let chosen = asked_about.is_some()
+        && asked_about == log
         && choice
-            .is_some_and(|choice| choice.deletes && choice.answers == Some(Diagnosis::ForeignLog))
-    {
-        files::delete_foreign_logs(layout)?;
-    } else if !(gone && layout.copies == Copies::Never) {
-        return files::part(main);
+            .is_some_and(|choice| choice.deletes && choice.answers == Some(Diagnosis::ForeignLog));
+    let not_kept = gone && layout.copies == Copies::Never;
+    let aside = files::part(&layout.main(), faults)?;
+    let (was, now) = (layout.log(), aside.display());
+    let was = was.display();
+    if !(chosen || not_kept) || Mark::of(&aside) != log {
+        tracing::warn!(%was, %now, "a log that is not the one of the database is set aside");
+        return Ok(false);
     }
-    tracing::warn!("a log that is not the one of the database is deleted");
-    files::delete_beside(main)
+    if chosen {
+        files::delete_foreign_logs(layout)?;
+    } else {
+        files::remove(&aside)?;
+        files::sync_directory(&layout.directory)?;
+    }
+    tracing::warn!(%was, chosen, "a log that is not the one of the database is deleted");
+    Ok(!chosen)
 }
 
 /// The database has everything, nothing is missing if its log is not there at the next
@@ -865,7 +886,7 @@ pub(crate) fn enter(config: &StoreConfig, layout: &Layout) -> Result<(), NotOpen
 pub(crate) fn open(
     config: &StoreConfig,
     layout: &Layout,
-    wish: Wish,
+    wish: Wish<'_>,
     stopping: impl Fn() -> bool,
 ) -> Result<Opened, NotOpened> {
     let mut only = Only::one(config, layout)?;
@@ -940,7 +961,9 @@ pub(crate) fn open(
     {
         // Nobody has looked at this database without that log yet. It may be sound, and then
         // it stays, whatever was chosen. Its own log may be missing as well.
-        take_log_away(layout, gone, choice)?;
+        if take_log_away(layout, gone, choice, &config.faults)? {
+            wish.deleted_log.set(true);
+        }
         config
             .faults
             .replace(Fault::LogAfterParting, &layout.log())?;

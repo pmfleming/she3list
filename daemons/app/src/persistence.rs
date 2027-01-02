@@ -39,6 +39,11 @@ const LAST_CHANGES_LOST: &str = "the last changes are lost: their log, the file 
 /// What is said of each log that the store has set aside, for as long as it is there.
 const FOREIGN_LOG: &str = "a log that does not belong to this state of the database was set aside \
                            and not read; what is in it is not in the database";
+/// What is said if the store has deleted one instead, until the daemon ends.
+const DELETED_LOG: &str = "another file is in the place of the database, and the log of the old \
+                           one, the file with the ending `-wal`, was still beside it; it was not \
+                           read and is deleted, because nothing of a database that is gone is \
+                           kept here";
 
 /// What the person chose. A released migration is never edited: add another. The first one
 /// was rewritten, when the list of programs went out of it and when the fields became columns,
@@ -484,7 +489,9 @@ fn last_recovery(file: &FileHealth) -> Option<Recovery> {
 /// What there is to say of a database that is in use: nothing, as a rule.
 fn remarks(file: &FileHealth) -> String {
     let lost = file.without_log.then(|| LAST_CHANGES_LOST.to_owned());
+    let deleted = file.deleted_log.then(|| DELETED_LOG.to_owned());
     lost.into_iter()
+        .chain(deleted)
         .chain(file.foreign_logs.iter().map(remark))
         .collect::<Vec<_>>()
         .join("; ")
