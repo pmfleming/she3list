@@ -11,7 +11,6 @@ use shelllist_daemon_tokio::{
     Shutdown,
     frames::{Asker, FrameLimits, FrameListener, States},
 };
-use zbus::fdo::{RequestNameFlags, RequestNameReply};
 
 use super::{tasks::MonitorTasks, work::Work};
 use crate::{activity::ActivityService, state::StateStore};
@@ -30,9 +29,6 @@ mod tests;
 
 /// Longer than a change of the location, which is the longest thing that a method begins.
 const END: Duration = Duration::from_secs(60);
-
-/// The name of the daemon that all of them once were.
-const LEGACY_NAME: &str = "org.laufan.BarDaemon";
 
 /// The daemon as its callers meet it.
 struct ActivityDaemon {
@@ -90,11 +86,7 @@ pub(crate) async fn run(native: bar_native_api::NativeProviders) -> Result<()> {
     // First of all: a second daemon ends here, before it has touched anything.
     let listener =
         FrameListener::bind(&crate::paths::runtime_dir()?, api::ActivityDaemon::SOCKET).await?;
-    let connection = zbus::connection::Builder::session()
-        .build()
-        .await
-        .context("connect to the session bus")?;
-    reserve_legacy_name(&connection).await?;
+
     let state = StateStore::with(native);
     let activity = ActivityService::new(state.clone()).await;
     let tasks = MonitorTasks::activity(state.clone(), Arc::clone(&activity));
@@ -113,19 +105,4 @@ pub(crate) async fn run(native: bar_native_api::NativeProviders) -> Result<()> {
     tasks.shutdown().await;
     let ended = daemon.end().await;
     failure.map_or(served, Err).and(ended)
-}
-
-/// Has the name of an old daemon, which writes the same to-dos, for as long as this one runs:
-/// neither starts while the other is there.
-async fn reserve_legacy_name(connection: &zbus::Connection) -> Result<()> {
-    let taken = "a legacy bar-daemon owns the agenda writer name; stop it before starting activity";
-    let asked = connection.request_name_with_flags(LEGACY_NAME, RequestNameFlags::DO_NOT_QUEUE);
-    let reply = tokio::time::timeout(Duration::from_secs(3), asked)
-        .await
-        .context("D-Bus unavailable while reserving the legacy agenda writer name")?;
-    match reply {
-        Ok(RequestNameReply::PrimaryOwner | RequestNameReply::AlreadyOwner) => Ok(()),
-        Ok(_) | Err(zbus::Error::NameTaken) => anyhow::bail!(taken),
-        Err(error) => Err(error).context("D-Bus failed while reserving the agenda writer name"),
-    }
 }

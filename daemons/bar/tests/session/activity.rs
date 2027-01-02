@@ -23,7 +23,7 @@ use bar_api::activity::{
 use bar_api::published::Published;
 use services::Mood;
 use shelllist_daemon_core::{
-    api::{Call as _, Watch as _},
+    api::{Call as _, Daemon as _, Watch as _},
     field_name,
     socket::{Answer, Body, Ended, FieldName, Never, NotDone, Refused, Rule, Unknown},
 };
@@ -678,5 +678,55 @@ async fn nonsense_is_refused_and_a_caller_that_hangs_harms_nobody() -> Result<()
     let task = create("1", NewItem::new(ItemKind::Task, "Plan"));
     peer.call::<CreateItem>(&task).await?.map_err(no)?;
     drop(peer);
+    terminate(&mut daemon).await
+}
+
+/// What keeps two writers of the same to-dos apart is the lock of their store, also where the
+/// second daemon has a socket of its own. It needs no session bus to start.
+#[tokio::test]
+async fn only_one_daemon_writes_the_same_agenda() -> Result<()> {
+    let session = Session::new().await?;
+    services::serve_timezone(&session).await?;
+    let mut daemon = start(&session)?;
+    let mut peer = ready(&session).await?;
+    let plan = create("1", NewItem::new(ItemKind::Task, "Plan"));
+    peer.call::<CreateItem>(&plan).await?.map_err(no)?;
+
+    let folder = session.root.path().join("run-2");
+    fs::create_dir(&folder)?;
+    fs::set_permissions(&folder, fs::Permissions::from_mode(0o700))?;
+    let mut command = session.command(Path::new(DAEMON));
+    command
+        .arg("daemon")
+        .env("XDG_RUNTIME_DIR", &folder)
+        .env_remove("DBUS_SESSION_BUS_ADDRESS")
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    let mut second = command.spawn()?;
+    let socket = folder.join(format!("{}.sock", ActivityDaemon::SOCKET));
+    let mut other = support::within(async || {
+        let peer = support::peer::Peer::open(ActivityDaemon, &socket).await;
+        Ok(peer.ok())
+    })
+    .await?;
+    let mut states = other.watch::<TimezoneChanged>(&()).await?;
+    states.until(|it| it.available).await?;
+    let mut states = other.watch::<ActivityChanged>(&()).await?;
+    let state = states.until(|it| it.error.is_some()).await?;
+    assert_eq!(state.agenda, None);
+    let later = create("2", NewItem::new(ItemKind::Task, "Later"));
+    let refused = other.call::<CreateItem>(&later).await?;
+    assert_eq!(refused.err(), Some(Refused::Said(NotChanged::Unavailable)));
+
+    peer.call::<CreateItem>(&create("3", NewItem::new(ItemKind::Task, "Pack")))
+        .await?
+        .map_err(no)?;
+    let listed = peer.call::<List>(&ListRequest::default()).await?;
+    let listed = listed.map_err(no)?;
+    let mut titles: Vec<_> = listed.items.iter().map(|it| it.title.as_str()).collect();
+    titles.sort_unstable();
+    assert_eq!(titles, ["Pack", "Plan"]);
+    drop((peer, other));
+    terminate(&mut second).await?;
     terminate(&mut daemon).await
 }

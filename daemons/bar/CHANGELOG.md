@@ -6,6 +6,9 @@ All notable changes to bar-daemon are documented here. The project follows Keep 
 
 ### Changed
 
+- Take no name on the session bus for `activity-daemon`. The lock of its store keeps a second program
+  from writing the agenda.
+
 - Say in `api/bar` what a slow caller hears: of most streams only the newest state, of the battery, of
   sleep and of the lights of the keyboard every step or `Missed`.
 

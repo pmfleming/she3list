@@ -23,9 +23,10 @@ processes observe logind sleep transitions independently of power policy.
 
 Deploy the matching package and Shelllist together, stop the old monolithic
 service, and start the five new services. Persistent paths and helper/polkit IDs
-are unchanged; no data copy is needed. The activity owner refuses agenda startup
-while a legacy monolith is still running and holds its old bus name until
-shutdown, excluding later legacy startups. For offline agenda maintenance, stop
+are unchanged; no data copy is needed. The store of the agenda has a lock, so only one
+program writes it. While another one has it, also a legacy monolith, the activity owner
+runs without an agenda and says so in `activity.changed`. Start it again when the other
+one has stopped. For offline agenda maintenance, stop
 `activity-daemon.service` and prevent its activation during maintenance.
 Workspace shortcuts and maintenance commands remain `bar-daemon workspace ...`
 and `bar-daemon agenda ...`; idle callbacks address the power owner.

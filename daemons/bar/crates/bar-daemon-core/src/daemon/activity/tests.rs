@@ -1,14 +1,8 @@
 //! The daemon over a real socket in a folder of the test. Its stores are in that folder too, and
 //! nothing asks for a forecast.
-use std::{
-    fs,
-    os::unix::fs::PermissionsExt as _,
-    path::{Path, PathBuf},
-    process::Stdio,
-    time::Duration,
-};
+use std::{fs, os::unix::fs::PermissionsExt as _, path::PathBuf};
 
-use anyhow::{Result, anyhow, ensure};
+use anyhow::{Result, anyhow};
 use bar_api::activity::{
     Refresh,
     agenda::{
@@ -17,12 +11,7 @@ use bar_api::activity::{
         PatchItem, ReadReceipt, Receipt, TaskDetails,
     },
 };
-use tokio::{
-    io::{AsyncBufReadExt as _, BufReader},
-    sync::oneshot,
-    task::JoinHandle,
-    time::timeout,
-};
+use tokio::{sync::oneshot, task::JoinHandle, time::timeout};
 
 use super::*;
 
@@ -286,43 +275,4 @@ async fn a_calendar_file_is_read_only_and_survives_its_own_errors() -> Result<()
     assert_eq!(gone.err(), Some(Refused::Said(NotRead::NotFound)));
     drop((peer, panel));
     bench.stop().await
-}
-
-async fn bus() -> Result<(tokio::process::Child, String)> {
-    let config = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let config = config.join("../../tests/authorization-session.conf");
-    let mut bus = tokio::process::Command::new("dbus-daemon")
-        .arg("--config-file")
-        .arg(config)
-        .args(["--nofork", "--print-address=1"])
-        .stdout(Stdio::piped())
-        .kill_on_drop(true)
-        .spawn()?;
-    let mut lines = BufReader::new(bus.stdout.take().context("no output")?).lines();
-    let address = timeout(Duration::from_secs(3), lines.next_line()).await??;
-    Ok((bus, address.context("no address")?))
-}
-
-/// The daemon that all of them once were writes the same to-dos. Neither waits for the other
-/// one, and neither takes its name away.
-#[tokio::test]
-async fn the_daemon_and_an_old_one_exclude_each_other() -> Result<()> {
-    let (_bus, address) = bus().await?;
-    let connect = || zbus::connection::Builder::address(address.as_str()).build();
-    let (old, new) = (connect().await?, connect().await?);
-    old.request_name(LEGACY_NAME).await?;
-    let error = reserve_legacy_name(&new).await.unwrap_err();
-    ensure!(error.to_string().contains("legacy bar-daemon"), "{error}");
-    let proxy = zbus::fdo::DBusProxy::new(&new).await?;
-    let owner = proxy.get_name_owner(LEGACY_NAME.try_into()?).await?;
-    assert_eq!(
-        Some(owner.as_str()),
-        old.unique_name().map(|it| it.as_str())
-    );
-
-    old.release_name(LEGACY_NAME).await?;
-    reserve_legacy_name(&new).await?;
-    let asked = old.request_name_with_flags(LEGACY_NAME, RequestNameFlags::DO_NOT_QUEUE);
-    assert!(matches!(asked.await, Err(zbus::Error::NameTaken)));
-    Ok(())
 }
