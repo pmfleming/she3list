@@ -1,7 +1,7 @@
 use std::{
     fs::File,
     sync::{
-        Arc, Mutex,
+        Arc, Mutex, MutexGuard, OnceLock, PoisonError,
         atomic::{AtomicBool, Ordering},
         mpsc::{self, Receiver, SyncSender},
     },
@@ -85,7 +85,8 @@ fn ingest_jobs(
 ) {
     let mut resume_at: Option<Instant> = None;
     while let Ok(job) = incoming.recv() {
-        if resume_at.is_some_and(|at| Instant::now() < at) {
+        // Nothing comes after the last ones that this could hold up.
+        if !control.is_finishing() && resume_at.is_some_and(|at| Instant::now() < at) {
             tracing::debug!(reason = "storage-backoff", "capture transfer dropped");
             continue;
         }
@@ -100,6 +101,9 @@ fn ingest_jobs(
                 health.set_dropped(None);
             }
             Err(IngestError::Dropped(error)) => {
+                if control.is_finishing() {
+                    lost("the history did not take it");
+                }
                 tracing::warn!(%error, "clipboard capture was not stored; capture continues");
                 health.set_dropped(Some(format!("Clipboard capture was not stored: {error}")));
                 resume_at = Some(Instant::now() + backoff);
@@ -113,6 +117,12 @@ fn ingest_jobs(
     }
 }
 
+/// Said when the daemon ends. Until then whoever copied it sees that it is not there, and can
+/// copy it again.
+pub(super) fn lost(reason: &str) {
+    tracing::warn!(reason, "What was copied last is not recorded");
+}
+
 pub(super) struct Job {
     pub file: File,
     pub mime: String,
@@ -123,8 +133,9 @@ pub(super) struct Job {
 pub(super) struct Control {
     pub gate: Admission,
     stop: AtomicBool,
-    /// Nothing new is taken, and the gate is closed when what is under way is recorded.
-    last: AtomicBool,
+    /// Nothing new is taken, and the gate is closed when what is under way is recorded. What
+    /// has not come by then is given up.
+    last: OnceLock<Instant>,
     status: Mutex<Result<bool, String>>,
 }
 
@@ -137,9 +148,28 @@ pub(super) struct Session {
 }
 
 impl Control {
-    pub fn let_finish(&self) {
-        self.last.store(true, Ordering::SeqCst);
+    pub fn let_finish(&self, last: Instant) {
+        let _ = self.last.set(last);
         self.gate.wake.signal();
+    }
+
+    /// At once, also when it was to finish.
+    fn stop(&self) {
+        self.stop.store(true, Ordering::SeqCst);
+        self.gate.close();
+    }
+
+    fn is_stopped(&self) -> bool {
+        self.stop.load(Ordering::SeqCst)
+    }
+
+    /// Until when what is under way may come, if it is the last that is recorded.
+    pub fn finishes(&self) -> Option<Instant> {
+        self.last.get().copied().filter(|_| !self.is_stopped())
+    }
+
+    pub fn is_finishing(&self) -> bool {
+        self.finishes().is_some()
     }
 
     /// Nothing is recorded after this. If that is not sure, nothing is until a restart.
@@ -164,7 +194,7 @@ impl Session {
             control: Arc::new(Control {
                 gate: Admission::default(),
                 stop: AtomicBool::new(false),
-                last: AtomicBool::new(false),
+                last: OnceLock::new(),
                 status: Mutex::new(Err("Capture is starting".into())),
             }),
             budget: Arc::new(Budget::default()),
@@ -175,12 +205,7 @@ impl Session {
     }
 
     pub fn stopped(&self) -> bool {
-        self.control.stop.load(Ordering::SeqCst) || self.control.gate.admit().is_none()
-    }
-
-    /// Whether what is under way is the last that is recorded.
-    pub fn is_finishing(&self) -> bool {
-        self.control.last.load(Ordering::SeqCst)
+        self.control.is_stopped() || self.control.gate.admit().is_none()
     }
 
     pub fn report(&self, result: Result<(), String>) {
@@ -238,16 +263,18 @@ impl Session {
     ) {
         skip_initial |= sink.skip_initial();
         let mut backoff = Duration::from_millis(250);
-        while !self.control.stop.load(Ordering::SeqCst) && !self.is_finishing() {
+        let control = &self.control;
+        let goes_on = || !control.is_stopped() && !control.is_finishing();
+        while goes_on() {
             let result = sink
                 .ready(self.limit)
                 .and_then(|()| sink.set_admission(true))
-                .and_then(|()| self.control.gate.resume())
+                .and_then(|()| control.gate.resume())
                 .and_then(|()| super::wayland::run(self.clone(), skip_initial));
-            if self.is_finishing() {
+            if !goes_on() {
                 break;
             }
-            if let Err(error) = self.control.close(sink, health) {
+            if let Err(error) = control.close(sink, health) {
                 self.report(Err(error));
                 break;
             }
@@ -308,13 +335,12 @@ impl Worker {
     }
 
     fn close(&self) {
-        self.control.stop.store(true, Ordering::SeqCst);
-        self.control.gate.close();
+        self.control.stop();
         self.thread.thread().unpark();
     }
 
-    fn let_finish(&self) {
-        self.control.let_finish();
+    fn let_finish(&self, last: Instant) {
+        self.control.let_finish(last);
         self.thread.thread().unpark();
     }
 
@@ -333,7 +359,7 @@ struct Runtime {
 
 impl Runtime {
     /// At once, or after what is under way.
-    async fn stop(&mut self, tell: fn(&Worker)) -> Result<(), String> {
+    async fn stop(&mut self, tell: impl FnOnce(&Worker)) -> Result<(), String> {
         if let Some(error) = &self.terminal_error {
             return Err(error.clone());
         }
@@ -357,10 +383,18 @@ impl Runtime {
     }
 }
 
+/// The end, for whoever does not wait for it.
+#[derive(Default)]
+struct End {
+    cut: bool,
+    finishing: Option<Arc<Control>>,
+}
+
 pub struct Controller {
     sink: Arc<dyn CaptureSink>,
     health: Arc<Health>,
     runtime: AsyncMutex<Runtime>,
+    end: Mutex<End>,
 }
 
 impl Controller {
@@ -369,7 +403,12 @@ impl Controller {
             sink,
             health: Arc::default(),
             runtime: AsyncMutex::new(Runtime::default()),
+            end: Mutex::default(),
         }
+    }
+
+    fn end(&self) -> MutexGuard<'_, End> {
+        self.end.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Resolves with the cause once capture has latched an uncertain storage
@@ -436,11 +475,33 @@ impl CaptureControl for Controller {
             .map_err(|_| "Capture worker exited before startup")?
     }
 
-    async fn shutdown(&self) -> Result<(), String> {
+    async fn shutdown(&self, last: Instant) -> Result<(), String> {
         let mut runtime = self.runtime.lock().await;
-        let result = runtime.stop(Worker::let_finish).await;
+        let finish = |worker: &Worker| {
+            let mut end = self.end();
+            if end.cut {
+                worker.close();
+            } else {
+                worker.let_finish(last);
+                end.finishing = Some(worker.control.clone());
+            }
+        };
+        let result = runtime.stop(finish).await;
         runtime.terminal_error = Some("Capture owner has shut down".into());
         result
+    }
+
+    fn cut(&self) {
+        let mut end = self.end();
+        end.cut = true;
+        if let Some(finishing) = end.finishing.take() {
+            finishing.stop();
+        } else if let Ok(runtime) = self.runtime.try_lock()
+            && let Some(worker) = &runtime.worker
+        {
+            // The end has not got to it yet.
+            worker.close();
+        }
     }
 
     async fn is_paused(&self) -> Result<bool, String> {
@@ -469,8 +530,8 @@ mod tests {
         collections::VecDeque,
         fs::File,
         io::{Read, Seek, Write},
-        sync::{Arc, Mutex, atomic::AtomicBool, mpsc},
-        time::Duration,
+        sync::{Arc, Mutex, OnceLock, atomic::AtomicBool, mpsc},
+        time::{Duration, Instant},
     };
 
     struct Unavailable;
@@ -519,7 +580,7 @@ mod tests {
         let control = Arc::new(Control {
             gate: Admission::default(),
             stop: AtomicBool::new(false),
-            last: AtomicBool::new(false),
+            last: OnceLock::new(),
             status: Mutex::new(Ok(false)),
         });
         control.gate.resume().unwrap();
@@ -604,6 +665,19 @@ mod tests {
         assert!(control.gate.admit().is_some());
     }
 
+    /// Nothing comes after the last copy that would be held up by it.
+    #[test]
+    fn the_last_copy_is_tried_also_right_after_one_that_was_refused() {
+        let control = open_control();
+        let health = Arc::new(Health::default());
+        let refused = || Err(IngestError::Dropped("History queue is full".into()));
+        let sink = Arc::new(Scripted::new([refused()]));
+        control.let_finish(Instant::now() + Duration::from_secs(60));
+        let long = Duration::from_secs(3600);
+        ingest_all(&control, &health, &sink, long, &[b"before", b"last"]);
+        assert_eq!(*sink.stored.lock().unwrap(), [b"last".to_vec()]);
+    }
+
     #[tokio::test]
     async fn uncertain_storage_failure_latches_and_requires_restart() {
         let controller = Controller::new(Arc::new(Unavailable));
@@ -650,7 +724,7 @@ mod tests {
         assert!(controller.is_paused().await.is_err());
         controller.set_paused(true, 65536).await.unwrap();
         assert!(controller.is_paused().await.unwrap());
-        controller.shutdown().await.unwrap();
+        controller.shutdown(Instant::now()).await.unwrap();
         assert!(controller.set_paused(false, 65536).await.is_err());
         assert!(controller.is_paused().await.is_err());
     }
@@ -676,7 +750,7 @@ mod tests {
                 control: Arc::new(Control {
                     gate,
                     stop: AtomicBool::new(false),
-                    last: AtomicBool::new(false),
+                    last: OnceLock::new(),
                     status: Mutex::new(Ok(false)),
                 }),
                 limit: 65536,

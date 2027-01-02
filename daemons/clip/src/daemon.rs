@@ -36,6 +36,9 @@ mod tests;
 /// recorded while they are answered: a program, a compositor or a disk that is slow holds the
 /// capture too.
 const CAPTURE_IS_FIRST: Duration = Duration::from_secs(3);
+/// What is being copied has come by then, or is given up. It is less than the capture has, as
+/// it is written after that.
+const LAST_COPIES_HAVE: Duration = Duration::from_secs(13);
 /// Whoever only asks is refused then.
 const QUESTIONS_HAVE: Duration = Duration::from_secs(3);
 /// Whoever waits for a change is told then that nobody knows how it ends.
@@ -291,7 +294,8 @@ async fn serve(
     let stopping = async {
         ending.told().await;
         let last = ending.after(WORK_HAS + ANSWERS_HAVE);
-        let stopped = timeout_at(last, api.stop_capture()).await;
+        let copies = ending.after(LAST_COPIES_HAVE).into_std();
+        let stopped = timeout_at(last, api.stop_capture(copies)).await;
         let _ = say.send(());
         stopped.unwrap_or_else(|_| {
             Err(BackendError::unavailable(

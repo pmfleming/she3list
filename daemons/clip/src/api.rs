@@ -33,7 +33,7 @@ use uuid::Uuid;
 
 use crate::{
     actions::{self, ClipboardService},
-    backend::BackendResult,
+    backend::{BackendErrorKind, BackendResult},
     owned::{Owned, release_owned, take_owned},
     refusals::{Invalid, Words},
     settings::SettingsManager,
@@ -113,8 +113,9 @@ impl ApiService {
         }
     }
 
-    pub(crate) async fn stop_capture(&self) -> BackendResult<()> {
-        self.settings.stop_capture().await
+    /// What is being copied has until `last`.
+    pub(crate) async fn stop_capture(&self, last: std::time::Instant) -> BackendResult<()> {
+        self.settings.stop_capture(last).await
     }
 
     pub(crate) fn watch_capture(&self) -> watch::Receiver<CaptureState> {
@@ -545,10 +546,20 @@ impl ApiService {
             let mut challenges = self.wipe_challenges.lock().await;
             take_owned(&mut challenges, &params.challenge_id, owner)
         };
-        if challenge.is_none_or(|challenge| challenge.expires <= Instant::now()) {
+        let Some(challenge) = challenge.filter(|it| it.expires > Instant::now()) else {
             return Err(Refused::Said(NotWiped::ChallengeOver));
-        }
-        let capture = self.settings.quiesce().await?;
+        };
+        let capture = match self.settings.quiesce().await {
+            Ok(capture) => capture,
+            Err(error) => {
+                // A daemon that ends has not begun, so the challenge is not used up.
+                if error.kind == BackendErrorKind::Stopping {
+                    let mut challenges = self.wipe_challenges.lock().await;
+                    challenges.insert(params.challenge_id, challenge);
+                }
+                return Err(error.into());
+            }
+        };
         self.actions.clear().await;
         let wiped = self.actions.wipe().await;
         // Also if the wipe did not happen, or left something: the person has switched recording

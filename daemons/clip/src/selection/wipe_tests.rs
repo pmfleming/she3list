@@ -48,7 +48,10 @@ impl Daemon {
         }
     }
     async fn stop(self) {
-        self.capture.shutdown().await.unwrap();
+        self.capture
+            .shutdown(std::time::Instant::now())
+            .await
+            .unwrap();
         self.backend.shutdown().await.unwrap();
     }
     async fn record(&self) {

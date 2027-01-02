@@ -108,7 +108,8 @@ fn the_last_copies_wait_for_their_turn_and_nothing_comes_after_them() {
     server.state.offer(&handle, second, false);
     server.until(|fixture| fixture.state.stalled.is_some());
     let mut second = server.state.stalled.take().unwrap();
-    server.session.control.let_finish();
+    let last = Instant::now() + Duration::from_secs(60);
+    server.session.control.let_finish(last);
     server.send(&[("text/plain", b"too late")], false);
     assert!(server.state.stalled.is_none(), "it was asked for");
     second.write_all(b"second").unwrap();
