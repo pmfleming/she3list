@@ -57,7 +57,7 @@ What the daemon still reads and writes as JSON is not said between its callers a
 
 They print plain text for people; there is no output for programs. With a running daemon they ask it, and without one they do the same work themselves. `--direct` or `NM_DAEMON_DIRECT=1` leaves the daemon out. [All of them](docs/socket.md#commands).
 
-Passwords come on stdin, with `--password-stdin` or `--passphrase-stdin`, and never as an argument. Company networks, editing a profile and showing its secret are only on the socket.
+Passwords come on stdin, with `--password-stdin` or `--passphrase-stdin`, and never as an argument. Company networks, fixed IP settings, editing a profile and showing its secret have no command: they are reached over the socket, as the Wi-Fi panel does.
 
 `nm-daemon debug diagnose` compares what the daemon sees with `nmcli`. `nm-daemon debug logs` asks the running daemon for its log, see [daemon logs](docs/logs.md).
 
@@ -84,7 +84,7 @@ The Nix package installs `share/systemd/user/nm-daemon.service` with `ExecStart=
 
 ## Validation
 
-`src/daemon/session_tests/` talks to the whole daemon over its socket, with the types of `nm-api`: every method and stream, refusals, secrets, operations of other connections, a reader that hangs, and a connection that is lost. Each test runs the daemon in a process of its own, on a private system bus with a made-up NetworkManager. No test touches the NetworkManager, the connections or the buses of the machine. `tests/` has what needs the finished program: its arguments, its log, signals at the start, and a system bus that goes away.
+`src/daemon/session_tests/` talks to the whole daemon over its socket, with the types of `nm-api`: every method and stream, refusals, secrets, operations of other connections, a reader that hangs, and a connection that is lost. Each test runs the daemon in a process of its own, on a private system bus with a made-up NetworkManager. `src/command_line/tests.rs` does the reverse and plays a daemon that fails in the middle of a command. No test touches the NetworkManager, the connections or the buses of the machine. `tests/` has what needs the finished program: its arguments, its log, signals at the start, and a system bus that goes away.
 
 The Nix checks `nm-daemon` and `nm-*` run the tests in a sandbox, and a real NetworkManager in virtual machines. There `nm-test-caller` (`tests/support/vm_caller.rs`), which is in no package, asks the daemon over its socket. Without Nix, install the pinned Rust plus `dbus-daemon`. `just coverage` demands that 40% of the lines are covered; nothing runs it for you.
 
