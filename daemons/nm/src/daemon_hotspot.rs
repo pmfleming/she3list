@@ -150,6 +150,14 @@ mod tests {
                         usize::from(!keeps_profile),
                         keeps_connection || keeps_profile,
                     );
+                    // Whoever stops a hotspot after that is told, and takes it away in the end.
+                    if keeps_profile {
+                        let told = fake.nm.stop_hotspot().map(|stopped| stopped.status);
+                        assert!(told.is_err(), "{told:?}");
+                        fake.state.lock().unwrap().keeps_profiles = false;
+                        fake.nm.stop_hotspot()?;
+                        assert_eq!(fake.state.lock().unwrap().deleted, 1);
+                    }
                     if did != right {
                         wrong.push(format!(
                             "ends by itself: {ends}, connection kept: {keeps_connection}, \

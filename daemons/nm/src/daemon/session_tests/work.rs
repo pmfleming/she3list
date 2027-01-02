@@ -219,6 +219,46 @@ fn a_hotspot_whose_profile_stays_is_not_told_as_stopped() -> Result<()> {
     )
 }
 
+/// The hotspot has ended, and what could not be taken away of it is asked for again as often as
+/// somebody stops it. After that it is forgotten, and a profile that a person saved by then stays.
+#[test]
+fn a_profile_that_was_left_is_taken_away_later() -> Result<()> {
+    session(
+        concat!(
+            module_path!(),
+            "::a_profile_that_was_left_is_taken_away_later"
+        ),
+        with([Outcome::Connected, Outcome::Connected]),
+        async |session| {
+            let mut peer = session.peer().await?;
+            let mut wrong = Vec::new();
+            for is_saved in [false, true] {
+                start_hotspot(&mut peer).await?;
+                (session.state().keeps_profiles, session.state().deleted) = (true, 0);
+                for time in ["first", "second", "third"] {
+                    let told = peer.call::<StopHotspot>(&()).await?;
+                    if told != Err(Refused::Said(Problem::NotAllowed)) {
+                        wrong.push(format!("saved: {is_saved}, {time}: {told:?}"));
+                    }
+                }
+                session.state().keeps_profiles = false;
+                if is_saved {
+                    session.state().persist = None;
+                }
+                for time in ["taken", "forgotten"] {
+                    let told = give::<StopHotspot>(&mut peer, &()).await?.status;
+                    let did = (told, session.state().deleted);
+                    if did != (HotspotStopStatus::Noop, usize::from(!is_saved)) {
+                        wrong.push(format!("saved: {is_saved}, {time}: {did:?}"));
+                    }
+                }
+            }
+            ensure!(wrong.is_empty(), "{wrong:#?}");
+            Ok(())
+        },
+    )
+}
+
 /// A hotspot that a person saved ends and stays saved. What is no hotspot goes on, also when the
 /// device was one a moment ago.
 #[test]

@@ -134,6 +134,7 @@ impl Nm {
         let (Some(active_connection), Some(profile), Some(ssid)) =
             (status.active_connection, status.profile_path, status.ssid)
         else {
+            self.remove_left_hotspots()?;
             return Ok(HotspotStopResult {
                 status: HotspotStopStatus::Noop,
                 message: "No hotspot is running".to_string(),
@@ -426,8 +427,34 @@ impl Nm {
 impl Nm {
     /// Takes the profile of a hotspot away, with its passphrase, if it is one that
     /// `start_hotspot` made. `false`: a person saved it, and it stays. NetworkManager has often
-    /// taken the daemon's own away by now.
+    /// taken the daemon's own away by now. One that could not be taken away is remembered.
     fn remove_own_hotspot(&self, path: &OwnedObjectPath) -> Result<bool> {
+        let removed = self.try_remove_own_hotspot(path);
+        if removed.is_err() {
+            let mut left = self.left_hotspots();
+            if !left.contains(path) {
+                left.push(path.clone());
+            }
+        }
+        removed
+    }
+
+    /// Tries those again that could not be taken away, and forgets what is gone or saved by now.
+    /// Only these paths: among all profiles there can be a hotspot that is just starting.
+    fn remove_left_hotspots(&self) -> Result<()> {
+        let mut tried = Ok(());
+        self.left_hotspots().retain(|path| {
+            let removed = self.try_remove_own_hotspot(path);
+            let stays = removed.is_err();
+            if let Err(error) = removed {
+                tried = Err(error);
+            }
+            stays
+        });
+        tried
+    }
+
+    fn try_remove_own_hotspot(&self, path: &OwnedObjectPath) -> Result<bool> {
         match self.is_own_hotspot(path) {
             Ok(false) => Ok(false),
             Ok(true) => self.ensure_connection_deleted(path.as_str()).map(|()| true),
