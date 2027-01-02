@@ -76,7 +76,7 @@ pub enum NotSaved {
     /// [`StopWarning::Accepted`](crate::building::StopWarning::Accepted). Until then
     /// everything stays as it is.
     BuildRuns,
-    /// The background build could not be stopped. It goes on, and the setting stays on.
+    /// The background build could not be stopped. It goes on, and the setting stays as it was.
     NotStopped,
     /// This person is not the one whose system it is.
     NotYours,

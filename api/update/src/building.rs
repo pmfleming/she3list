@@ -95,7 +95,7 @@ pub enum BuildState {
     Failed { why: String },
     /// It was stopped because the battery became low. It is begun again on mains power.
     BatteryLow,
-    /// The person turned `in_background` off while it ran. It is begun again when they turn
-    /// that on.
+    /// The person turned `in_background` off while it ran, or after it was cut short. It is
+    /// begun again when they turn that on.
     Stopped,
 }

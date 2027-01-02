@@ -9,7 +9,11 @@ use std::{
     time::Duration,
 };
 
-pub const ENOUGH: u32 = 1;
+/// The words of UPower for the level of a battery: it says "none" of one that is well, and also
+/// where there is no battery.
+pub const UNKNOWN: u32 = 0;
+pub const NONE: u32 = 1;
+pub const ENOUGH: u32 = NONE;
 pub const LOW: u32 = 3;
 const NAME: &str = "org.freedesktop.UPower";
 const DEVICE: &str = "/org/freedesktop/UPower/devices/DisplayDevice";

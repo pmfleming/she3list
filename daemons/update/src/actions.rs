@@ -29,7 +29,7 @@ use update_api::{
     building::{BuildSettings, PowerWarning},
     params::Action,
     pending::valid_plan,
-    refusals::NotStarted,
+    refusals::{NotStarted, WhyNot},
 };
 
 /// The units that an action starts. An update has a unit for each plan.
@@ -86,7 +86,11 @@ pub async fn begin(config: &Config, runner: &Runner, action: &Action) -> Result<
         Action::Recover => {
             idle(config)?;
             // The unit takes both locks again; this only answers promptly.
-            if !update::recovery_pending(config)? {
+            let pending = update::recovery_pending(config).map_err(|error| {
+                let why = NotStarted::Blocked(WhyNot::NeedsRecovery);
+                say(why, format!("{error:#}"))
+            })?;
+            if !pending {
                 let text = "No interrupted deployment needs recovery";
                 return Err(say(NotStarted::NothingToRecover, text));
             }

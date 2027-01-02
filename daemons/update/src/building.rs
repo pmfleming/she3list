@@ -3,11 +3,14 @@ use crate::{
     battery,
     config::Config,
     fs,
-    process::{CommandFailure, Runner},
+    job::now,
+    process::{CommandFailure, Interruption, Runner},
 };
 use anyhow::{Context, Result, ensure};
 use nix::fcntl::Flock;
-use shelllist_daemon_tokio::frames::say;
+use shelllist_daemon_core::socket::{Refused, Unknown};
+use shelllist_daemon_tokio::frames::{refuse, say};
+use shelllist_update_store::public::{self, background, keep_background};
 use std::{
     fs::File,
     sync::atomic::{AtomicBool, Ordering},
@@ -15,7 +18,8 @@ use std::{
 };
 use update_api::{
     building::{
-        Battery, BuildChange, BuildSettings, BuildsSaved, Power, PowerWarning, StopWarning,
+        BackgroundBuild, Battery, BuildChange, BuildSettings, BuildState, BuildsSaved, Power,
+        PowerWarning, StopWarning,
     },
     refusals::NotSaved,
 };
@@ -128,12 +132,12 @@ pub fn tell(silent: Option<&anyhow::Error>) {
 
 /// What the person has chosen. Until somebody has, both are off.
 pub fn chosen(config: &Config) -> Result<BuildSettings> {
-    let chosen = shelllist_update_store::public::builds(&config.ledger())?;
+    let chosen = public::builds(&config.ledger())?;
     Ok(chosen.unwrap_or_default())
 }
 
 pub fn choose(config: &Config, chosen: BuildSettings) -> Result<BuildSettings> {
-    shelllist_update_store::public::choose_builds(&config.ledger(), chosen)?;
+    public::choose_builds(&config.ledger(), chosen)?;
     self::chosen(config)
 }
 
@@ -179,8 +183,11 @@ pub async fn begins(config: &Config) -> Result<Option<Flock<File>>> {
 }
 
 /// Keeps what the person wants from now on. To turn building in the background off stops the
-/// build that runs, and needs a warning first. An update that a person began is another thing:
-/// it holds nothing that is looked at here.
+/// build that runs, and needs a warning first. Where systemd does not take the stop, everything
+/// is as it was before. Where this is told to end in the middle of it, systemd may have taken it:
+/// then nobody knows, the setting stays off, and whoever asks again stops what is left.
+///
+/// An update that a person began is another thing: it holds nothing that is looked at here.
 pub async fn change(config: &Config, runner: &Runner, change: BuildChange) -> Result<BuildsSaved> {
     let (decides, before, saved) = {
         let config = config.clone();
@@ -189,9 +196,15 @@ pub async fn change(config: &Config, runner: &Runner, change: BuildChange) -> Re
     if saved.stops
         && let Err(error) = runner.run("systemctl", &["--no-block", "stop", UNIT]).await
     {
+        if error.is::<Interruption>() {
+            let text = format!("nobody knows whether the build ends: {error:#}");
+            tracing::warn!(error = text, "building in the background is off");
+            let refused = Refused::<NotSaved>::Unknown(Unknown::Unconfirmed);
+            return Err(refuse(refused, text));
+        }
         choose(config, before)?;
         let text = format!("the build goes on: {error:#}");
-        tracing::warn!(error = text, "building in the background stays on");
+        tracing::warn!(error = text, "building in the background stays as it was");
         return Err(say(NotSaved::NotStopped, text));
     }
     drop(decides);
@@ -217,7 +230,33 @@ fn keep(config: &Config, change: BuildChange) -> Result<(Flock<File>, BuildSetti
         return Err(say(NotSaved::BuildRuns, text));
     }
     let settings = choose(config, change.settings)?;
+    if !settings.in_background && !stops {
+        // The setting is saved all the same.
+        gone(config).unwrap_or_else(|error| {
+            let error = format!("{error:#}");
+            tracing::warn!(error, "what became of the last build is not written down");
+        });
+    }
     Ok((decides, before, BuildsSaved { settings, stops }))
+}
+
+/// Where no build runs, one that is written down as begun was killed, or went with the power of
+/// the computer. Nothing begins it again while the setting is off, so it is stopped. Only who
+/// decides may ask this: no build begins meanwhile.
+fn gone(config: &Config) -> Result<()> {
+    let ledger = config.ledger();
+    match background(&ledger)? {
+        Some(build) if build.state == BuildState::Begun => {
+            let (state, since) = (BuildState::Stopped, now());
+            let build = BackgroundBuild {
+                state,
+                since,
+                ..build
+            };
+            keep_background(&ledger, Some(&build))
+        }
+        _ => Ok(()),
+    }
 }
 
 /// The unit that builds what is pending. It is started whenever there could be something to

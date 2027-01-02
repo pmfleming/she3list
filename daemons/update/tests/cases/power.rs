@@ -3,7 +3,7 @@
 use super::update::{approved, background, begin, choose, on_mains, plan};
 use crate::common::{
     journal::{Running, times},
-    upower::{ENOUGH, LOW, UPower},
+    upower::{ENOUGH, LOW, NONE, UNKNOWN, UPower},
     wait_for,
 };
 use shelllist_daemon_core::socket::Refused;
@@ -53,6 +53,52 @@ async fn a_press_is_warned_where_upower_does_not_answer_and_goes_on_after_it() {
         }
         press(NotShown).await.unwrap();
     }
+}
+
+/// UPower is there, and says itself that it does not know: that is no answer.
+#[tokio::test]
+async fn a_battery_that_upower_does_not_know_is_as_good_as_no_answer() {
+    let mut f = approved().await;
+    let upower = UPower::play(&mut f, UNKNOWN).await;
+    f.effect("systemctl", "systemctl");
+    let plan = plan(&f);
+    let calls = f.calls().len();
+    let warning = PowerWarning::NotShown;
+    let refused = begin(
+        &f,
+        Action::Update {
+            plan: plan.clone(),
+            warning,
+        },
+    )
+    .await;
+    let power = Power::Unknown;
+    assert_eq!(
+        refused,
+        Err(Refused::Said(NotStarted::NotOnMains { power }))
+    );
+    choose(&f, true, false);
+    let mut waiting = Running::build_pending(&f);
+    waiting.says(COUNTS).await;
+    assert_eq!(f.calls().len(), calls, "something was begun");
+    upower.goes().await;
+    upower.becomes(ENOUGH).await;
+    upower.comes().await;
+    waiting.ends().await;
+    assert_eq!(background(&f), Some((plan, BuildState::Built)));
+}
+
+/// For a computer that has none UPower says "none" of all batteries together, and the kernel
+/// says mains power. It builds by itself, and nothing waits and nobody is warned.
+#[tokio::test]
+async fn a_computer_without_a_battery_builds_by_itself() {
+    let mut f = approved().await;
+    let _upower = UPower::play(&mut f, NONE).await;
+    choose(&f, true, false);
+    let id = plan(&f);
+    let said = Running::build_pending(&f).ends().await;
+    assert_eq!(background(&f), Some((id, BuildState::Built)));
+    assert_eq!(times(&said, COUNTS), 0, "{said:#?}");
 }
 
 /// The build that nobody has pressed for waits as it does on battery, and begins when it is

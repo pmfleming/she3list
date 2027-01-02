@@ -6,8 +6,11 @@ use super::{
     update::{background, build_ahead, choose, on_mains, plan},
 };
 use crate::common::{Fixture, journal::Running, wait_for};
-use shelllist_daemon_core::{blocking_caller::NoAnswer, socket::Refused};
-use std::time::Duration;
+use shelllist_daemon_core::{
+    blocking_caller::NoAnswer,
+    socket::{Refused, Unknown},
+};
+use std::{process::Child, thread::JoinHandle, time::Duration};
 use update_api::{
     UpdatePolicy,
     building::{BuildChange, BuildSettings, BuildState, BuildsSaved, StopWarning},
@@ -26,22 +29,53 @@ const OFF: BuildSettings = BuildSettings {
     on_battery: false,
 };
 
+type Answered = Result<BuildsSaved, NoAnswer<NotSaved>>;
+
+/// Somebody asks root for this from now on. Root's program is theirs alone.
+fn ask(
+    f: &Fixture,
+    settings: BuildSettings,
+    warning: StopWarning,
+) -> (Child, JoinHandle<Answered>) {
+    let (stream, child) = start(f, POLICY);
+    let change = BuildChange { settings, warning };
+    let asked =
+        std::thread::spawn(move || over(UpdatePolicy, stream).call::<SetBuilds>(&change, PATIENCE));
+    (child, asked)
+}
+
 /// What root answers who wants this from now on.
 fn set(
     f: &Fixture,
     settings: BuildSettings,
     warning: StopWarning,
 ) -> Result<BuildsSaved, NotSaved> {
-    let (stream, child) = start(f, POLICY);
-    let mut root = over(UpdatePolicy, stream);
-    let change = BuildChange { settings, warning };
-    let answer = root.call::<SetBuilds>(&change, PATIENCE);
-    drop(root);
+    let (child, asked) = ask(f, settings, warning);
+    let answer = asked.join().unwrap();
     ends(child);
     answer.map_err(|why| match why {
         NoAnswer::Refused(Refused::Said(why)) => why,
         why => panic!("it was not refused in words: {why}"),
     })
+}
+
+/// Root's program is told to end, as systemd does when its time is over. It says that nobody
+/// knows what has become of the question, and ends well.
+fn is_cut_short((child, asked): (Child, JoinHandle<Answered>)) {
+    let pid = nix::unistd::Pid::from_raw(i32::try_from(child.id()).unwrap());
+    nix::sys::signal::kill(pid, nix::sys::signal::Signal::SIGTERM).unwrap();
+    let answer = asked.join().unwrap().unwrap_err();
+    let unconfirmed = NoAnswer::Refused(Refused::Unknown(Unknown::Unconfirmed));
+    assert_eq!(answer, unconfirmed);
+    ends(child);
+}
+
+async fn until(what: &str, mut is_so: impl FnMut() -> bool) {
+    let end = tokio::time::Instant::now() + PATIENCE;
+    while !is_so() {
+        assert!(tokio::time::Instant::now() < end, "{what} does not come");
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
 }
 
 fn saved(settings: BuildSettings, stops: bool) -> Result<BuildsSaved, NotSaved> {
@@ -184,6 +218,111 @@ async fn a_build_that_still_runs_when_it_is_off_already_is_stopped_by_asking_aga
     build.is_told_to_end();
     assert_eq!(build.end().await.0.code(), Some(143));
     assert_eq!(background(&f), Some((id, BuildState::Stopped)));
+}
+
+/// systemd may have taken the stop when root's program is told to end in the middle of it. So
+/// the setting stays as the person wants it, and whoever asks again stops what is left.
+#[tokio::test]
+async fn a_stop_that_is_cut_short_leaves_it_off_and_is_asked_for_again() {
+    let (f, _upower, build) = building_by_itself().await;
+    let id = plan(&f);
+    f.mark("hold-systemctl");
+    let asked = ask(&f, OFF, StopWarning::Accepted);
+    until("the stop", || told(&f, "stop") == 1).await;
+    is_cut_short(asked);
+    assert_eq!(now(&f), OFF);
+    std::fs::remove_file(f.root().join("hold-systemctl")).unwrap();
+    assert_eq!(set(&f, OFF, StopWarning::NotShown), saved(OFF, true));
+    assert_eq!(told(&f, "stop"), 2);
+    build.is_told_to_end();
+    assert_eq!(build.end().await.0.code(), Some(143));
+    assert_eq!(background(&f), Some((id, BuildState::Stopped)));
+}
+
+/// The same where it is told to end before it has come to the stop.
+#[tokio::test]
+async fn a_change_that_is_cut_short_before_the_stop_leaves_it_off_too() {
+    let (f, _upower, build) = building_by_itself().await;
+    let decides = building::decide(&f.config, PATIENCE).unwrap();
+    let (child, asked) = ask(&f, OFF, StopWarning::Accepted);
+    // It waits for its turn to decide by then.
+    std::thread::sleep(Duration::from_millis(300));
+    let pid = nix::unistd::Pid::from_raw(i32::try_from(child.id()).unwrap());
+    nix::sys::signal::kill(pid, nix::sys::signal::Signal::SIGTERM).unwrap();
+    std::thread::sleep(Duration::from_millis(100));
+    drop(decides);
+    is_cut_short((child, asked));
+    assert_eq!((now(&f), told(&f, "stop")), (OFF, 0));
+    assert_eq!(set(&f, OFF, StopWarning::NotShown), saved(OFF, true));
+    f.mark("release-build");
+    build.ends().await;
+}
+
+/// A build that was killed, or that went with the power of the computer, is "begun" for ever
+/// where nothing begins it again. Whoever asks for it to be off ends that.
+#[tokio::test]
+async fn a_build_that_is_gone_is_not_begun_any_more_when_it_is_off() {
+    let (f, _upower, mut build) = building_by_itself().await;
+    let id = plan(&f);
+    build.child.kill().unwrap();
+    build.child.wait().unwrap();
+    assert_eq!(background(&f), Some((id.clone(), BuildState::Begun)));
+    assert_eq!(set(&f, OFF, StopWarning::NotShown), saved(OFF, false));
+    assert_eq!(background(&f), Some((id.clone(), BuildState::Stopped)));
+    // And it is built when it is on again.
+    f.mark("release-build");
+    assert_eq!(set(&f, ON, StopWarning::NotShown), saved(ON, false));
+    build_ahead(&f).await.unwrap();
+    assert_eq!(background(&f), Some((id, BuildState::Built)));
+}
+
+/// The person thinks better of it while the build ends. systemd starts the unit when it has
+/// ended, and it builds what was given up.
+#[tokio::test]
+async fn it_is_turned_on_again_while_the_build_is_being_stopped() {
+    use StopWarning::{Accepted, NotShown};
+    let (f, _upower, mut build) = building_by_itself().await;
+    let id = plan(&f);
+    assert_eq!(set(&f, OFF, Accepted), saved(OFF, true));
+    build.is_told_to_end();
+    build.says("finishing cleanup before exit").await;
+    assert_eq!(set(&f, ON, NotShown), saved(ON, false));
+    assert!(
+        build.child.try_wait().unwrap().is_none(),
+        "it has ended by now"
+    );
+    assert_eq!(f.calls().last().unwrap(), &["--no-block", "start", UNIT]);
+    assert_eq!(build.end().await.0.code(), Some(143));
+    // Nobody wants it stopped any more, so nobody says that.
+    assert_eq!(background(&f), Some((id.clone(), BuildState::Begun)));
+    f.mark("release-build");
+    build_ahead(&f).await.unwrap();
+    assert_eq!(background(&f), Some((id, BuildState::Built)));
+}
+
+/// One after the other: the second finds it off with the build still ending, and that is no
+/// reason for a warning and none to say that nothing was stopped.
+#[tokio::test]
+async fn two_who_turn_it_off_at_once_are_both_told_the_truth() {
+    let (f, _upower, build) = building_by_itself().await;
+    let decides = building::decide(&f.config, PATIENCE).unwrap();
+    let both = [(); 2].map(|()| ask(&f, OFF, StopWarning::Accepted));
+    std::thread::sleep(Duration::from_millis(200));
+    drop(decides);
+    for (child, asked) in both {
+        let answer = asked.join().unwrap();
+        assert_eq!(
+            answer,
+            Ok(BuildsSaved {
+                settings: OFF,
+                stops: true
+            })
+        );
+        ends(child);
+    }
+    assert_eq!((now(&f), told(&f, "stop")), (OFF, 2));
+    f.mark("release-build");
+    build.ends().await;
 }
 
 /// The look and the word are one: whoever comes second finds what the first has decided.
