@@ -245,13 +245,16 @@
           clip = shell {
             inherit pkgs;
             extraPackages = with pkgs; [
+              bubblewrap
               ghostty
               grim
               hyprland
+              labwc
               quickshell
               packages.clip-imageEditor
               wayland-utils
               wl-clipboard
+              wtype
             ];
           };
         };

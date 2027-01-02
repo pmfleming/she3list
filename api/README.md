@@ -4,16 +4,15 @@ One crate for each daemon with everything that is said on its socket: requests, 
 and events as Rust types. The daemon writes with them and its callers read with them, so
 a change on one side does not compile until the other follows.
 
-**`app`, `nm`, `storage` and `update` are on the binary socket**, where nothing is JSON. `app` is the
-pattern for all, `nm` shows a large protocol with secrets and prompts, `storage` is the
-smallest one, and `update` shows a daemon that also talks to programs of root.
+**`app`, `clip`, `nm`, `storage` and `update` are on the binary socket**, where nothing is JSON.
+`app` is the pattern for all, `clip` shows large content, secrets and many refusals, `nm` a large
+protocol with secrets and prompts, `storage` is the smallest one, and `update` shows a daemon that
+also talks to programs of root.
 [How to move a daemon there](../framework/docs/move-to-the-socket.md) has the steps. The
 others still speak lines of JSON, and most of this file is about them, until the last has
 moved. Nothing new begins with it.
 
-Of the others, `clip` is the example for a daemon with large content and with replies that
-are more than one field; `bar` shows it for a large protocol that is older than its
-types.
+Of the others, `bar` is the example for a large protocol that is older than its types.
 
 | Folder | Crate | Daemon |
 |---|---|---|
@@ -27,7 +26,7 @@ types.
 
 The folder is called like the folder of the daemon, the crate `<folder>-api`. That is
 also the name in the opening of the socket, and the protocol name in lines of JSON, such as
-`"protocol":"clip-api"`. `api/default.nix`
+`"protocol":"nm-api"`. `api/default.nix`
 finds the folders by itself and makes a check of each.
 
 ## What goes in
@@ -62,15 +61,15 @@ policy and example, and makes from them:
 * for each method, which daemon answers it (`CallTo`), so that a connection to another one
   cannot be asked it.
 
-**The daemon is a type.** `pub struct ClipDaemon;` with `impl Target for ClipDaemon` in `lib.rs`
-says the protocol and the socket, and `daemons: [crate::ClipDaemon];` at the head of
+**The daemon is a type.** `pub struct NmDaemon;` with `impl Target for NmDaemon` in `lib.rs`
+says the protocol and the socket, and `daemons: [crate::NmDaemon];` at the head of
 `declare_api!` whose methods follow. A caller connects with it:
-`client::Options::session(ClipDaemon)?`. When several daemons share a protocol, each has a type of its own; `api/bar` does it, and its `bar.snapshot`, which all
+`client::Options::session(NmDaemon)?`. When several daemons share a protocol, each has a type of its own; `api/bar` does it, and its `bar.snapshot`, which all
 five answer, names all five. `ClientMessage::call` and `read_result` know no connection and
 take any method; a daemon is not concerned at all.
 
 The result of a method is the field `response_key` of the reply. When a reply says more
-beside that field, such as `clipboard.history.query`, the declaration says
+beside that field, such as `activity.refresh`, the declaration says
 `whole_body: true` after `response_key`, and the result is the type of the whole body.
 With it, `response_key` can be left out when the reply has no such field. New methods
 should not need it.
@@ -94,7 +93,7 @@ has one in each module, and a list of the modules in `lib.rs`.
   signals and calls `run`. The signals come **before** `run`: a daemon that answers on the bus
   can be told to stop at once.
 * `tests/session/in_process.rs` starts and stops the daemon without its binary.
-  In `clip` and `bt` it is `tests/in_process` or `tests/in_process.rs`.
+  In `bt` it is `tests/in_process`.
 
 Each daemon is still a process of its own. To put two into one process, look first at
 what belongs to a process and not to a daemon: the environment, signals, logging, and in
@@ -173,7 +172,7 @@ packages in one call, so the same crate could write another text in the user int
 * The tests of an api crate switch the feature **on** (a dev-dependency), and one
   test fails if it is off. The tests of the daemon run **without** it. Both compare the
   same frozen file.
-* Therefore never test both in one call: `cargo test -p clip-api -p clip-daemon` gives the
+* Therefore never test both in one call: `cargo test -p nm-api -p nm-daemon` gives the
   feature to the daemon too, and proves less. The same goes for a pattern like `bar-*`,
   which matches `bar-api`.
 * A type written directly with `serde_json::to_string` has its fields as declared, with

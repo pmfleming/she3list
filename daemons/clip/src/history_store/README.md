@@ -17,10 +17,8 @@ and a log or contents without a database are refused as damaged and left as they
 byte for byte, also in layouts 1 and 2. The daemon then runs without a history. A history
 that has only lost its limits, or has some out of range, gets the default ones, which remove
 nothing until something is recorded.
-For anything else, `export-history` writes an engine-independent JSON Lines
-archive (0600, never overwriting), `reset-store` moves the store aside without
-deleting it (a later wipe does), and `import-history` re-adds an archive under the current retention
-policy. All three take the owner lock, so they refuse while the daemon runs.
+For anything else, `reset-store` moves the store aside without deleting it (a later wipe
+does). It takes the owner lock, so it refuses while the daemon runs. There is no archive.
 Valid newly committed WAL is recovered on restart; capture
 admission always starts closed.
 

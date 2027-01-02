@@ -107,7 +107,7 @@ fn main() -> Result<()> {
         let bytes = vec![0x81; mib * 1024 * 1024];
         let start = Instant::now();
         let entry = store.insert("application/octet-stream", &bytes)?;
-        ensure!(store.get(&entry.id, Some(entry.revision))?.bytes == bytes);
+        ensure!(store.get(&entry.id, Some(entry.revision))?.bytes() == bytes);
         println!(
             "payload_mib={mib} commit_read_ms={}",
             start.elapsed().as_millis()

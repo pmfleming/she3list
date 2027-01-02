@@ -10,17 +10,16 @@ use crate::{
     wayland_test_server::{Listening, ONLY_ONE, is_the_only_one},
 };
 use clip_api::{
-    Call,
-    methods::{GetSettings, HistoryQuery, SetPaused, WipeCommit, WipePrepare},
+    model::Settings,
     params::{PauseParams, QueryParams, WipeParams},
 };
-use serde_json::json;
+use shelllist_daemon_core::socket::Secret;
 use std::{path::Path, process::Command, sync::Arc, time::Duration};
 
 /// Ends a hung test; nothing waits for this long.
 const DEADLINE: Duration = Duration::from_secs(30);
 
-/// Everything of the daemon but its bus and its socket.
+/// Everything of the daemon but its socket.
 struct Daemon {
     api: ApiService,
     backend: Arc<HistoryBackend>,
@@ -52,25 +51,17 @@ impl Daemon {
         self.capture.shutdown().await.unwrap();
         self.backend.shutdown().await.unwrap();
     }
-    async fn ask<C: Call>(&self, params: &C::Params) -> C::Result
-    where
-        C::Params: serde::Serialize,
-        C::Result: serde::de::DeserializeOwned,
-    {
-        let answer = self.api.ask::<C>("a", params).await;
-        answer.unwrap_or_else(|error| panic!("{}: {error:?}", C::NAME))
-    }
     async fn record(&self) {
         let on = PauseParams {
             paused: false,
             private_mode: false,
         };
-        assert!(!self.ask::<SetPaused>(&on).await.capture.paused);
+        assert!(!self.api.set_paused(on).await.unwrap().paused);
     }
     async fn entries(&self) -> Vec<String> {
-        let page = self.ask::<HistoryQuery>(&QueryParams::default()).await;
-        let entries = page.history.entries.into_iter();
-        entries.map(|it| it.preview.to_string()).collect()
+        let page = self.api.history_query(QueryParams::default(), "a").await;
+        let entries = page.unwrap().entries.into_iter();
+        entries.map(|it| it.preview).collect()
     }
     async fn recorded(&self, expected: &[&str]) {
         until(&format!("{expected:?} recorded"), async || {
@@ -80,12 +71,12 @@ impl Daemon {
     }
     /// The warning of the answer.
     async fn wipe(&self) -> Option<String> {
-        let challenge = self.ask::<WipePrepare>(&json!({})).await;
+        let challenge = self.api.wipe_prepare("a").await;
         let commit = WipeParams {
             challenge_id: challenge.id,
             response: clip_api::WIPE.into(),
         };
-        self.ask::<WipeCommit>(&commit).await.result.warning
+        self.api.wipe_commit(commit, "a").await.unwrap().warning
     }
 }
 
@@ -168,7 +159,7 @@ async fn started_again(socket: &Path) {
     for _ in 0..2 {
         let daemon = Daemon::start(folder).await;
         // It is ready, so it has seen what is there.
-        let settings = daemon.ask::<GetSettings>(&json!({})).await;
+        let settings: Settings = daemon.api.get_settings().await.unwrap();
         assert_eq!(settings.capture.paused, Some(false));
         assert_eq!(daemon.entries().await, [""; 0]);
         assert!(screen.pastable().is_some());
@@ -204,16 +195,20 @@ async fn wiped(socket: &Path) {
     assert!(screen.pastable().is_some());
 
     // The daemon has the clipboard itself.
-    let mine = daemon
-        .backend
-        .publish("text/plain", b"of the daemon".to_vec(), 1024);
+    let mine = daemon.backend.publish(
+        "text/plain",
+        crate::selection::secret(b"of the daemon"),
+        1024,
+    );
     mine.await.unwrap();
     daemon.recorded(&["of the daemon", "after the wipe"]).await;
     assert_eq!(daemon.wipe().await, None);
     assert_eq!(screen.pastable(), None);
 
     // Also with what is never recorded, whose bytes the daemon then forgets.
-    let secret = daemon.backend.publish_sensitive("made-up secret".into(), 0);
+    let secret = daemon
+        .backend
+        .publish_sensitive(Secret::new("made-up secret".into()), 0);
     secret.await.unwrap();
     assert!(screen.pastable().is_some());
     assert_eq!(daemon.wipe().await, None);

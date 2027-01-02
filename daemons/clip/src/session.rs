@@ -3,22 +3,29 @@ use std::{
     time::{Duration, Instant},
 };
 
-use clip_api::replies::Session as SessionView;
+use clip_api::{
+    model::{Session as SessionView, SessionState},
+    refusals::NoSession,
+};
 use serde::Deserialize;
 use tokio::{process::Command, sync::Mutex, time::sleep};
 use uuid::Uuid;
 
-use crate::owned::{Owned, lease_owners, release_owned, take_owned};
+use crate::{
+    owned::{Owned, release_owned, take_owned},
+    program,
+};
 
 const SESSION_TTL: Duration = Duration::from_secs(300);
-const ACTIVE_TARGET_TIMEOUT: Duration = Duration::from_millis(200);
+/// The window of the picker waits for it. Without an answer nothing is pasted by itself.
+const ACTIVE_TARGET_TIMEOUT: Duration = Duration::from_secs(1);
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(3);
 const SESSION_TTL_MS: u64 = 300_000;
 
 #[derive(Debug)]
 struct Session {
     target: Option<Target>,
-    owner: Option<String>,
+    owner: String,
     expires: Instant,
     paste_pending: bool,
     hidden: bool,
@@ -26,8 +33,8 @@ struct Session {
 }
 
 impl Owned for Session {
-    fn owner(&self) -> Option<&str> {
-        self.owner.as_deref()
+    fn owner(&self) -> &str {
+        &self.owner
     }
 }
 
@@ -52,7 +59,7 @@ pub struct SessionManager {
 }
 
 impl SessionManager {
-    pub async fn begin(&self, owner: Option<&str>) -> SessionView {
+    pub async fn begin(&self, owner: &str) -> SessionView {
         self.remove_expired().await;
         let id = format!("session-{}", Uuid::new_v4());
         let target = active_target().await;
@@ -61,39 +68,35 @@ impl SessionManager {
             id.clone(),
             Session {
                 target,
-                owner: owner.map(str::to_owned),
+                owner: owner.to_owned(),
                 expires: Instant::now() + SESSION_TTL,
                 paste_pending: false,
                 hidden: false,
                 paste_task: None,
             },
         );
-        view(id, target_available, "active")
+        view(id, target_available, SessionState::Active)
     }
 
     async fn with_session<T>(
         &self,
         id: &str,
-        owner: Option<&str>,
+        owner: &str,
         use_session: impl FnOnce(&mut Session) -> T,
-    ) -> Result<T, &'static str> {
+    ) -> Result<T, NoSession> {
         let mut sessions = self.sessions.lock().await;
         let session = sessions
             .get_mut(id)
-            .filter(|session| session.owner.as_deref() == owner && !session.hidden)
-            .ok_or("Paste session is unknown or expired")?;
+            .filter(|session| session.owner == owner && !session.hidden)
+            .ok_or(NoSession::NotKnown)?;
         if session.expires <= Instant::now() {
             sessions.remove(id);
-            return Err("Paste session expired");
+            return Err(NoSession::NotKnown);
         }
         Ok(use_session(session))
     }
 
-    pub async fn validate_paste(
-        &self,
-        id: &str,
-        owner: Option<&str>,
-    ) -> Result<bool, &'static str> {
+    pub async fn validate_paste(&self, id: &str, owner: &str) -> Result<bool, NoSession> {
         self.with_session(id, owner, |session| session.target.is_some())
             .await
     }
@@ -101,7 +104,7 @@ impl SessionManager {
     /// Arm automatic paste only after the requested clipboard publication has
     /// succeeded. A session that disappears in the meantime degrades safely to
     /// copy-only behavior.
-    pub async fn arm_paste(&self, id: &str, owner: Option<&str>) -> bool {
+    pub async fn arm_paste(&self, id: &str, owner: &str) -> bool {
         self.with_session(id, owner, |session| {
             session.paste_pending = session.target.is_some();
             session.paste_pending
@@ -110,7 +113,7 @@ impl SessionManager {
         .unwrap_or(false)
     }
 
-    pub async fn hidden(&self, id: &str, owner: Option<&str>) -> Result<SessionView, &'static str> {
+    pub async fn hidden(&self, id: &str, owner: &str) -> Result<SessionView, NoSession> {
         self.hide_with(id, owner, |target| tokio::spawn(paste_after_hidden(target)))
             .await
     }
@@ -118,9 +121,9 @@ impl SessionManager {
     async fn hide_with(
         &self,
         id: &str,
-        owner: Option<&str>,
+        owner: &str,
         paste: impl FnOnce(Target) -> tokio::task::JoinHandle<()>,
-    ) -> Result<SessionView, &'static str> {
+    ) -> Result<SessionView, NoSession> {
         self.with_session(id, owner, |session| {
             // Keep the delayed task owned until it finishes or its owner releases
             // the session. Repeated hidden acknowledgements must never replay it.
@@ -130,58 +133,57 @@ impl SessionManager {
             {
                 session.paste_task = Some(paste(target));
             }
-            view(id.into(), session.target.is_some(), "hidden")
+            view(id.into(), session.target.is_some(), SessionState::Hidden)
         })
         .await
     }
 
     /// Observe dispatch completion without arming, replaying or taking ownership
     /// of the task. The caller must stay connected; end/owner loss still aborts it.
-    pub async fn wait(&self, id: &str, owner: Option<&str>) -> Result<SessionView, &'static str> {
+    pub async fn wait(&self, id: &str, owner: &str) -> Result<SessionView, NoSession> {
         loop {
             {
                 let sessions = self.sessions.lock().await;
                 let session = sessions
                     .get(id)
-                    .filter(|session| session.owner.as_deref() == owner && session.hidden)
-                    .ok_or("Hidden paste session is unknown or cancelled")?;
+                    .filter(|session| session.owner == owner && session.hidden)
+                    .ok_or(NoSession::NotKnown)?;
                 if session.expires <= Instant::now() {
-                    return Err("Paste session expired");
+                    return Err(NoSession::NotKnown);
                 }
                 if session
                     .paste_task
                     .as_ref()
                     .is_none_or(|task| task.is_finished())
                 {
-                    return Ok(view(id.into(), session.target.is_some(), "finished"));
+                    return Ok(view(
+                        id.into(),
+                        session.target.is_some(),
+                        SessionState::Finished,
+                    ));
                 }
             }
             sleep(Duration::from_millis(20)).await;
         }
     }
 
-    pub async fn end(&self, id: &str, owner: Option<&str>) -> SessionView {
+    pub async fn end(&self, id: &str, owner: &str) -> SessionView {
         let available = take_owned(&mut *self.sessions.lock().await, id, owner)
             .is_some_and(|session| session.target.is_some());
-        view(id.into(), available, "ended")
+        view(id.into(), available, SessionState::Ended)
     }
 
     pub(crate) async fn release_owner(&self, owner: &str) {
         release_owned(&mut *self.sessions.lock().await, owner);
     }
 
-    pub(crate) async fn owners(&self) -> Vec<String> {
-        self.remove_expired().await;
-        lease_owners(&*self.sessions.lock().await).collect()
-    }
-
     #[cfg(test)]
     pub(crate) async fn test_target(&self) -> String {
-        self.test_target_owned(None).await
+        self.test_target_owned("made-up").await
     }
 
     #[cfg(test)]
-    pub(crate) async fn test_target_owned(&self, owner: Option<&str>) -> String {
+    pub(crate) async fn test_target_owned(&self, owner: &str) -> String {
         let id = format!("targeted-{}", Uuid::new_v4());
         self.sessions.lock().await.insert(
             id.clone(),
@@ -190,7 +192,7 @@ impl SessionManager {
                     address: "0x123".into(),
                     class: "firefox".into(),
                 }),
-                owner: owner.map(str::to_owned),
+                owner: owner.to_owned(),
                 expires: Instant::now() + Duration::from_secs(30),
                 paste_pending: false,
                 hidden: false,
@@ -215,23 +217,21 @@ impl SessionManager {
     }
 }
 
-fn view(id: String, target_available: bool, state: &'static str) -> SessionView {
+fn view(id: String, target_available: bool, state: SessionState) -> SessionView {
     SessionView {
         id,
         target_available,
-        paste_mode: if target_available {
-            "copy-paste"
-        } else {
-            "copy-only"
-        }
-        .into(),
         expires_in_ms: SESSION_TTL_MS,
-        state: state.into(),
+        state,
     }
 }
 
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the answers of Hyprland are JSON"
+)]
 async fn active_target() -> Option<Target> {
-    let mut command = Command::new("hyprctl");
+    let mut command = program::command("hyprctl");
     command.args(["-j", "activewindow"]).kill_on_drop(true);
     let output = tokio::time::timeout(ACTIVE_TARGET_TIMEOUT, command.output())
         .await
@@ -259,23 +259,30 @@ async fn command_output(command: &mut Command) -> std::io::Result<std::process::
 }
 
 async fn hyprland_dispatch(lua: &str, legacy_dispatcher: &str, legacy_argument: &str) -> bool {
-    if dispatch_succeeded(command_output(Command::new("hyprctl").args(["dispatch", lua])).await) {
+    let Err(answer) = dispatched(&[lua]).await else {
         return true;
-    }
-    dispatch_succeeded(
-        command_output(Command::new("hyprctl").args([
-            "dispatch",
-            legacy_dispatcher,
-            legacy_argument,
-        ]))
-        .await,
-    )
+    };
+    let Err(legacy_answer) = dispatched(&[legacy_dispatcher, legacy_argument]).await else {
+        return true;
+    };
+    tracing::warn!(
+        answer,
+        legacy_answer,
+        "Hyprland did not do {legacy_dispatcher}"
+    );
+    false
 }
 
-fn dispatch_succeeded(output: std::io::Result<std::process::Output>) -> bool {
-    output.is_ok_and(|value| {
-        value.status.success() && String::from_utf8_lossy(&value.stdout).trim() == "ok"
-    })
+/// What Hyprland said instead of doing it.
+async fn dispatched(arguments: &[&str]) -> Result<(), String> {
+    let mut command = program::command("hyprctl");
+    let output = command_output(command.arg("dispatch").args(arguments)).await;
+    let output = output.map_err(|error| error.to_string())?;
+    let answer = String::from_utf8_lossy(&output.stdout);
+    match answer.trim() {
+        "ok" if output.status.success() => Ok(()),
+        answer => Err(answer.to_owned()),
+    }
 }
 
 async fn paste_after_hidden(target: Target) {
@@ -295,7 +302,7 @@ async fn paste_after_hidden(target: Target) {
     if !hyprland_dispatch(&lua_shortcut, "sendshortcut", &legacy_shortcut).await {
         let _ = tokio::time::timeout(
             COMMAND_TIMEOUT,
-            Command::new("notify-send")
+            program::command("notify-send")
                 .kill_on_drop(true)
                 .args([
                     "-a",
@@ -329,11 +336,11 @@ fn is_terminal(class: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{SessionManager, valid_window_address};
+    use super::{NoSession, SessionManager, SessionState, valid_window_address};
 
     async fn expired(manager: &SessionManager) -> String {
         let id = manager.test_target().await;
-        assert!(manager.validate_paste(&id, None).await.unwrap());
+        assert!(manager.validate_paste(&id, "made-up").await.unwrap());
         manager.sessions.lock().await.get_mut(&id).unwrap().expires = std::time::Instant::now();
         id
     }
@@ -342,7 +349,7 @@ mod tests {
     async fn hidden_pending(
         manager: &SessionManager,
         id: &str,
-        owner: Option<&str>,
+        owner: &str,
     ) -> tokio::sync::oneshot::Receiver<()> {
         let (cancelled, cancellation) = tokio::sync::oneshot::channel();
         manager
@@ -360,10 +367,10 @@ mod tests {
     #[tokio::test]
     async fn foreign_owners_cannot_consume_sessions_and_release_cancels_delayed_paste() {
         let manager = SessionManager::default();
-        let owner = Some(":1.1");
+        let owner = ":1.1";
         let id = manager.test_target_owned(owner).await;
-        let peer = manager.test_target_owned(Some(":1.2")).await;
-        for foreign in [None, Some(":1.2")] {
+        let peer = manager.test_target_owned(":1.2").await;
+        for foreign in ["", ":1.2"] {
             assert!(manager.validate_paste(&id, foreign).await.is_err());
             assert!(!manager.arm_paste(&id, foreign).await);
             assert!(manager.hidden(&id, foreign).await.is_err());
@@ -384,14 +391,14 @@ mod tests {
                 .unwrap()
                 .is_err()
         );
-        assert!(manager.validate_paste(&peer, Some(":1.2")).await.unwrap());
+        assert!(manager.validate_paste(&peer, ":1.2").await.unwrap());
         assert!(manager.validate_paste(&id, owner).await.is_err());
     }
 
     #[tokio::test]
     async fn wait_observes_hidden_dispatch_without_replaying_or_detaching_it() {
         let manager = SessionManager::default();
-        let owner = Some(":1.1");
+        let owner = ":1.1";
         let id = manager.test_target_owned(owner).await;
         assert!(manager.wait(&id, owner).await.is_err());
         assert!(manager.arm_paste(&id, owner).await);
@@ -404,8 +411,8 @@ mod tests {
             })
             .await
             .unwrap();
-        assert!(manager.wait(&id, Some(":1.2")).await.is_err());
-        assert!(manager.wait(&id, None).await.is_err());
+        assert!(manager.wait(&id, ":1.2").await.is_err());
+        assert!(manager.wait(&id, "").await.is_err());
         assert!(
             tokio::time::timeout(
                 std::time::Duration::from_millis(40),
@@ -420,9 +427,12 @@ mod tests {
                 .await
                 .unwrap()
                 .unwrap();
-        assert_eq!(completed.state, "finished");
+        assert_eq!(completed.state, SessionState::Finished);
         manager.remove_expired().await;
-        assert_eq!(manager.wait(&id, owner).await.unwrap().state, "finished");
+        assert_eq!(
+            manager.wait(&id, owner).await.unwrap().state,
+            SessionState::Finished
+        );
         assert!(manager.hidden(&id, owner).await.is_err());
         assert!(!manager.arm_paste(&id, owner).await);
 
@@ -446,17 +456,17 @@ mod tests {
         assert!(!valid_window_address("0x123'; os.execute('false')"));
         let manager = SessionManager::default();
         let id = expired(&manager).await;
-        assert!(manager.hidden(&id, None).await.is_err());
-        assert!(!manager.arm_paste(&id, None).await);
+        assert!(manager.hidden(&id, "made-up").await.is_err());
+        assert!(!manager.arm_paste(&id, "made-up").await);
         let id = manager.test_target().await;
-        assert!(manager.end(&id, None).await.target_available);
-        assert!(!manager.arm_paste(&id, None).await);
-        assert!(manager.hidden(&id, None).await.is_err());
+        assert!(manager.end(&id, "made-up").await.target_available);
+        assert!(!manager.arm_paste(&id, "made-up").await);
+        assert!(manager.hidden(&id, "made-up").await.is_err());
         let id = expired(&manager).await;
-        assert!(!manager.arm_paste(&id, None).await);
-        assert!(manager.validate_paste(&id, None).await.is_err());
+        assert!(!manager.arm_paste(&id, "made-up").await);
+        assert!(manager.validate_paste(&id, "made-up").await.is_err());
         let id = expired(&manager).await;
-        let error = manager.validate_paste(&id, None).await.unwrap_err();
-        assert_eq!(error, "Paste session expired");
+        let error = manager.validate_paste(&id, "made-up").await.unwrap_err();
+        assert_eq!(error, NoSession::NotKnown);
     }
 }
