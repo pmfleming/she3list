@@ -11,7 +11,10 @@ use super::vault::{beneath, directory, names, private};
 use crate::state::{Owner, no_room};
 use anyhow::{Context as _, Result, ensure};
 use rustix::{
-    fs::{AtFlags, Mode, OFlags, RenameFlags, mkdirat, openat, renameat_with, unlinkat},
+    fs::{
+        AtFlags, FileType, Mode, OFlags, RenameFlags, mkdirat, openat, renameat_with, statat,
+        unlinkat,
+    },
     io::Errno,
 };
 use std::{
@@ -77,10 +80,15 @@ impl Reserve {
         Ok((folder, ours))
     }
     // A plain file with one name and what we write into it: all of it, or for one that was not
-    // finished the beginning.
+    // finished the beginning. It is not opened before it is known to be one: to open a pipe lets
+    // through whoever waits at it, and a device may do anything.
     fn is_ours(&self, folder: &File, name: &str) -> Result<bool> {
         let whole = (0..FILES).any(|number| number.to_string() == name);
         if !whole && name != MAKING {
+            return Ok(false);
+        }
+        let seen = statat(folder, name, AtFlags::SYMLINK_NOFOLLOW)?;
+        if !FileType::from_raw_mode(seen.st_mode).is_file() {
             return Ok(false);
         }
         let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
@@ -99,7 +107,9 @@ impl Reserve {
         let make = || -> Result<()> {
             let (folder, ours) = self.open(true)?;
             if ours.iter().any(|it| it == MAKING) {
-                // From a daemon that has ended in the middle of it.
+                // From a daemon that has ended in the middle of it. As with what is given up,
+                // no call deletes only the file that was looked at: what its user puts in its
+                // place in that moment, by this name and in this folder, goes.
                 unlinkat(&folder, MAKING, AtFlags::empty())?;
             }
             for number in (0..FILES).map(|it| it.to_string()) {
