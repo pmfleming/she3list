@@ -374,6 +374,17 @@ fn only_explicitly_completed_log_batches_are_eligible() {
             "{completed_at}"
         );
     }
+    // Not without the lock as a plain file, and not beside a marker that was being written.
+    let (lock, away) = (logs.join(".storage.lock"), c.home.join("away"));
+    let new = logs.join(".storage-completed.new");
+    fs::rename(&lock, &away).unwrap();
+    assert!(preview(&c).candidates.is_empty());
+    symlink(&away, &lock).unwrap();
+    assert!(preview(&c).candidates.is_empty());
+    fs::rename(&away, &lock).unwrap();
+    fs::write(&new, "1\n").unwrap();
+    assert!(preview(&c).candidates.is_empty());
+    fs::remove_file(new).unwrap();
     let s = preview(&c);
     assert_eq!(s.candidates[0].kind, Kind::Logs);
     assert!(s.candidates[0].eligible);
@@ -382,6 +393,175 @@ fn only_explicitly_completed_log_batches_are_eligible() {
     assert!(logs.join(".storage.lock").exists());
     fs::write(logs.join("report.md"), "evidence").unwrap();
     assert!(preview(&c).candidates.is_empty());
+}
+
+// The daemon before this one asked for another file. Logs that have only that one, or both, stay,
+// and the inventory says which they are.
+#[test]
+fn logs_that_are_complete_in_the_old_form_stay_and_are_named() {
+    let (_temp, c) = fixture();
+    let batch = |number: usize| c.workspace_roots[0].join(format!("run/{number:02}"));
+    let old = |number| batch(number).join(".storage-completed.json");
+    for number in 0..10 {
+        fs::create_dir_all(batch(number)).unwrap();
+        for file in ["build.log", ".storage.lock"] {
+            fs::write(batch(number).join(file), "").unwrap();
+        }
+        let marker = format!("{{\"schema_version\":1,\"completed_at\":{}}}", now());
+        fs::write(old(number), marker).unwrap();
+    }
+    let complete = |number| {
+        let marker = format!("1\n{}\n", now());
+        fs::write(batch(number).join(".storage-completed"), marker).unwrap();
+    };
+    // Nothing of this one would go with the new file either.
+    fs::write(batch(9).join("report.md"), "evidence").unwrap();
+    complete(0);
+    // Nor is there anything left in one that the daemon before has cleaned, and what is in no
+    // workspace is not for the daemon to clean.
+    let cleaned = c.workspace_roots[0].join("run/cleaned");
+    let outside = c.home.join(crate::caches::RQLENS_HELPERS).join("logs");
+    for folder in [&cleaned, &outside] {
+        fs::create_dir_all(folder).unwrap();
+        fs::write(folder.join(".storage.lock"), "").unwrap();
+        fs::copy(old(0), folder.join(".storage-completed.json")).unwrap();
+    }
+    fs::write(outside.join("build.log"), "log data").unwrap();
+    let note = |s: &Snapshot| match s.observation_notes.as_slice() {
+        [] => None,
+        [note] => Some(note.clone()),
+        more => panic!("{more:?}"),
+    };
+    let s = preview(&c);
+    assert!(s.complete && s.errors.is_empty() && s.candidates.is_empty());
+    let said = note(&s).unwrap();
+    let begins = "Completed logs that stay until .storage-completed takes the place of \
+                  .storage-completed.json: ";
+    let named = said.strip_prefix(begins).expect(&said);
+    let first: Vec<_> = (0..8).map(|it| batch(it).display().to_string()).collect();
+    assert_eq!(named, format!("{} and 1 more", first.join(", ")));
+    // Whoever asks by hand reads it too.
+    let state = storage_api::examples::state();
+    let text = crate::report::text(&state, &s.inventory());
+    assert!(text.contains(&said), "{text}");
+    for number in 1..9 {
+        complete(number);
+        fs::remove_file(old(number)).unwrap();
+    }
+    let s = preview(&c);
+    assert_eq!(s.candidates.len(), 8);
+    assert_eq!(note(&s), Some(format!("{begins}{}", batch(0).display())));
+    fs::remove_file(old(0)).unwrap();
+    let s = preview(&c);
+    assert_eq!((s.candidates.len(), note(&s)), (9, None));
+}
+
+// A link is neither of the two files, wherever it leads, and nothing that has one is named.
+#[test]
+fn logs_with_a_link_in_the_place_of_a_completion_file_are_not_named() {
+    let (_temp, c) = fixture();
+    let logs = c.workspace_roots[0].join("run/logs");
+    let (old, new) = (
+        logs.join(".storage-completed.json"),
+        logs.join(".storage-completed"),
+    );
+    let (away, nowhere) = (c.home.join("away"), c.home.join("nowhere"));
+    fs::create_dir_all(&logs).unwrap();
+    for file in ["build.log", ".storage.lock"] {
+        fs::write(logs.join(file), "log data").unwrap();
+    }
+    fs::write(&old, "{\"schema_version\":1,\"completed_at\":1}").unwrap();
+    let named = || preview(&c).observation_notes.len();
+    assert_eq!(named(), 1);
+    symlink(&nowhere, &new).unwrap();
+    assert_eq!(named(), 0, "a new one that leads nowhere");
+    fs::remove_file(&new).unwrap();
+    fs::rename(&old, &away).unwrap();
+    symlink(&away, &old).unwrap();
+    assert_eq!(named(), 0, "an old one that leads to a good one");
+    assert!(preview(&c).candidates.is_empty());
+}
+
+// Only what the new file in the place of the old one would complete is named as waiting for that.
+#[test]
+fn logs_are_named_as_waiting_only_where_the_new_completion_file_is_all_that_is_missing() {
+    let old = |at| Some(format!("{{\"schema_version\":1,\"completed_at\":{at}}}"));
+    let new = |at| Some(format!("1\n{at}\n"));
+    let text = |it: &str| Some(it.to_owned());
+    let (past, future) = (now() - DAY, now() + DAY);
+    let cases = [
+        ("old", old(past), None, true),
+        ("both", old(past), new(past), true),
+        ("only the new one is complete", text(""), new(past), true),
+        ("an empty old one", text(""), None, false),
+        ("no JSON", text("done"), None, false),
+        (
+            "another version",
+            text("{\"schema_version\":2,\"completed_at\":1}"),
+            None,
+            false,
+        ),
+        (
+            "something more",
+            text("{\"schema_version\":1,\"completed_at\":1,\"x\":1}"),
+            None,
+            false,
+        ),
+        ("no time", old(0), None, false),
+        ("a time to come", old(future), None, false),
+        ("both, the new one empty", old(past), text(""), false),
+        (
+            "both, the new one in the old form",
+            old(past),
+            old(past),
+            false,
+        ),
+        (
+            "both, the new one of a time to come",
+            old(past),
+            new(future),
+            false,
+        ),
+    ];
+    // And never the workspace itself, which is not for the daemon to clean.
+    let mut wrong = vec![];
+    for inside in ["run/logs", ""] {
+        for (case, old, new, waits) in &cases {
+            let (_temp, c) = fixture();
+            let logs = c.workspace_roots[0].join(inside);
+            fs::create_dir_all(&logs).unwrap();
+            for file in ["build.log", ".storage.lock"] {
+                fs::write(logs.join(file), "log data").unwrap();
+            }
+            let (before, now) = (".storage-completed.json", ".storage-completed");
+            for (file, content) in [(before, old), (now, new)] {
+                if let Some(content) = content {
+                    fs::write(logs.join(file), content).unwrap();
+                }
+            }
+            let s = preview(&c);
+            assert!(
+                s.complete && s.errors.is_empty() && s.candidates.is_empty(),
+                "{case}"
+            );
+            let waits = *waits && !inside.is_empty();
+            if s.observation_notes.len() != usize::from(waits) {
+                wrong.push(format!("{inside}: {case}"));
+            }
+            // What the note asks for is enough, and it is not enough where there is none.
+            if inside.is_empty() || (new.is_none() && !waits) {
+                continue;
+            }
+            if new.is_none() {
+                fs::write(logs.join(now), format!("1\n{past}\n")).unwrap();
+            }
+            fs::remove_file(logs.join(before)).unwrap();
+            let s = preview(&c);
+            assert_eq!(s.candidates.len(), usize::from(waits), "{case}");
+            assert!(s.observation_notes.is_empty(), "{case}");
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
 #[test]

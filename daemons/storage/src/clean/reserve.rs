@@ -11,16 +11,13 @@ use super::vault::{beneath, directory, names, private};
 use crate::state::{Owner, no_room};
 use anyhow::{Context as _, Result, ensure};
 use rustix::{
-    fs::{
-        AtFlags, FileType, Mode, OFlags, RenameFlags, mkdirat, openat, renameat_with, statat,
-        unlinkat,
-    },
+    fs::{AtFlags, CWD, Mode, OFlags, RenameFlags, mkdirat, openat, renameat_with, unlinkat},
     io::Errno,
 };
 use std::{
     fs::File,
     io::{Read as _, Write as _},
-    os::unix::fs::MetadataExt as _,
+    os::{fd::AsRawFd as _, unix::fs::MetadataExt as _},
     path::{Path, PathBuf},
 };
 
@@ -48,12 +45,15 @@ const CONTENT: [u8; BYTES] = {
 pub(super) struct Reserve {
     path: PathBuf,
     user: u32,
+    // Where the system shows our open files, each by its number.
+    handles: &'static str,
 }
 impl Reserve {
     pub(super) fn of(holder: &Owner) -> Self {
         Self {
             path: holder.reserve(),
             user: crate::caches::uid(),
+            handles: "/proc/self/fd",
         }
     }
     // The folder with nothing in it but ours, and the names that are there.
@@ -62,6 +62,12 @@ impl Reserve {
         let (state, name) = (self.path.parent(), self.path.file_name());
         let (state, name) = state.zip(name).context("Reserve name")?;
         let state = directory(state)?;
+        // Without that, nothing that is made there could be told from what is not ours.
+        ensure!(
+            self.shows(&state),
+            "{} does not show what the daemon has opened",
+            self.handles
+        );
         if makes && let Err(error) = mkdirat(&state, name, Mode::RWXU) {
             ensure!(error == Errno::EXIST, error);
         }
@@ -70,7 +76,7 @@ impl Reserve {
         let mut ours = vec![];
         for name in names(&folder)? {
             let name = name.to_string_lossy().into_owned();
-            let known = self.is_ours(&folder, &name);
+            let known = self.is_ours(&folder, &name, || ());
             ensure!(
                 known.is_ok_and(|it| it),
                 "{shown}/{name} is not the daemon's"
@@ -79,25 +85,40 @@ impl Reserve {
         }
         Ok((folder, ours))
     }
+    // Whether the system shows what we have opened. Opens nothing but the folder that it is.
+    fn shows(&self, held: &File) -> bool {
+        let flags = OFlags::PATH | OFlags::CLOEXEC;
+        let same = || -> Result<bool> {
+            let shown = openat(CWD, self.shown(held), flags, Mode::empty())?;
+            let (shown, held) = (File::from(shown).metadata()?, held.metadata()?);
+            Ok((shown.dev(), shown.ino()) == (held.dev(), held.ino()))
+        };
+        same().is_ok_and(|it| it)
+    }
+    fn shown(&self, held: &File) -> PathBuf {
+        Path::new(self.handles).join(held.as_raw_fd().to_string())
+    }
     // A plain file with one name and what we write into it: all of it, or for one that was not
-    // finished the beginning. It is not opened before it is known to be one: to open a pipe lets
-    // through whoever waits at it, and a device may do anything.
-    fn is_ours(&self, folder: &File, name: &str) -> Result<bool> {
+    // finished the beginning. Nothing else is ever opened: to open a pipe lets through whoever
+    // waits at it, and a device may do anything. So it is only held at first, which opens nothing,
+    // and looked at. What is opened then is what is held, whatever has its name by now. Where the
+    // system does not show what we hold, nothing counts as ours, and nothing is made.
+    fn is_ours(&self, folder: &File, name: &str, seen_it: impl FnOnce()) -> Result<bool> {
         let whole = (0..FILES).any(|number| number.to_string() == name);
         if !whole && name != MAKING {
             return Ok(false);
         }
-        let seen = statat(folder, name, AtFlags::SYMLINK_NOFOLLOW)?;
-        if !FileType::from_raw_mode(seen.st_mode).is_file() {
-            return Ok(false);
-        }
-        let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
-        let file = File::from(openat(folder, name, flags, Mode::empty())?);
-        let meta = file.metadata()?;
+        let flags = OFlags::PATH | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+        let held = openat(folder, name, flags, Mode::empty())?;
+        let held = File::from(held);
+        let meta = held.metadata()?;
         let plain = meta.is_file() && meta.nlink() == 1 && meta.uid() == self.user;
         if !plain || meta.len() > BYTES as u64 || (whole && meta.len() != BYTES as u64) {
             return Ok(false);
         }
+        seen_it();
+        let flags = OFlags::RDONLY | OFlags::NONBLOCK | OFlags::CLOEXEC;
+        let file = File::from(openat(CWD, self.shown(&held), flags, Mode::empty())?);
         let mut content = vec![];
         file.take(BYTES as u64 + 1).read_to_end(&mut content)?;
         Ok(CONTENT.starts_with(&content) && (!whole || content.len() == BYTES))
@@ -107,9 +128,11 @@ impl Reserve {
         let make = || -> Result<()> {
             let (folder, ours) = self.open(true)?;
             if ours.iter().any(|it| it == MAKING) {
-                // From a daemon that has ended in the middle of it. As with what is given up,
-                // no call deletes only the file that was looked at: what its user puts in its
-                // place in that moment, by this name and in this folder, goes.
+                // From a daemon that has ended in the middle of it. An empty one of this user
+                // is taken for that too, since a daemon can end before the first byte, and goes
+                // whoever made it. And as with what is given up, no call deletes only the file
+                // that was looked at: what its user puts in its place in that moment, by this
+                // name and in this folder, goes.
                 unlinkat(&folder, MAKING, AtFlags::empty())?;
             }
             for number in (0..FILES).map(|it| it.to_string()) {

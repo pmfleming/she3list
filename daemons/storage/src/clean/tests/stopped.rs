@@ -356,12 +356,9 @@ fn each_trigger_has_its_own_time_cap_and_opt_in() {
         );
         let run = cleanup.run(&on, &snapshot, trigger, &cancel, u64::MAX, at);
         assert!(run.unwrap().timed_out, "{trigger:?}");
-        let limit = deadline.get().unwrap() - started;
-        let cap = Duration::from_secs(seconds);
-        assert!(
-            limit >= cap && limit < cap + Duration::from_secs(5),
-            "{trigger:?}"
-        );
+        // From when it began, which is somewhere in between, however busy the computer is.
+        let begun = deadline.get().unwrap() - Duration::from_secs(seconds);
+        assert!((started..=Instant::now()).contains(&begun), "{trigger:?}");
         assert_eq!(files(&modules), 4);
     }
 }

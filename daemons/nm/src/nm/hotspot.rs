@@ -131,7 +131,10 @@ impl Nm {
 
     pub(crate) fn stop_hotspot(&self) -> Result<HotspotStopResult> {
         let status = self.hotspot_status()?;
-        let (Some(active_connection), Some(ssid)) = (status.active_connection, status.ssid) else {
+        let (Some(active_connection), Some(profile), Some(ssid)) =
+            (status.active_connection, status.profile_path, status.ssid)
+        else {
+            self.remove_left_hotspots()?;
             return Ok(HotspotStopResult {
                 status: HotspotStopStatus::Noop,
                 message: "No hotspot is running".to_string(),
@@ -141,25 +144,21 @@ impl Nm {
         };
         let active_path =
             OwnedObjectPath::try_from(active_connection.as_str()).context("parse hotspot path")?;
-        let profile_path = status
-            .profile_path
-            .as_deref()
-            .and_then(|path| OwnedObjectPath::try_from(path).ok());
         tracing::info!(ssid = %ssid, "stopping NetworkManager Wi-Fi hotspot");
         let ended = self
             .deactivate(&active_path)
             .context("DeactivateConnection for hotspot")?;
-        if let Some(profile_path) = profile_path {
-            self.remove_hotspot_profile(&profile_path);
-        }
+        let profile = OwnedObjectPath::try_from(profile.as_str()).context("parse profile path")?;
+        let is_saved = !self.remove_own_hotspot(&profile)?;
         let (done, what) = if ended {
             (HotspotStopStatus::Stopped, "stopped")
         } else {
             (HotspotStopStatus::Noop, "had ended already")
         };
+        let stays = if is_saved { ", and stays saved" } else { "" };
         Ok(HotspotStopResult {
             status: done,
-            message: format!("Hotspot {ssid} {what}"),
+            message: format!("Hotspot {ssid} {what}{stays}"),
             ssid: Some(ssid),
             device_iface: status.device_iface,
         })
@@ -210,7 +209,15 @@ impl Nm {
         let state: u32 = active.get_property("State").unwrap_or(0);
         let profile_path: OwnedObjectPath = active.get_property("Connection").unwrap_or_default();
         drop(active);
-        let settings = self.connection_settings(&profile_path)?;
+        // It can have ended since the device was asked: then there is no active connection to name
+        // its profile, or no profile.
+        let Some(settings) = self.connection_settings_if_present(&profile_path)? else {
+            return Ok(None);
+        };
+        // The device was an access point a moment ago, and can have gone on to a network.
+        if !is_hotspot(&settings) {
+            return Ok(None);
+        }
         Ok(Some(HotspotStatus {
             active: true,
             device_path: Some(device.path),
@@ -384,32 +391,95 @@ impl Nm {
         }
     }
 
-    /// Best-effort cleanup after a cancelled or failed hotspot activation.
-    fn roll_back_hotspot(&self, profile_path: &OwnedObjectPath, active_path: &OwnedObjectPath) {
-        if let Err(error) = self
-            .root_proxy()
-            .call::<_, _, ()>("DeactivateConnection", &(active_path,))
-        {
-            tracing::debug!(%error, "hotspot activation was already inactive during rollback");
+    /// Takes back a hotspot that `start_hotspot` has started. It asks nobody which one is active:
+    /// this one can have ended by itself, and its profile is still there.
+    pub(crate) fn give_up_hotspot(&self, hotspot: &HotspotStatus) {
+        let path = |path: &Option<String>| {
+            let path = path.as_deref()?;
+            OwnedObjectPath::try_from(path).ok()
+        };
+        if let (Some(profile), Some(active)) = (
+            path(&hotspot.profile_path),
+            path(&hotspot.active_connection),
+        ) {
+            self.roll_back_hotspot(&profile, &active);
         }
-        self.remove_hotspot_profile(profile_path);
     }
 
-    /// Volatile profiles usually disappear on deactivation; delete explicitly so
-    /// a generated passphrase can never survive a partial start.
-    fn remove_hotspot_profile(&self, profile_path: &OwnedObjectPath) {
-        if profile_path.as_str() == "/" {
-            return;
+    /// Best-effort cleanup after a cancelled or failed hotspot activation. Whoever asked for it
+    /// hears nothing of this, so the journal does.
+    fn roll_back_hotspot(&self, profile_path: &OwnedObjectPath, active_path: &OwnedObjectPath) {
+        if let Err(error) = self.deactivate(active_path) {
+            tracing::warn!(
+                active = %active_path,
+                %error,
+                "a hotspot that was given up could not be ended"
+            );
         }
-        match self.delete_connection(profile_path) {
-            Ok(()) => tracing::info!(profile = %profile_path, "removed hotspot profile"),
-            Err(error) => tracing::debug!(
+        // Volatile profiles usually disappear on deactivation; delete explicitly so
+        // a generated passphrase can never survive a partial start.
+        if let Err(error) = self.remove_own_hotspot(profile_path) {
+            tracing::warn!(
                 profile = %profile_path,
                 error = %crate::error::err_chain(&error),
-                "hotspot profile was already removed by NetworkManager"
-            ),
+                "the profile of a hotspot that was given up could not be taken away"
+            );
         }
     }
+}
+
+impl Nm {
+    /// Takes the profile of a hotspot away, with its passphrase, if it is one that
+    /// `start_hotspot` made. `false`: a person saved it, and it stays. NetworkManager has often
+    /// taken the daemon's own away by now. One that could not be taken away is remembered.
+    fn remove_own_hotspot(&self, path: &OwnedObjectPath) -> Result<bool> {
+        let removed = self.try_remove_own_hotspot(path);
+        if removed.is_err() {
+            let mut left = self.left_hotspots();
+            if !left.contains(path) {
+                left.push(path.clone());
+            }
+        }
+        removed
+    }
+
+    /// Tries those again that could not be taken away, and forgets what is gone or saved by now.
+    /// Only these paths: among all profiles there can be a hotspot that is just starting.
+    fn remove_left_hotspots(&self) -> Result<()> {
+        let mut tried = Ok(());
+        self.left_hotspots().retain(|path| {
+            let removed = self.try_remove_own_hotspot(path);
+            let stays = removed.is_err();
+            if let Err(error) = removed {
+                tried = Err(error);
+            }
+            stays
+        });
+        tried
+    }
+
+    fn try_remove_own_hotspot(&self, path: &OwnedObjectPath) -> Result<bool> {
+        match self.is_own_hotspot(path) {
+            Ok(false) => Ok(false),
+            Ok(true) => self.ensure_connection_deleted(path.as_str()).map(|()| true),
+            Err(error) if self.has_connection(path)? => Err(error),
+            Err(_) => Ok(true),
+        }
+    }
+
+    /// Every hotspot that the daemon starts is volatile. NetworkManager takes the mark away when
+    /// somebody saves the profile, and then it is theirs.
+    fn is_own_hotspot(&self, path: &OwnedObjectPath) -> Result<bool> {
+        Ok(is_hotspot(&self.connection_settings(path)?) && self.is_volatile(path)?)
+    }
+}
+
+/// A profile that does not say what it is is one for a network.
+fn is_hotspot(settings: &ConnectionSettings) -> bool {
+    settings
+        .get("802-11-wireless")
+        .and_then(|wireless| setting(wireless, "mode"))
+        == Some("ap")
 }
 
 /// Decode saved profile fields independently of active-device identity.

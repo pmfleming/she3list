@@ -156,7 +156,7 @@ impl Nm {
         let target = restore.target_switches(enabled);
         if let Some(target) = target {
             let current = read_radio_switches(&root)?;
-            apply_radio_switches(&root, current, target)?;
+            apply_radio_switches(self, current, target)?;
             restore.commit_airplane(enabled, current, target);
         }
         drop(restore);
@@ -443,8 +443,7 @@ impl Nm {
 
 fn set_radio_enabled(nm: &Nm, radio: Radio, property: &str, enabled: bool) -> Result<()> {
     let mut state = nm.radio_restore_state();
-    nm.root_proxy()
-        .set_property(property, enabled)
+    nm.set_property(&nm.root_proxy(), property, enabled)
         .with_context(|| format!("set NetworkManager {property}"))?;
     state.record_direct_change(radio, enabled);
     drop(state);
@@ -463,15 +462,12 @@ fn read_radio_switches(root: &Proxy<'_>) -> Result<RadioSwitches> {
     })
 }
 
-fn apply_radio_switches(
-    root: &Proxy<'_>,
-    current: RadioSwitches,
-    target: RadioSwitches,
-) -> Result<()> {
-    root.set_property("WirelessEnabled", target.wireless)
+fn apply_radio_switches(nm: &Nm, current: RadioSwitches, target: RadioSwitches) -> Result<()> {
+    let root = nm.root_proxy();
+    nm.set_property(&root, "WirelessEnabled", target.wireless)
         .context("set Wi-Fi for airplane mode")?;
-    root.set_property("WwanEnabled", target.wwan)
-        .inspect_err(|_| rollback_wireless(root, current.wireless))
+    nm.set_property(&root, "WwanEnabled", target.wwan)
+        .inspect_err(|_| rollback_wireless(&root, current.wireless))
         .context("set WWAN for airplane mode")
 }
 
