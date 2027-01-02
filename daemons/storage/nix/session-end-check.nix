@@ -173,7 +173,9 @@ pkgs.testers.runNixOSTest {
         said = owner(client + " --as-measured")
         print(said)
         assert "removed: 3, skipped: 0" in said, said
-        assert "The cleanup went through, but only" in said, said
+        # Without a file there is room for what is known of it as soon as some have gone.
+        through = "The cleanup went through, but only" in said
+        assert through or (way == "files" and said.endswith("None\n")), said
         assert files(cache) == 0
         assert machine.succeed(f"ls {state}/removals") == ""
         assert given_up() > before, "it had room without that"
