@@ -108,9 +108,9 @@ pub struct Prompts {
 /// So many of each kind stay in a list after their end.
 pub const MOST_ENDED: usize = 8;
 
-/// So many operations on devices go on at once at most: of everybody, and of one connection.
-/// One more is refused as `NotDone::Busy`. The last quarter is for connections that have none
-/// under way: a few that have many shut nobody out.
+/// So many operations on devices go on at once at most: of everybody, and of one program with all
+/// its connections. One more is refused as `NotDone::Busy`. The last quarter is for programs that
+/// have none under way: a few that have many shut nobody out.
 ///
 /// Each waits for an answer of BlueZ, and a system bus lets one connection wait for 128.
 pub const MOST_OPERATIONS: usize = 64;

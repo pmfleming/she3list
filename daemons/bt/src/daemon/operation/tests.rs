@@ -11,7 +11,7 @@ fn start(c: &Arc<OperationCoordinator>, key: &str, owner: &str) -> Answer<Operat
         key: key.into(),
         operation: DeviceOperation::CONNECT,
     };
-    c.start(params, owner)
+    c.start(params, owner, owner)
 }
 
 fn stage(c: &Arc<OperationCoordinator>, id: &str, owner: &str) -> Answer<Stage, NoRequest> {

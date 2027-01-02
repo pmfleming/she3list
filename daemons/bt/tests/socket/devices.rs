@@ -1,10 +1,10 @@
 //! What is done with a device, from the answer that it has begun to its end.
 use bt_api::{
     bluetooth::{
-        CancelOperation, GetRequests, OperateDevice, OperationProgress, OperationStatus, Power,
-        StartScan, UpdateDevicePolicy, UpdateManagement,
+        CancelOperation, GetRequests, GetSnapshot, OperateDevice, OperationProgress,
+        OperationStatus, Power, StartScan, UpdateDevicePolicy, UpdateManagement,
     },
-    model::{AudioRoute, DeviceState, NoiseMode},
+    model::{AudioRoute, DeviceState, NoiseMode, Seen},
     params::{
         self, DeviceOperation, DeviceOperationParams, DevicePolicyChange, DevicePolicyUpdate,
         ManagementChange, RequestParams,
@@ -15,9 +15,11 @@ use bt_api::{
 use shelllist_daemon_core::socket::{Ended, Event, NotDone, Refused};
 
 use super::{
-    ATTIC, BELL, Caller, KEYBOARD, LANTERN, NOBODY, Story, answer, ask,
+    ATTIC, BELL, Caller, KEYBOARD, LANTERN, NOBODY, Program, Story, answer, ask,
     bluez::{self, Connects, Error},
-    device, peer, until,
+    device, enters,
+    peer::{self, Asked},
+    until,
 };
 
 const NOT_KNOWN: Refused<NoRequest> = Refused::Said(NoRequest::NotKnown);
@@ -643,41 +645,67 @@ async fn all_that_is_begun_fits_on_the_bus() {
     };
     ask::<Power>(&mut story.caller, &attic).await;
     story.until_state(|it| it.devices.len() >= 200).await;
-    let now = story.state().await;
-    let paired = now.devices.iter().filter(|it| it.state.paired);
-    let mut keys = paired.map(|it| it.key.clone());
     story.radio.held.hold("Connect");
-    let (mut callers, mut begun) = (Vec::new(), Vec::new());
+    let mine = connects_all_it_may(&mut story.caller).await;
+    let (mut others, mut of_others) = (Vec::new(), Vec::new());
     for _ in 0..4 {
-        let mut caller = story.other().await;
-        loop {
-            let most = bt_api::requests::MOST_OPERATIONS;
-            assert!(begun.len() <= most, "the bus would not take them all");
-            let connect = with(&keys.next().unwrap(), DeviceOperation::CONNECT);
-            let mut asked = caller.ask::<OperateDevice>(&connect).await.unwrap();
-            match asked.answer().await.unwrap() {
-                Ok(_) => begun.push(asked),
-                Err(refused) => {
-                    assert_eq!(refused, Refused::NotDone(NotDone::Busy));
-                    break;
-                }
-            }
-        }
-        callers.push(caller);
+        let other = Program::begins(&story.home, "devices::another_program_connects").await;
+        of_others.push(other.first);
+        others.push(other);
     }
-    let last = with(&keys.next().unwrap(), DeviceOperation::CONNECT);
-    let mut asked = story.caller.ask::<OperateDevice>(&last).await.unwrap();
-    asked.answer().await.unwrap().unwrap();
-    begun.push(asked);
+    assert_eq!((mine.len(), &*of_others), (16, &[16, 16, 1, 1][..]));
     until("BlueZ has them all", async || {
-        story.radio.held.waiting("Connect") == begun.len()
+        story.radio.held.waiting("Connect") == 50
     })
     .await;
     story.radio.held.release();
+    have_an_end(mine).await;
+    for other in &mut others {
+        assert_eq!(other.next().await, other.first);
+    }
+}
+
+async fn connects_all_it_may(caller: &mut Caller) -> Vec<Asked<OperateDevice>> {
+    let Seen::There(now) = ask::<GetSnapshot>(caller, &()).await.seen else {
+        panic!("BlueZ is there")
+    };
+    let mut begun = Vec::new();
+    for device in now.devices.iter().filter(|it| it.state.paired) {
+        let connect = with(&device.key, DeviceOperation::CONNECT);
+        let mut asked = caller.ask::<OperateDevice>(&connect).await.unwrap();
+        match asked.answer().await.unwrap() {
+            Ok(_) => begun.push(asked),
+            // Another program has this one.
+            Err(Refused::Said(NotBegun::DeviceBusy)) => {}
+            Err(refused) => {
+                assert_eq!(refused, Refused::NotDone(NotDone::Busy));
+                return begun;
+            }
+        }
+    }
+    panic!("the bus would not take them all")
+}
+
+async fn have_an_end(begun: Vec<Asked<OperateDevice>>) {
     let late = Stage::Failed(Fault::Said(Trouble::Late));
     for asked in begun {
         let last = asked.then().until(|it| it.stage.is_over()).await.unwrap();
         // On a busy machine the first ones are held for longer than a connection may take.
         assert!([Stage::Completed, late].contains(&last.stage), "{last:?}");
     }
+}
+
+/// What another program does. Without one there is nothing to do here.
+#[tokio::test]
+async fn another_program_connects() {
+    let Some(home) = Program::is_this_one() else {
+        return;
+    };
+    let mut caller = enters(&home).await;
+    let begun = connects_all_it_may(&mut caller).await;
+    let count = begun.len();
+    Program::says(count);
+    have_an_end(begun).await;
+    Program::says(count);
+    std::future::pending::<()>().await;
 }

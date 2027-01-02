@@ -10,7 +10,7 @@ use shelllist_daemon_core::{
     socket::{Ended, NotDone, Refused, Rule},
 };
 
-use super::{ATTIC, STUDY, Story, adapter, answer, ask, bluez};
+use super::{ATTIC, Caller, Program, STUDY, Story, adapter, answer, ask, bluez, enters};
 
 const NOT_KNOWN: Refused<NoRequest> = Refused::Said(NoRequest::NotKnown);
 
@@ -123,34 +123,54 @@ async fn a_search_has_its_time_and_ends_with_its_connection() {
 }
 
 /// Each connection has its share, and all together have no more than the daemon can tell of.
+async fn begins_all_it_may(caller: &mut Caller, long: &params::StartScan) -> usize {
+    for begun in 0..=16 {
+        if let Err(refused) = answer::<StartScan>(caller, long).await {
+            assert_eq!(refused, Refused::NotDone(NotDone::Busy));
+            return begun;
+        }
+    }
+    panic!("there is no end of them")
+}
+
+/// What another program does. Without one there is nothing to do here.
+#[tokio::test]
+async fn another_program_searches() {
+    let Some(home) = Program::is_this_one() else {
+        return;
+    };
+    let mut caller = enters(&home).await;
+    Program::says(begins_all_it_may(&mut caller, &search(None, 60_000)).await);
+    std::future::pending::<()>().await;
+}
+
 #[tokio::test]
 async fn there_are_only_so_many_searches_at_once() {
     let mut story = Story::begins().await;
     let long = search(None, 60_000);
+    // All connections of one program are counted together.
+    let mut mine = 0;
     let mut callers = Vec::new();
-    for of_all in 0..5 {
+    for _ in 0..3 {
         let mut caller = story.other().await;
-        let mut begun = 0;
-        loop {
-            match answer::<StartScan>(&mut caller, &long).await {
-                Ok(_) => begun += 1,
-                Err(refused) => {
-                    assert_eq!(refused, Refused::NotDone(NotDone::Busy));
-                    break;
-                }
-            }
-            assert!(begun <= 16, "there is no end of them");
-        }
-        // The last quarter is for whoever has none yet.
-        assert_eq!(begun, if of_all < 3 { 16 } else { 1 });
+        mine += begins_all_it_may(&mut caller, &long).await;
         callers.push(caller);
     }
+    assert_eq!(mine, 16);
+    // The last quarter is for whoever has none yet.
+    let (mut others, mut begun) = (Vec::new(), Vec::new());
+    for _ in 0..4 {
+        let other = Program::begins(&story.home, "scans::another_program_searches").await;
+        begun.push(other.first);
+        others.push(other);
+    }
+    assert_eq!(begun, [16, 16, 1, 1]);
     let all = ask::<GetRequests>(&mut story.caller, &()).await.scans;
     assert_eq!(all.len(), 50);
     // One that has ended makes room, for everybody.
     let first = ask::<StopScan>(&mut callers[0], &params::StopScan::default()).await;
     assert_eq!(first.scans.len(), 16);
-    ask::<StartScan>(&mut callers[4], &long).await;
+    ask::<StartScan>(&mut callers[2], &long).await;
 }
 
 #[tokio::test]

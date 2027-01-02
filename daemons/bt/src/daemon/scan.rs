@@ -118,7 +118,13 @@ impl ScanCoordinator {
         steps.ok_or(Refused::Said(NoRequest::NotKnown))
     }
 
-    pub(super) async fn start(&self, params: StartScan, owner: &str) -> Answer<Scan, NoScan> {
+    /// It ends with its `owner`, and takes one of the places of the `program`.
+    pub(super) async fn start(
+        &self,
+        params: StartScan,
+        owner: &str,
+        program: &str,
+    ) -> Answer<Scan, NoScan> {
         let StartScan {
             adapter_key,
             timeout_ms,
@@ -127,7 +133,7 @@ impl ScanCoordinator {
         let adapter = adapter_key.as_deref();
         tracing::info!(?adapter, timeout_ms, "Bluetooth scan requested");
         // BlueZ does not count them: an adapter that searches already is not asked again.
-        let place = self.0.places.take(owner);
+        let place = self.0.places.take(program);
         let place = place.ok_or(Refused::NotDone(NotDone::Busy))?;
         let _transition = self.0.transition.lock().await;
         let started = self.0.backend.set_scanning(adapter, true).await;

@@ -100,6 +100,13 @@ fn owner(asker: &Asker) -> &str {
     asker.caller().id()
 }
 
+/// The program of the caller, whose connections share their places.
+fn program(asker: &Asker) -> String {
+    let caller = asker.caller();
+    let process = caller.process().map(|it| format!("process {it}"));
+    process.unwrap_or_else(|| caller.id().to_owned())
+}
+
 impl BluetoothDaemon {
     /// Does a change, or as much of it as is done when the daemon stops.
     async fn change<T, E>(&self, work: impl Future<Output = Answer<T, E>>) -> Answer<T, E> {
@@ -125,7 +132,8 @@ impl Handler for BluetoothDaemon {
     async fn start_scan(&self, params: params::StartScan, asker: Asker) -> Answer<Scan, NoScan> {
         let adapter = params.adapter_key.as_deref();
         adapter.map_or(Ok(()), |it| key(field_name!("adapter_key"), it))?;
-        let scan = self.scans.start(params, owner(&asker));
+        let program = program(&asker);
+        let scan = self.scans.start(params, owner(&asker), &program);
         let scan = self.change(scan).await?;
         asker.follow::<StartScan>(&scan.request_id);
         Ok(scan)
@@ -199,7 +207,9 @@ impl Handler for BluetoothDaemon {
     ) -> Answer<Operation, NotBegun> {
         key(field_name!("key"), &params.key)?;
         device_operation_is_valid(&params.operation)?;
-        let begun = self.operations.start(params, owner(&asker))?;
+        let begun = self
+            .operations
+            .start(params, owner(&asker), &program(&asker))?;
         asker.follow::<OperateDevice>(&begun.request_id);
         Ok(begun)
     }
@@ -239,7 +249,8 @@ impl Handler for BluetoothDaemon {
     async fn send_file(&self, params: params::SendFile, asker: Asker) -> Answer<File, NotSent> {
         key(field_name!("device_key"), &params.device_key)?;
         filled(field_name!("path"), &params.path)?;
-        let sent = self.obex.outgoing.start(params, owner(&asker));
+        let program = program(&asker);
+        let sent = self.obex.outgoing.start(params, owner(&asker), &program);
         let sent = self.change(sent).await?;
         asker.follow::<SendFile>(&sent.request_id);
         Ok(sent)

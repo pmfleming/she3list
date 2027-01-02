@@ -159,7 +159,8 @@ pub(super) async fn serve<S: FrameService>(
             );
         }
     }
-    let caller = match Caller::new() {
+    let process = stream.peer_cred().ok().and_then(|it| it.pid());
+    let caller = match Caller::new(process) {
         Ok(caller) => caller,
         Err(error) => return tracing::error!(%error, "a caller was turned away"),
     };

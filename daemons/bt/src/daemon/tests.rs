@@ -207,7 +207,7 @@ async fn scan(
         adapter_key: adapter.map(str::to_owned),
         timeout_ms,
     };
-    scans.start(params, owner).await
+    scans.start(params, owner, owner).await
 }
 
 fn stopped_calls(scanning: &ScanningCalls) -> Vec<(Option<String>, bool)> {

@@ -221,13 +221,15 @@ pub struct ServedStream {
 #[derive(Debug, Clone)]
 pub struct Caller {
     id: Arc<str>,
+    process: Option<i32>,
     gone: Arc<AtomicBool>,
 }
 
 impl Caller {
-    fn new() -> Result<Self> {
+    fn new(process: Option<i32>) -> Result<Self> {
         Ok(Self {
             id: crate::socket::new_owner()?,
+            process,
             gone: Arc::default(),
         })
     }
@@ -235,6 +237,14 @@ impl Caller {
     #[must_use]
     pub fn id(&self) -> &str {
         &self.id
+    }
+
+    /// The process that made the connection, as the system says it: one program may have many
+    /// connections. It is for counting, and no proof of who somebody is: when the process has
+    /// ended, another one can get its number.
+    #[must_use]
+    pub const fn process(&self) -> Option<i32> {
+        self.process
     }
 
     /// Whether its connection has ended.

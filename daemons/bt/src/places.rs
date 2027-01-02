@@ -2,7 +2,8 @@
 //!
 //! The last quarter of the places is for owners that have none yet. So a few that take all they
 //! may have cannot shut out the next one: that would take as many owners as there are places in
-//! that quarter.
+//! that quarter. An owner is a program with all its connections, or a device that sends files.
+//! Every caller is of the same user, who can always start more programs.
 use std::{
     collections::HashMap,
     sync::{Arc, Mutex, MutexGuard},

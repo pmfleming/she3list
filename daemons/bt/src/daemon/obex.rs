@@ -201,13 +201,15 @@ impl OutgoingTransfers {
     }
 
     /// Answers when obexd has the file, or before: when it has to wait for its turn.
+    /// It ends with its `owner`, and takes one of the places of the `program`.
     pub(super) async fn start(
         &self,
         SendFile { device_key, path }: SendFile,
         owner: &str,
+        program: &str,
     ) -> Answer<File, NotSent> {
         tracing::info!(%device_key, "outgoing OBEX transfer requested");
-        let place = self.places.take(owner);
+        let place = self.places.take(program);
         let place = place.ok_or(Refused::NotDone(NotDone::Busy))?;
         let chosen = obex::choose(&path).map_err(|error| {
             tracing::warn!(%device_key, error = %format!("{error:#}"), "no file to send");
@@ -477,7 +479,7 @@ mod tests {
             let stopping = Stopping::default();
             let backend = backend_with_target(target);
             let transfers = OutgoingTransfers::new(backend, Arc::default(), stopping.clone());
-            let waiting = transfers.start(send(), "owner").await.unwrap();
+            let waiting = transfers.start(send(), "owner", "program").await.unwrap();
             assert_eq!(waiting.state, FileState::Waiting);
             assert_eq!(transfers.places.taken(), 1);
             let id = waiting.request_id;
@@ -499,7 +501,7 @@ mod tests {
         // One that is refused was never there.
         let backend = backend_with_target(Target::Panics);
         let transfers = OutgoingTransfers::new(backend, Arc::default(), Stopping::default());
-        let refused = transfers.start(send(), "owner").await;
+        let refused = transfers.start(send(), "owner", "program").await;
         assert!(
             matches!(refused, Err(Refused::Failed { .. })),
             "{refused:?}"

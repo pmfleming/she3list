@@ -162,10 +162,13 @@ impl OperationCoordinator {
         steps.ok_or(NOT_KNOWN)
     }
 
+    /// It is its `owner` who can follow and cancel it, and it takes one of the places of the
+    /// `program`.
     pub(super) fn start(
         self: &Arc<Self>,
         params: DeviceOperationParams,
         owner: &str,
+        program: &str,
     ) -> Answer<Operation, NotBegun> {
         let DeviceOperationParams {
             key: device_key,
@@ -178,7 +181,7 @@ impl OperationCoordinator {
         if state.active.iter().any(taken) {
             return Err(Refused::Said(NotBegun::DeviceBusy));
         }
-        let place = self.places.take(owner);
+        let place = self.places.take(program);
         let place = place.ok_or(Refused::NotDone(NotDone::Busy))?;
         let request_id = format!("operation-{}", uuid::Uuid::new_v4());
         let queued = Operation {

@@ -4,9 +4,10 @@
 //!
 //! How the daemon starts, and what is left when it stops, is in `tests/in_process`.
 use std::{
+    io::{BufRead, BufReader, Lines},
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
-    process::{Command, Stdio},
+    process::{ChildStdout, Command, Stdio},
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
@@ -217,6 +218,57 @@ impl Story {
                 _ => String::new(),
             })
         })
+    }
+}
+
+/// Another program on the socket: this one once more, with one test that is its work. It says
+/// numbers, and goes when this is dropped.
+struct Program {
+    /// The first one that it said.
+    first: usize,
+    said: Option<Lines<BufReader<ChildStdout>>>,
+    _process: Process,
+}
+
+impl Program {
+    const INSIDE: &str = "BT_DAEMON_TEST_PROGRAM";
+
+    async fn begins(home: &Path, test: &str) -> Self {
+        let mut process = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", test, "--nocapture"])
+            .env(Self::INSIDE, home)
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let said = BufReader::new(process.stdout.take().unwrap()).lines();
+        let mut program = Self {
+            first: 0,
+            said: Some(said),
+            _process: Process(process),
+        };
+        program.first = program.next().await;
+        program
+    }
+
+    /// The next one. BlueZ goes on in here while this waits.
+    async fn next(&mut self) -> usize {
+        let mut said = self.said.take().unwrap();
+        let next = tokio::task::spawn_blocking(move || {
+            let number = said.find_map(|it| it.unwrap().strip_prefix("says: ")?.parse().ok());
+            (number.expect("the other program has failed"), said)
+        });
+        let (number, said) = next.await.unwrap();
+        self.said = Some(said);
+        number
+    }
+
+    /// Where the daemon is, if this is such a program.
+    fn is_this_one() -> Option<PathBuf> {
+        std::env::var_os(Self::INSIDE).map(Into::into)
+    }
+
+    fn says(number: usize) {
+        println!("\nsays: {number}");
     }
 }
 
