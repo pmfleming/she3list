@@ -106,7 +106,8 @@ pub enum BegunBy {
     /// It has looked at everything again.
     Root,
     /// The session manager of the computer. That is so for [`Action::Reboot`] after an
-    /// installation, when root's programs are from another build and could not be asked.
+    /// installation that changed the api, when root's programs are from another build and
+    /// could not be asked. What root looks at before it was looked at all the same.
     Logind,
 }
 

@@ -68,8 +68,8 @@ impl Ledger {
     }
 }
 
-/// Whether root's side said that it is from another build. That is so after an installation,
-/// until everything is started again.
+/// Whether root's side said that it is from another build. That is so after an installation
+/// that changed the api, until everything is started again.
 #[must_use]
 pub fn is_other_build(error: &anyhow::Error) -> bool {
     let reason = error.downcast_ref::<CannotConnect>();

@@ -29,9 +29,10 @@ pub enum NoLog {
 pub enum NoWorker {
     /// It is not there, or this person may not speak to it.
     NotReached,
-    /// It is from another build. That is so after an installation, until the next start of
-    /// everything: [`UpdateState::awaits_restart`](crate::overview::UpdateState::awaits_restart)
-    /// says the same.
+    /// It is from another build. That is so after an installation that changed the api, until
+    /// the next start of everything:
+    /// [`UpdateState::awaits_restart`](crate::overview::UpdateState::awaits_restart) says the
+    /// same.
     OtherBuild,
     /// It was asked and said nothing in time.
     Silent,
