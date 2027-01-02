@@ -403,25 +403,24 @@ impl Operation<ConnectProgress> {
     ///
     /// Its end and a cancellation have one order. When the cancellation was first, a success
     /// that was just found out is none: its link is about to be disconnected, and it may not
-    /// open a sign-in page. The same holds when NetworkManager is another one by now.
+    /// open a sign-in page. A failure is none either: what was being ended found nothing more.
+    /// The same holds when NetworkManager is another one by now.
     pub(crate) fn step(&self, step: ConnectStep) -> Option<ConnectProgress> {
-        let connected = matches!(step, ConnectStep::Connected(_));
+        let over = step.is_over();
         // Asks the bus, so not while the table is locked: a cancellation must not wait for it.
-        let nm = connected.then(|| Some(Arc::clone(&self.operations.table().get(&self.id)?.nm)));
+        let nm = over.then(|| Some(Arc::clone(&self.operations.table().get(&self.id)?.nm)));
         let lost = nm
             .flatten()
             .is_some_and(|nm| nm.ensure_current_owner().is_err());
         let table = self.operations.table();
         let entry = table.get(&self.id)?;
-        let ended_first = connected && (lost || self.cancellation.load(Ordering::Acquire));
-        let step = match step {
-            ConnectStep::Cancelled { .. } => ConnectStep::Cancelled {
+        let ended_first = over && (lost || self.cancellation.load(Ordering::Acquire));
+        let step = if ended_first || matches!(step, ConnectStep::Cancelled { .. }) {
+            ConnectStep::Cancelled {
                 timed_out: entry.timed_out,
-            },
-            _ if ended_first => ConnectStep::Cancelled {
-                timed_out: entry.timed_out,
-            },
-            step => step,
+            }
+        } else {
+            step
         };
         let mut told = None;
         self.tell.send_if_modified(|now| {

@@ -10,7 +10,9 @@ use crate::application::{Application, ConnectOutcome, ConnectRequest};
 use crate::auth::Credentials;
 use crate::daemon_methods::one_network;
 use crate::daemon_runtime::{ConnectAttemptKey, DaemonRuntime, Operation};
-use crate::error::{DomainError, ErrorCodeExt, ErrorOperation, ErrorReport, Rule, field_name};
+use crate::error::{
+    DomainError, ErrorCode, ErrorCodeExt, ErrorOperation, ErrorReport, Rule, field_name,
+};
 use crate::model::{ConnectFailureReason, ConnectTargetIdentity, ConnectTargetIdentityExt};
 use crate::nm::Nm;
 
@@ -142,37 +144,45 @@ fn run(
             });
         })
     });
-    let (reason, step) = match connected {
-        Ok(ConnectOutcome::Succeeded(result)) => (None, ConnectStep::Connected(Box::new(result))),
-        Ok(ConnectOutcome::Cancelled) => (None, ConnectStep::Cancelled { timed_out: false }),
+    let step = match connected {
+        Ok(ConnectOutcome::Succeeded(result)) => ConnectStep::Connected(Box::new(result)),
+        Ok(ConnectOutcome::Cancelled) => ConnectStep::Cancelled { timed_out: false },
         Ok(ConnectOutcome::Failed { result, error }) => {
-            let failed = ConnectFailed {
+            ConnectStep::Failed(Box::new(ConnectFailed {
                 reason: result.reason,
                 failure: error.failure(),
                 attempt: Attempt::Tried(Box::new(result)),
-            };
-            (failed.reason, ConnectStep::Failed(Box::new(failed)))
+            }))
         }
-        // It never reached an access point.
-        Err(error) => {
-            let report = ErrorReport::from_error(&error, ErrorOperation::Connect);
-            let reason = report.code.connect_reason();
-            let recovery_prompt = reason.and_then(crate::model::prompts::recovery);
-            let failed = ConnectFailed {
-                reason,
-                failure: report.failure(),
-                attempt: Attempt::NotTried {
-                    recovery_prompt: recovery_prompt.map(Box::new),
-                },
-            };
-            (reason, ConnectStep::Failed(Box::new(failed)))
-        }
+        Err(error) => before_an_access_point(&error),
     };
-    let succeeded = matches!(step, ConnectStep::Connected(_));
-    if let Some(told) = operation.step(step) {
-        log_end(operation.id(), &told);
+    // What was told counts, and not what was found: a cancellation may have been first.
+    let Some(told) = operation.step(step) else {
+        return (None, false);
+    };
+    log_end(operation.id(), &told);
+    match told.step {
+        ConnectStep::Connected(_) => (None, true),
+        ConnectStep::Failed(failed) => (failed.reason, false),
+        _ => (None, false),
     }
-    (reason, succeeded)
+}
+
+/// It never reached one.
+fn before_an_access_point(error: &anyhow::Error) -> ConnectStep {
+    let report = ErrorReport::from_error(error, ErrorOperation::Connect);
+    if report.code == ErrorCode::Cancelled {
+        return ConnectStep::Cancelled { timed_out: false };
+    }
+    let reason = report.code.connect_reason();
+    let recovery_prompt = reason.and_then(crate::model::prompts::recovery);
+    ConnectStep::Failed(Box::new(ConnectFailed {
+        reason,
+        failure: report.failure(),
+        attempt: Attempt::NotTried {
+            recovery_prompt: recovery_prompt.map(Box::new),
+        },
+    }))
 }
 
 fn log_end(request_id: &str, told: &ConnectProgress) {
@@ -207,6 +217,8 @@ fn log_end(request_id: &str, told: &ConnectProgress) {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::{Arc, atomic::Ordering};
+
     use nm_api::events::{Attempt, ConnectProgress, ConnectStep};
     use nm_api::params::ConnectTargetParams;
     use nm_api::refusals::Problem;
@@ -214,7 +226,9 @@ mod tests {
 
     use super::{connect_request, run, validated_identity};
     use crate::application::Application;
+    use crate::daemon_runtime::Operation;
     use crate::model::{EnterpriseAuth, example_connect_target};
+    use crate::test_support::bus::TestBus;
     use crate::test_support::messages::connect_begun;
     use crate::test_support::workflows::{FakeNm, Outcome, isolated};
 
@@ -307,6 +321,54 @@ mod tests {
                 let fake = FakeNm::new([Outcome::CancelOnSuccess], false)?;
                 let end = told(&fake, to(example_connect_target(false)))?;
                 assert_eq!(end.step, ConnectStep::Cancelled { timed_out: false });
+                Ok(())
+            },
+        )
+    }
+
+    /// Whoever asked it to end, or a NetworkManager that is another one by now, was first. That
+    /// is no failure of the network, and no success that a wrong password is forgotten for.
+    #[test]
+    fn a_connect_that_was_ended_first_is_cancelled_and_forgets_nothing() -> anyhow::Result<()> {
+        isolated(
+            concat!(
+                module_path!(),
+                "::a_connect_that_was_ended_first_is_cancelled_and_forgets_nothing"
+            ),
+            || {
+                let cancelled = ConnectStep::Cancelled { timed_out: false };
+                // It finds no such network, which is what is left of the reading.
+                let elsewhere = || ConnectTargetParams {
+                    key: Some("ssid-hex:4c6162|security:personal".into()),
+                    ..Default::default()
+                };
+                let fake = FakeNm::new([], false)?;
+                let (operation, told) = fake.operation(connect_begun())?;
+                fake.cancellation().store(true, Ordering::Release);
+                let nm = fake.nm.scoped()?;
+                let end = run(&nm, &operation, elsewhere());
+                assert_eq!(told.borrow().step, cancelled, "cancelled while it read");
+                assert_eq!(end, (None, false));
+
+                let bus = TestBus::new()?;
+                let fake = FakeNm::on_bus(&bus, [Outcome::Connected])?;
+                let nm = fake.nm.scoped()?;
+                // The one that the operation began with still answers, and is not it any more.
+                fake.peer.server.release_name(crate::nm::NM_DEST)?;
+                let (operation, told) = Operation::alone(Arc::clone(&nm), connect_begun());
+                let end = run(&nm, &operation, elsewhere());
+                assert_eq!(told.borrow().step, cancelled, "another NetworkManager");
+                assert_eq!(end, (None, false));
+
+                let (operation, told) = Operation::alone(Arc::clone(&nm), connect_begun());
+                let target = Some(example_connect_target(false));
+                let params = ConnectTargetParams {
+                    target,
+                    ..Default::default()
+                };
+                let end = run(&nm, &operation, params);
+                assert_eq!(told.borrow().step, cancelled, "connected too late");
+                assert_eq!(end, (None, false), "nobody was told of a success");
                 Ok(())
             },
         )
