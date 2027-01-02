@@ -1,4 +1,4 @@
-//! The library by which BlueR talks to the bus. `vendor/README.md` says what is changed in it.
+//! The library by which BlueR talks to the bus. `vendor/README.md` says which one it is.
 use std::{sync::Arc, time::Duration};
 
 use dbus::{
@@ -41,5 +41,27 @@ async fn a_message_that_waits_to_be_written_was_not_refused() {
     for asked in asked {
         assert_eq!(asked.await.unwrap(), (false,));
     }
+    writes.abort();
+}
+
+/// A message that is longer than what the socket takes at once goes out, also if nothing comes in
+/// meanwhile. Its own test of this wants the bus of the session.
+#[tokio::test]
+async fn a_long_message_is_written_to_its_end() {
+    let bus = test_bus::Bus::new();
+    let mut channel = Channel::open_private(&bus.address).unwrap();
+    channel.register().unwrap();
+    let (writes, connection) = dbus_tokio::connection::from_channel(channel).unwrap();
+    let connection: Arc<SyncConnection> = connection;
+    let writes = tokio::spawn(writes);
+
+    let limit = Duration::from_secs(10);
+    let nobody = Proxy::new("made.up.Nobody", "/", limit, connection);
+    let long = vec![0_u8; 4 * 1024 * 1024];
+    let asked = nobody.method_call::<(), _, _, _>("made.up.Nobody", "Whatever", (long,));
+    // The bus says so only when it has read all of it.
+    let error = asked.await.unwrap_err();
+    let nobody_is_there = "org.freedesktop.DBus.Error.ServiceUnknown";
+    assert_eq!(error.name(), Some(nobody_is_there));
     writes.abort();
 }

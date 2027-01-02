@@ -38,7 +38,7 @@ name = "session_recovery"
 path = "test_support/session_recovery.rs"
 
 [dev-dependencies]
-# Only for the test of what `vendor` changes. BlueR brings both.
+# Only for the tests of what `vendor` mends. BlueR brings both.
 dbus = "0.9"
 dbus-tokio = "0.7"
 rustix = { version = "1", features = ["process"] }

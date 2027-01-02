@@ -31,7 +31,7 @@ members = [
   "lenses/tv/crates/*",
 ]
 exclude = [
-  # A patched copy of somebody else's crate, used through [patch.crates-io] below.
+  # Somebody else's crate from after its last release, used through [patch.crates-io] below.
   "daemons/bt/vendor/dbus-tokio",
   # Samples that the lens checks as workspaces of their own, each with its lockfile.
   # Their contracts must not count as contracts of this project.
@@ -149,6 +149,6 @@ zed-font-kit = { opt-level = 2, debug = false }
 zeno = { opt-level = 2, debug = false }
 
 [patch.crates-io]
-# BlueR talks to BlueZ through it. As published it can say that a message was not sent which
-# goes out. One line is changed. See daemons/bt/vendor/README.md, also for when it goes.
+# BlueR talks to BlueZ through it. This is its own code from after the last release, which can say
+# that a message was not sent that goes out. See daemons/bt/vendor/README.md, also for when it goes.
 dbus-tokio = { path = "daemons/bt/vendor/dbus-tokio" }

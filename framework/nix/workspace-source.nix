@@ -21,7 +21,7 @@ let
     "shelllist-hyprland"
     "shelllist-search"
   ];
-  # Patched third-party crates; see daemons/bt/vendor/README.md.
+  # Third-party crates that are not as released; see daemons/bt/vendor/README.md.
   vendor = root + "/daemons/bt/vendor";
   manifests = folder: fileset.fileFilter (file: file.name == "Cargo.toml") (root + "/${folder}");
 in

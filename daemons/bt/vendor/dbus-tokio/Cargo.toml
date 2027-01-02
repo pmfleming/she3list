@@ -1,5 +1,5 @@
 # The manifest of dbus-tokio 0.7.6 as it is published, without its examples and tests.
-# See ../README.md.
+# The code is newer. See ../README.md.
 
 [package]
 edition = "2018"
