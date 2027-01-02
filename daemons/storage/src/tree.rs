@@ -5,7 +5,7 @@ use crate::{
 use anyhow::{Result, ensure};
 use std::{
     collections::HashSet,
-    fs::{self, Metadata},
+    fs::{self, File, Metadata},
     os::unix::{ffi::OsStrExt, fs::MetadataExt},
     path::{Path, PathBuf},
     sync::atomic::{AtomicBool, Ordering},
@@ -201,12 +201,12 @@ fn traverse(
             !cancel.load(Ordering::Relaxed) && Instant::now() < deadline,
             "Scan interrupted"
         );
-        let (dm, children) = walk.directory(&directory)?;
+        let (dm, folder, children) = walk.directory(&directory)?;
         visit(directory, dm);
         entries += 1;
         for entry in children {
             ensure!(entries < MAX_FILES, "Artifact entry limit exceeded");
-            let (path, meta) = walk.child(&entry)?;
+            let (path, meta) = walk.child(&folder, &entry)?;
             if meta.is_dir() {
                 todo.push(path);
                 continue;
@@ -221,8 +221,11 @@ fn traverse(
 }
 // Which mount a path is on. Two mounts of one file system have the same device.
 pub(crate) fn mount(path: &Path) -> Result<u64> {
-    use rustix::fs::{AtFlags, CWD, StatxFlags, statx};
-    let found = statx(CWD, path, AtFlags::SYMLINK_NOFOLLOW, StatxFlags::MNT_ID)?;
+    mount_at(rustix::fs::CWD, path)
+}
+fn mount_at(folder: impl std::os::fd::AsFd, name: impl rustix::path::Arg) -> Result<u64> {
+    use rustix::fs::{AtFlags, StatxFlags, statx};
+    let found = statx(folder, name, AtFlags::SYMLINK_NOFOLLOW, StatxFlags::MNT_ID)?;
     ensure!(
         found.stx_mask & StatxFlags::MNT_ID.bits() != 0,
         "The file system does not say where it is mounted"
@@ -240,8 +243,17 @@ struct Traversal {
     digest: Fingerprint,
 }
 impl Traversal {
-    // A directory once checked and counted, with its children in name order.
-    fn directory(&mut self, directory: &Path) -> Result<(Metadata, Vec<fs::DirEntry>)> {
+    // What is mounted here is somewhere else too, also when it is of the same file system,
+    // and also when it is a file.
+    fn here(&self, folder: impl std::os::fd::AsFd, name: impl rustix::path::Arg) -> Result<()> {
+        ensure!(
+            mount_at(folder, name)? == self.mount,
+            "Something is mounted in the artifact"
+        );
+        Ok(())
+    }
+    // A directory once checked and counted, open, with its children in name order.
+    fn directory(&mut self, directory: &Path) -> Result<(Metadata, File, Vec<fs::DirEntry>)> {
         let dm = fs::symlink_metadata(directory)?;
         ensure!(
             dm.is_dir()
@@ -250,33 +262,34 @@ impl Traversal {
                 && owned(directory),
             "Unsafe artifact directory"
         );
-        // A folder of the same file system that is mounted here is somewhere else too.
-        ensure!(
-            mount(directory)? == self.mount,
-            "Something is mounted in the artifact"
-        );
+        self.here(rustix::fs::CWD, directory)?;
         self.result.observe(&mut self.digest, directory, &dm);
         self.result.bytes += dm.blocks() * 512;
         let mut children: Vec<_> = fs::read_dir(directory)?.collect::<std::io::Result<_>>()?;
         children.sort_by_key(fs::DirEntry::file_name);
-        Ok((dm, children))
+        Ok((dm, File::open(directory)?, children))
     }
     // A directory's entry that may be in this kind of artifact: this user's,
     // on the artifact's device, and a symlink only where the kind has them.
-    fn child(&self, entry: &fs::DirEntry) -> Result<(PathBuf, Metadata)> {
+    fn child(&self, folder: &File, entry: &fs::DirEntry) -> Result<(PathBuf, Metadata)> {
         let name = entry.file_name();
         ensure!(
             admissible(&name.to_string_lossy(), self.kind),
             "Source or nested repository in artifact"
         );
         let path = entry.path();
-        let meta = fs::symlink_metadata(&path)?;
+        // By the open directory, as the mount below: a whole path for each would cost more.
+        let meta = entry.metadata()?;
         ensure!(
             (!meta.file_type().is_symlink() || self.links)
                 && meta.dev() == self.device
                 && meta.uid() == uid(),
             "Foreign, mounted or symlinked artifact"
         );
+        // A directory is looked at when it is its turn.
+        if !meta.is_dir() {
+            self.here(folder, name)?;
+        }
         Ok((path, meta))
     }
     // A checked entry that is not a directory, observed and counted. `first`

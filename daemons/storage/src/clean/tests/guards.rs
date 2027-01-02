@@ -355,3 +355,45 @@ fn a_cache_that_holds_something_pinned_is_left_out_whole() {
     assert_eq!((run.removed, run.skipped), (0, 1), "{run:?}");
     assert!(notes.exists());
 }
+
+#[test]
+fn a_file_that_is_mounted_in_a_cache_keeps_all_of_it() {
+    if !where_mounts_are_private("a_file_that_is_mounted_in_a_cache_keeps_all_of_it") {
+        return;
+    }
+    let at = now() + 31 * DAY;
+    // What is mounted is another file of the same disk, and the same file once more.
+    for other in [true, false] {
+        for before in [true, false] {
+            let (_temp, config, modules) = node_modules();
+            fs::create_dir(modules.join("before")).unwrap();
+            fs::write(modules.join("before/e.js"), "e.js").unwrap();
+            let place = modules.join("pkg/b.js");
+            let source = match other {
+                true => treasure(&config).join("b.js"),
+                false => place.clone(),
+            };
+            let here = || mount(&["--bind", source.to_str().unwrap()], &place);
+            if before {
+                here();
+            }
+            let snapshot = measured(&config, at, &idle);
+            let eligible = snapshot.candidates.iter().any(|c| c.eligible);
+            assert_eq!(eligible, !before, "{other}: {snapshot:?}");
+            if !before {
+                here();
+            }
+            let steps = Cell::new(0);
+            let moved = Cell::new(false);
+            let expired = |_| {
+                steps.set(steps.get() + 1);
+                moved.set(moved.get() || on_its_way(&config) > 0);
+                false
+            };
+            let run = run(&config, &snapshot, Trigger::Manual, at, &idle, &expired);
+            assert_eq!(run.removed, 0, "{other}, {before}: {run:?}");
+            assert_eq!(files(&modules), 5, "{other}, {before}");
+            assert!(!moved.get());
+        }
+    }
+}
