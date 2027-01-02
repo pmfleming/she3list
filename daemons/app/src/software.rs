@@ -5,7 +5,9 @@ use anyhow::{Context, Result};
 pub(crate) use app_api::software::{
     Installation, Record, Release, ReleaseState, Snapshot, UpdateRoute,
 };
-use shelllist_daemon_core::{BlockingCaller, blocking_caller::NoAnswer, socket::Refused};
+use shelllist_daemon_core::{
+    BlockingCaller, api::Daemon as _, blocking_caller::NoAnswer, socket::Refused,
+};
 use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},

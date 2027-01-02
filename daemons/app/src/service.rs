@@ -9,7 +9,6 @@ use std::{
 };
 
 use shelllist_daemon_core::{
-    api::Daemon as _,
     field_name,
     persistence::Persistence,
     socket::{FieldName, Refused, Rule},
