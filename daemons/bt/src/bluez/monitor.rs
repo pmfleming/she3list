@@ -7,7 +7,7 @@ use futures::{
     StreamExt,
     stream::{AbortHandle, Abortable, BoxStream, SelectAll},
 };
-use std::{collections::HashMap, time::Duration};
+use std::{collections::HashMap, sync::atomic::Ordering, time::Duration};
 use tokio::time::Instant;
 
 enum Event {
@@ -120,6 +120,7 @@ pub(super) async fn begin(backend: &BluezBackend) -> Result<Watches> {
         watches.adapter(backend, &name).await?;
     }
     // Nobody has watched until now.
+    backend.adapter_changes.fetch_add(1, Ordering::AcqRel);
     backend.device_gone.notify_one();
     Ok(watches)
 }
@@ -247,8 +248,12 @@ fn device_key(adapter: &str, address: Address) -> String {
 
 async fn handle_event(backend: &BluezBackend, watches: &mut Watches, event: Event) -> Result<()> {
     match event {
-        Event::Session(SessionEvent::AdapterAdded(name)) => watches.adapter(backend, &name).await?,
+        Event::Session(SessionEvent::AdapterAdded(name)) => {
+            backend.adapter_changes.fetch_add(1, Ordering::AcqRel);
+            watches.adapter(backend, &name).await?;
+        }
         Event::Session(SessionEvent::AdapterRemoved(name)) => {
+            backend.adapter_changes.fetch_add(1, Ordering::AcqRel);
             backend.disconnects.lock().await.remove(&name, None);
             backend.link_signals.lock().await.invalidate(&name, None);
             watches.remove_adapter(&name);

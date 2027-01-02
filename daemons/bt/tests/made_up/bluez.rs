@@ -586,3 +586,12 @@ pub async fn many(bluez: &Connection, radio: &Radio) {
         );
     }
 }
+
+/// The lantern is there again, paired.
+#[allow(dead_code)] // Only the socket test removes it.
+pub async fn lantern_comes(bluez: &Connection, radio: &Radio) {
+    let lantern = Device::new(radio, "Paper Lantern", "audio-headset", true);
+    let server = bluez.object_server();
+    let new = server.at(device(STUDY, "01"), lantern).await.unwrap();
+    assert!(new.is_none());
+}

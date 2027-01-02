@@ -22,6 +22,16 @@ const BATTERY_INTERFACE: &str = "org.bluez.Battery1";
 
 /// Reads every BlueZ object, interface and property in one round trip.
 pub(in crate::bluez) async fn fetch(connection: &zbus::Connection) -> Result<ManagedObjects> {
+    let answer = ask(connection).await;
+    let answer = answer.inspect_err(|error| tracing::warn!(%error, "BlueZ object listing failed"));
+    Ok(answer?.1)
+}
+
+/// The same with the name on the bus of the one who answered. Whoever asks says it in the log if
+/// it fails.
+pub(in crate::bluez) async fn ask(
+    connection: &zbus::Connection,
+) -> Result<(String, ManagedObjects)> {
     let reply = connection
         .call_method(
             Some(SERVICE),
@@ -31,9 +41,12 @@ pub(in crate::bluez) async fn fetch(connection: &zbus::Connection) -> Result<Man
             &(),
         )
         .await
-        .and_then(|reply| reply.body().deserialize::<ManagedObjects>());
+        .and_then(|reply| {
+            let objects = reply.body().deserialize::<ManagedObjects>()?;
+            let sender = reply.header().sender().map(ToString::to_string);
+            Ok((sender.unwrap_or_default(), objects))
+        });
     reply.map_err(|error| {
-        tracing::warn!(%error, "BlueZ object listing failed");
         let why = match &error {
             zbus::Error::MethodError(name, ..) => of_the_bus(name),
             zbus::Error::FDO(error) => of_the_bus(&error.name()),
