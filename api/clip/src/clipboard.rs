@@ -13,10 +13,10 @@ use crate::{
     },
     params::{
         ActionParams, DeleteEntriesParams, EditCancelParams, EditCommitParams, EntryAction,
-        EntryParams, EntryTarget, FileSelection, FileSelectionOperation, InteractiveScreenshot,
-        OperationParams, PauseParams, PublishParams, PublishTextParams, QueryParams,
-        ScreenshotMode, ScreenshotRegion, SearchParams, SensitiveTextParams, SessionParams,
-        SettingsUpdate, ThumbnailParams, WipeParams,
+        EntryParams, EntryTarget, FilePath, FileSelection, FileSelectionOperation,
+        InteractiveScreenshot, OperationParams, PauseParams, PublishParams, PublishTextParams,
+        QueryParams, ScreenshotMode, ScreenshotRegion, SearchParams, SensitiveTextParams,
+        SessionParams, SettingsUpdate, ThumbnailParams, WipeParams,
     },
     refusals::{
         NoEntry, NoHistory, NoOperation, NoPage, NoScreenshot, NoSession, NoThumbnail, NotActed,
@@ -217,7 +217,7 @@ shelllist_daemon_core::declare_api! {
             result: OperationResult, refuses: NotPublished, handler: publish_files,
             policy: EFFECT,
             example: FileSelection {
-                operation: FileSelectionOperation::Copy, paths: vec!["/home/a/b.txt".into()],
+                operation: FileSelectionOperation::Copy, paths: vec![FilePath::new("/home/a/b.txt")],
             },
         }
         GetSettings {

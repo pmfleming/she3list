@@ -8,7 +8,9 @@ use crate::{
         OperationKind, OperationResult, OperationStatus, Paste, Publication, Seal, Search, Session,
         SessionState, Settings, UpdatedSettings,
     },
-    params::{Cursor, EntryAction, EntryParams, FileSelectionOperation, Page, SessionParams},
+    params::{
+        Cursor, EntryAction, EntryParams, FilePath, FileSelectionOperation, Page, SessionParams,
+    },
 };
 
 pub fn session_params() -> SessionParams {
@@ -51,8 +53,8 @@ pub fn details() -> EntryDetails {
         entry: entry(),
         text: Some(Secret::new("file:///home/a/b.png\n".into())),
         files: vec![FilePreview {
-            display_name: "b.png".into(),
-            uri: "file:///home/a/b.png".into(),
+            display_name: Secret::new("b.png".into()),
+            uri: Secret::new("file:///home/a/b.png".into()),
             exists: true,
             operation: FileSelectionOperation::Cut,
         }],
@@ -131,7 +133,7 @@ pub fn operation(status: OperationStatus) -> OperationResult {
         kind: OperationKind::Entry(EntryAction::ImageAsFile),
         status,
         message: "Image file copied".into(),
-        path: Some("/home/a/Pictures/b.png".into()),
+        path: Some(FilePath::new("/home/a/Pictures/b.png")),
         warning: Some("A copy is left".into()),
         revision: 2,
     }

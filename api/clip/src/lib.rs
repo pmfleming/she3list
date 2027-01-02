@@ -59,9 +59,10 @@
 //!
 //! # What must not be seen
 //!
-//! A content that is sent whole is a [`Secret`](shelllist_daemon_core::socket::Secret). The
-//! preview of an entry and the text of a search are texts like others, because a page is copied
-//! and compared. `{:?}` shows only how long they are.
+//! A content that is sent whole is a [`Secret`](shelllist_daemon_core::socket::Secret), and so
+//! are the names and [paths](params::FilePath) of its files. The preview of an entry and the text
+//! of a search are texts like others: a window shows both, and keeps and compares whole pages,
+//! so each of its uses would be one that reveals. `{:?}` shows only how long they are.
 //!
 //! # What a deletion does
 //!

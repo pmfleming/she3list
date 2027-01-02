@@ -1,16 +1,19 @@
 //! What the types say beyond their fields.
+use std::{ffi::OsString, os::unix::ffi::OsStringExt as _, path::PathBuf};
+
 use clip_api::{
     ClipDaemon, LEFT_AFTER_DELETING, LEFT_AFTER_EDITING, MAX_CONTENT_BYTES, MAX_DELETE_ENTRIES,
     MAX_FILES, MAX_QUERY_LIMIT, MAX_TEXT_BYTES,
     clipboard::{
         Action, DeleteEntries, Details, EditCommit, HistoryQuery, HistorySearch, Method, Publish,
-        PublishSensitive, PublishText, Stream,
+        PublishFiles, PublishSensitive, PublishText, Stream,
     },
     examples,
-    model::{EntryDetails, FilePreview, History, OperationStatus, Search},
+    model::{Edit, EntryDetails, FilePreview, History, OperationResult, OperationStatus, Search},
     params::{
-        DeleteEntriesParams, EditCommitParams, EntryTarget, Page, PublishParams, PublishTextParams,
-        QueryParams, SearchParams, SensitiveTextParams,
+        DeleteEntriesParams, EditCommitParams, EntryTarget, FilePath, FileSelection,
+        FileSelectionOperation, Page, PublishParams, PublishTextParams, QueryParams, SearchParams,
+        SensitiveTextParams,
     },
 };
 use shelllist_daemon_core::{
@@ -31,8 +34,8 @@ fn no_debug_text_has_what_was_copied() {
     let mut entry = examples::entry();
     entry.preview = MADE_UP.into();
     let file = FilePreview {
-        display_name: MADE_UP.into(),
-        uri: MADE_UP.into(),
+        display_name: secret(),
+        uri: secret(),
         ..examples::details().files.remove(0)
     };
     let details = EntryDetails {
@@ -59,6 +62,19 @@ fn no_debug_text_has_what_was_copied() {
         mime: "text/plain".into(),
         bytes: Secret::new(MADE_UP.as_bytes().to_vec().into()),
     };
+    let begun = Edit {
+        value: secret(),
+        ..examples::edit()
+    };
+    let files = FileSelection {
+        operation: FileSelectionOperation::Copy,
+        paths: vec![FilePath::new(MADE_UP)],
+    };
+    // For a picture that was copied as a file this is the person's own path.
+    let made = OperationResult {
+        path: Some(FilePath::new(MADE_UP)),
+        ..examples::operation(OperationStatus::Completed)
+    };
     for said in [
         format!("{entry:?}"),
         format!("{details:?}"),
@@ -67,6 +83,9 @@ fn no_debug_text_has_what_was_copied() {
         format!("{edit:?}"),
         format!("{bytes:?}"),
         format!("{:?}", PublishTextParams { text: secret() }),
+        format!("{begun:?}"),
+        format!("{files:?}"),
+        format!("{made:?}"),
     ] {
         assert!(!said.contains(MADE_UP), "{said}");
         assert!(said.contains("<20 bytes>"), "{said}");
@@ -166,14 +185,14 @@ fn the_largest_page_fits_its_limit() {
 #[test]
 fn the_largest_text_fits_its_limit() {
     let long = "%7B".repeat(MAX_TEXT_BYTES / MAX_FILES);
-    let file = FilePreview {
-        display_name: long.clone(),
-        uri: long,
+    let file = || FilePreview {
+        display_name: Secret::new(long.clone()),
+        uri: Secret::new(long.clone()),
         ..examples::details().files.remove(0)
     };
     let details = || EntryDetails {
         text: Some(Secret::new("x".repeat(MAX_TEXT_BYTES))),
-        files: vec![file.clone(); MAX_FILES],
+        files: std::iter::repeat_with(file).take(MAX_FILES).collect(),
         ..examples::details()
     };
     let written = Details::write_answer(&Ok(details())).unwrap();
@@ -189,6 +208,20 @@ fn the_largest_text_fits_its_limit() {
         paste_session_id: Some("s".repeat(128)),
     };
     EditCommit::write_params(&commit).unwrap();
+}
+
+/// The longest paths that the system takes, of any bytes.
+#[test]
+fn the_most_files_fit_into_a_request_as_they_are() {
+    let path = PathBuf::from(OsString::from_vec([b"/", [0xff; 4094].as_slice()].concat()));
+    let files = FileSelection {
+        operation: FileSelectionOperation::Cut,
+        paths: vec![FilePath::new(path.clone()); MAX_FILES],
+    };
+    let written = PublishFiles::write_params(&files).unwrap();
+    let read = PublishFiles::read_params(&written).unwrap();
+    assert_eq!(read, files);
+    assert_eq!(read.paths[0].reveal_secret(), path);
 }
 
 fn content(size: usize) -> PublishParams {

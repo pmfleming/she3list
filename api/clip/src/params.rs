@@ -1,5 +1,11 @@
 //! What the methods take.
-use std::{fmt, path::PathBuf};
+use std::{
+    ffi::OsStr,
+    fmt,
+    os::unix::ffi::{OsStrExt as _, OsStringExt as _},
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 use serde::{
     Deserialize, Deserializer, Serialize, Serializer,
@@ -302,6 +308,44 @@ impl Visitor<'_> for Whole {
     }
 }
 
+/// The path of a file, as the bytes that it is: a name on Linux need not be a text. What was
+/// copied can be a file, so its path is content and a [`Secret`]. Clones share the one there is.
+#[derive(Debug, Clone)]
+pub struct FilePath(Arc<Secret<Content>>);
+
+impl FilePath {
+    pub fn new(path: impl Into<PathBuf>) -> Self {
+        let bytes = path.into().into_os_string().into_vec();
+        Self(Arc::new(Secret::new(Content(bytes))))
+    }
+
+    /// The path. Use it where it stands, and do not keep it.
+    #[must_use]
+    pub fn reveal_secret(&self) -> &Path {
+        Path::new(OsStr::from_bytes(self.0.reveal_secret().as_ref()))
+    }
+}
+
+impl PartialEq for FilePath {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.reveal_secret() == other.0.reveal_secret()
+    }
+}
+
+impl Eq for FilePath {}
+
+impl Serialize for FilePath {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        self.0.as_ref().serialize(serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for FilePath {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        Secret::deserialize(deserializer).map(Arc::new).map(Self)
+    }
+}
+
 /// The same for a text.
 #[derive(Debug, Serialize, Deserialize)]
 pub struct PublishTextParams {
@@ -336,7 +380,7 @@ pub enum FileSelectionOperation {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FileSelection {
     pub operation: FileSelectionOperation,
-    pub paths: Vec<PathBuf>,
+    pub paths: Vec<FilePath>,
 }
 
 /// What is `None` stays as it is.

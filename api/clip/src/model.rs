@@ -6,7 +6,7 @@ use shelllist_daemon_core::socket::Secret;
 
 use crate::{
     Hidden,
-    params::{EntryAction, FileSelectionOperation, Page},
+    params::{EntryAction, FilePath, FileSelectionOperation, Page},
     refusals::NoHistory,
 };
 
@@ -71,24 +71,12 @@ pub struct ImageMetadata {
 }
 
 /// A file that an entry names. Its name and address are content too.
-#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Serialize, Deserialize)]
 pub struct FilePreview {
-    pub display_name: String,
-    pub uri: String,
+    pub display_name: Secret<String>,
+    pub uri: Secret<String>,
     pub exists: bool,
     pub operation: FileSelectionOperation,
-}
-
-impl fmt::Debug for FilePreview {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter
-            .debug_struct("FilePreview")
-            .field("display_name", &Hidden(&self.display_name))
-            .field("uri", &Hidden(&self.uri))
-            .field("exists", &self.exists)
-            .field("operation", &self.operation)
-            .finish()
-    }
 }
 
 /// `text` is at most 256 KiB, the start of the entry when `preview_truncated`. The rest
@@ -155,8 +143,9 @@ pub struct OperationResult {
     pub status: OperationStatus,
     /// What happened, for people.
     pub message: String,
-    /// The file that was made.
-    pub path: Option<String>,
+    /// The file that is on the clipboard now: one that was made, or the picture that the entry
+    /// names.
+    pub path: Option<FilePath>,
     /// What is left, or did not work, although the rest is done.
     pub warning: Option<String>,
     /// Goes up with every state of the same operation.

@@ -1,12 +1,20 @@
 //! The commands that ask the running daemon. They print words for people, and end with an
 //! error unless everything was done.
-use std::process::{Output, Stdio};
+use std::{
+    ffi::OsStr,
+    os::unix::ffi::OsStrExt as _,
+    process::{Output, Stdio},
+};
 
 use anyhow::{Context as _, Result};
-use clip_api::{clipboard::Details, params::EntryParams};
+use clip_api::{
+    clipboard::{Action, Details, SessionBegin},
+    model::EntryKind,
+    params::{ActionParams, EntryAction, EntryParams},
+};
 use tokio::{io::AsyncWriteExt as _, process::Child};
 
-use crate::support::{Session, history, no, until};
+use crate::support::{Session, history, no, png, until};
 
 fn words(output: &Output) -> String {
     let said = [&output.stdout[..], &output.stderr[..]].concat();
@@ -103,6 +111,31 @@ async fn files_are_published_by_name_to_copy_or_to_cut() -> Result<()> {
         assert!(!output.status.success(), "{arguments:?}");
         assert!(!words(&output).is_empty());
     }
+    session.shutdown().await
+}
+
+/// A name is bytes, and Linux asks no more of it.
+#[tokio::test]
+async fn a_file_has_any_name_there_is() -> Result<()> {
+    let (mut session, mut peer) = Session::recording().await?;
+    let folder = tempfile::tempdir()?;
+    let path = folder.path().join(OsStr::from_bytes(b"made \xff up.png"));
+    std::fs::write(&path, png())?;
+    let output = session.command(&["publish-files"]).arg(&path).output();
+    let output = output.await?;
+    assert!(output.status.success(), "{}", words(&output));
+    let entry = until("it is recorded", async || {
+        Ok(history(&mut peer).await?.entries.pop())
+    })
+    .await?;
+    assert_eq!(entry.kind, EntryKind::Image);
+    let begun = peer.call::<SessionBegin>(&()).await?.map_err(no)?;
+    let link = ActionParams {
+        session_id: Some(begun.id),
+        ..ActionParams::of(entry.id, entry.revision, EntryAction::ImageAsFile)
+    };
+    let linked = peer.call::<Action>(&link).await?.map_err(no)?;
+    assert_eq!(linked.path.unwrap(), path.to_string_lossy());
     session.shutdown().await
 }
 
