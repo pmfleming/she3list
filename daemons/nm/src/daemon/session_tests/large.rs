@@ -71,6 +71,7 @@ const SERVICES: usize = 128;
 /// which is 9000 bytes.
 struct Crowd;
 
+type Record = (i32, u16, u16, Vec<u8>);
 type Address = (i32, i32, Vec<u8>);
 type Service = (u16, u16, u16, String, Vec<Address>, String);
 
@@ -83,7 +84,7 @@ impl Crowd {
         class: u16,
         kind: u16,
         _flags: u64,
-    ) -> (Vec<(i32, u16, u16, Vec<u8>)>, u64) {
+    ) -> (Vec<Record>, u64) {
         let labels = |name: &str| {
             let mut bytes = Vec::new();
             for label in name.split('.') {
@@ -107,7 +108,6 @@ impl Crowd {
         (records.collect(), 0)
     }
 
-    #[expect(clippy::type_complexity, reason = "systemd-resolved gives this")]
     fn resolve_service(
         &self,
         interface: i32,
