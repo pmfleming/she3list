@@ -259,7 +259,7 @@ async fn the_panel_recovers_an_interrupted_deployment_without_a_rebuild() {
     assert_eq!(f.profile("active"), f.root().join("candidate"));
     assert_eq!(why_not(&f), Some(WhyNot::NeedsRecovery));
     fs::remove_file(f.root().join("fail-restore")).unwrap();
-    assert!(update::recovery_pending(&f.config));
+    assert!(update::recovery_pending(&f.config).unwrap());
     assert_eq!(why_not(&f), Some(WhyNot::NeedsRecovery));
     f.effect("systemctl", "systemctl");
     // Admission: refused while a rebuild or update holds the deployment lock.
@@ -288,7 +288,7 @@ async fn the_panel_recovers_an_interrupted_deployment_without_a_rebuild() {
     f.system_job(Job::Recover).await.unwrap();
     assert_eq!(f.profile("active"), f.root().join("original"));
     assert_eq!(f.profile("profile"), f.root().join("original"));
-    assert!(!update::recovery_pending(&f.config));
+    assert!(!update::recovery_pending(&f.config).unwrap());
     assert_eq!(why_not(&f), None, "Update is offered again");
     let calls = f.calls().len();
     let refused = begin(&f, Action::Recover).await.unwrap_err();

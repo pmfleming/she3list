@@ -357,7 +357,8 @@ pub(crate) fn next_update(config: &Config, booted: &Path) -> NextUpdate {
         attempt,
         job,
         blocked: crate::update::refusal(config).err().map(|it| it.why),
-        recovery: crate::update::recovery_pending(config),
+        // The recovery itself looks at it as root, and says what it finds.
+        recovery: crate::update::recovery_pending(config).unwrap_or(true),
         checked_at: crate::pending::last_check(config)
             .ok()
             .flatten()

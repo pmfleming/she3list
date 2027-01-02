@@ -99,7 +99,7 @@ impl Transaction {
 
     fn prepare(config: &Config, candidate: Approval, activation: Activation) -> Result<Self> {
         ensure!(
-            !Self::path(config).exists(),
+            crate::fs::optional_metadata(&Self::path(config))?.is_none(),
             "unrecovered transaction exists"
         );
         let mut original_metadata = BTreeMap::new();

@@ -52,7 +52,8 @@ restart, or another person who is at the computer, is also a no.
 
 **An installation that was cut short** is not hidden behind the restart: the overview is then
 the usual one, with `pending_transaction` and the problems. It cannot be recovered from a
-session that is older than root, but from one that was begun after it.
+session that is older than root, but from one that was begun after it. Where nobody can read
+whether one was cut short, it counts as that, and the errors of the report say why.
 
 `update-daemon.service` belongs to `graphical-session.target`, and nothing else starts it:
 there is no name on D-Bus and no tray icon. [What it reads](docs/reading.md) has the limits

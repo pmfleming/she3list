@@ -23,7 +23,7 @@ struct Transition {
     status: String,
     deployed: bool,
 }
-fn journal(config: &Config) -> PathBuf {
+pub(crate) fn journal(config: &Config) -> PathBuf {
     config.state_directory.join("rollback.json")
 }
 async fn switch(runner: &Runner, system: &Path, mode: &str) -> Result<()> {
@@ -85,7 +85,7 @@ pub async fn activate(config: &Config, runner: &Runner, selected: &Path) -> Resu
         fs::lock(&config.deployment_lock, false)?.context("another deployment is in progress")?;
     fs::private_directory(&config.state_directory)?;
     ensure!(
-        !crate::transaction::Transaction::path(config).exists(),
+        fs::optional_metadata(&crate::transaction::Transaction::path(config))?.is_none(),
         "recover the pending update transaction before rollback"
     );
     recover(config, runner).await?;

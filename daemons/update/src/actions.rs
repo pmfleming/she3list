@@ -86,7 +86,7 @@ pub async fn begin(config: &Config, runner: &Runner, action: &Action) -> Result<
         Action::Recover => {
             idle(config)?;
             // The unit takes both locks again; this only answers promptly.
-            if !update::recovery_pending(config) {
+            if !update::recovery_pending(config)? {
                 let text = "No interrupted deployment needs recovery";
                 return Err(say(NotStarted::NothingToRecover, text));
             }
