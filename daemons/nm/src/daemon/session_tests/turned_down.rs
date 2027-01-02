@@ -10,7 +10,8 @@ use nm_api::{
     model::WifiBand,
     network::{
         ActivateProfile, ConnectVpn, Connectivity, Deactivate, DisconnectVpn, HotspotStatus,
-        Inventory, SetAirplaneMode, StartHotspot, StopHotspot, VpnList, WatchStatistics,
+        Inventory, SetAirplaneMode, SetWwanEnabled, StartHotspot, StopHotspot, VpnList,
+        WatchStatistics,
     },
     params::{
         ActivateProfileParams, BandSetParams, BandStatusParams, ConnectTargetParams,
@@ -28,7 +29,7 @@ use shelllist_daemon_core::{
     api::{Call, CallThen, CallTo, Watch},
     socket::{Refused, Secret},
 };
-use zbus::{Connection, MessageStream, message::Type};
+use zbus::{Connection, MessageStream, OwnedVariant, message::Type};
 
 use super::{
     NETWORK_KEY, Peer, Session, session, to_open_network, with,
@@ -44,6 +45,8 @@ use crate::{
 enum Answer {
     /// The name of an error, and what it says.
     No(&'static str, &'static str),
+    /// What NetworkManager says while it stops. The real one still says what its properties are.
+    Stops,
     /// It is done, with something that nobody asked for.
     Unreadable,
     /// The same as the first, and NetworkManager is gone by then when it was asked for its
@@ -64,6 +67,22 @@ async fn turning_down(answer: Arc<Mutex<Answer>>) -> Result<Connection> {
                 let answer = *answer.lock().unwrap();
                 let _ = match answer {
                     Answer::No(name, text) => answers.reply_error(&header, name, &text).await,
+                    Answer::Stops => match message
+                        .body()
+                        .deserialize::<(String, String, OwnedVariant)>()
+                    {
+                        // Nobody is asked any more whether this caller may.
+                        Ok((_, property, _)) => {
+                            let name = "org.freedesktop.DBus.Error.AuthFailed";
+                            let why = format!("Cannot authenticate setting property {property}");
+                            answers.reply_error(&header, name, &why).await
+                        }
+                        Err(_) => {
+                            let name = "org.freedesktop.DBus.Error.Failed";
+                            let why = "NetworkManager is exiting";
+                            answers.reply_error(&header, name, &why).await
+                        }
+                    },
                     Answer::Unreadable => answers.reply(&header, &(7_u8, 7_u8)).await,
                     Answer::Leaves(name) => {
                         if header.member().is_some_and(|member| member == "GetDevices") {
@@ -249,12 +268,47 @@ fn a_networkmanager_that_is_stopping_is_not_there() -> Result<()> {
             let mut peer = session.peer().await?;
             let fake = session.fake.peer.server.inner();
             fake.release_name(NM_DEST).await?;
-            let name = "org.freedesktop.DBus.Error.Failed";
-            let answer = Answer::No(name, "NetworkManager is exiting");
-            let _bus = turning_down(Arc::new(Mutex::new(answer))).await?;
+            let _bus = turning_down(Arc::new(Mutex::new(Answer::Stops))).await?;
             let mut told = ask_everything(&mut peer).await?;
             told.retain(|(_, why)| *why != Some(Refused::Said(Problem::NoNetworkManager)));
             ensure!(told.is_empty(), "{told:#?}");
+            Ok(())
+        },
+    )
+}
+
+/// While it stops, its first no is to a change of a property, and it says nothing of stopping.
+/// Only what it says to a method tells that from a NetworkManager that stays.
+#[test]
+fn a_switch_is_not_there_when_networkmanager_stops() -> Result<()> {
+    session(
+        concat!(
+            module_path!(),
+            "::a_switch_is_not_there_when_networkmanager_stops"
+        ),
+        with([]),
+        async |session| {
+            let mut peer = session.peer().await?;
+            session.state().no_sets = true;
+            for stopping in [true, false] {
+                session.state().stopping = stopping;
+                let mut asking = Asking {
+                    peer: &mut peer,
+                    told: Told::new(),
+                };
+                let off = || SetEnabledParams { enabled: false };
+                asking.ask::<SetEnabled>(off()).await?;
+                let on = || SetEnabledParams { enabled: true };
+                asking.ask::<SetWwanEnabled>(on()).await?;
+                asking.ask::<SetAirplaneMode>(on()).await?;
+                let mut told = asking.told;
+                told.retain(|(_, why)| match why {
+                    Some(Refused::Said(Problem::NoNetworkManager)) => !stopping,
+                    Some(Refused::Failed { .. }) => stopping,
+                    _ => true,
+                });
+                ensure!(told.is_empty(), "stopping: {stopping}: {told:#?}");
+            }
             Ok(())
         },
     )
