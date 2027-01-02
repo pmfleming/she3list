@@ -898,6 +898,11 @@ fn whoever_watches_hears_that_bluez_goes_and_comes() {
                 watched.until(|it| it.seen == Seen::Away).await.unwrap();
                 world.bluez.request_name("org.bluez").await.unwrap();
             }
+            // To stop in the middle of a beginning is another story.
+            watched
+                .until(|it| matches!(it.seen, Seen::There(_)))
+                .await
+                .unwrap();
             daemon.stop(&world).await;
         },
     );

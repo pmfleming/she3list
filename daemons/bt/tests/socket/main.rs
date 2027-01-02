@@ -155,16 +155,27 @@ impl Story {
         device(&*self.state().await, last).key.clone()
     }
 
-    /// The device is heard. One that is not paired is shown only while an adapter searches.
+    /// The device is heard, again and again as from a real one. One that is not paired is shown
+    /// only while an adapter searches.
     async fn hears(&mut self, last: &str) -> String {
         let path = bluez::device(bluez::STUDY, last);
         let server = self.bluez.object_server();
         let heard = server.interface::<_, bluez::Device>(path).await.unwrap();
-        heard.get().await.heard(heard.signal_emitter()).await;
-        let address = address(last);
-        let there = |it: &Snapshot| it.devices.iter().any(|it| it.identity.address == address);
-        let state = self.until_state(there).await;
-        device(&state, last).key.clone()
+        let since = Instant::now();
+        loop {
+            heard.get().await.heard(heard.signal_emitter()).await;
+            sleep(Duration::from_millis(100)).await;
+            let state = self.state().await;
+            let address = address(last);
+            if let Some(there) = state
+                .devices
+                .iter()
+                .find(|it| it.identity.address == address)
+            {
+                return there.key.clone();
+            }
+            assert!(since.elapsed() < peer::PATIENCE, "never heard");
+        }
     }
 
     /// Searches until the device is found, and gives its key.
