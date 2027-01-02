@@ -209,7 +209,11 @@ impl Nm {
         let state: u32 = active.get_property("State").unwrap_or(0);
         let profile_path: OwnedObjectPath = active.get_property("Connection").unwrap_or_default();
         drop(active);
-        let settings = self.connection_settings(&profile_path)?;
+        // It can have ended since the device was asked: then there is no active connection to name
+        // its profile, or no profile.
+        let Some(settings) = self.connection_settings_if_present(&profile_path)? else {
+            return Ok(None);
+        };
         // The device was an access point a moment ago, and can have gone on to a network.
         if !is_hotspot(&settings) {
             return Ok(None);

@@ -97,6 +97,12 @@ pub(crate) struct State {
     pub(crate) cancellation: Arc<AtomicBool>,
     /// `Some` keeps back what the settings of a profile are, and counts who waits.
     pub(crate) unanswered: Option<usize>,
+    /// This user may not read them.
+    pub(crate) hides_profiles: bool,
+    /// The profile has just gone.
+    pub(crate) profile_is_gone: bool,
+    /// The active connection has just ended, and names no profile any more.
+    pub(crate) names_no_profile: bool,
     /// Somebody cancels while a profile that did not connect is taken away again.
     pub(crate) cancelled_on_delete: bool,
     /// NetworkManager goes away in the same moment.
@@ -209,6 +215,13 @@ impl FakeNm {
         Ok(())
     }
 
+    /// The object of the active connection is not there any more.
+    pub(crate) async fn forget_connection(&self) -> Result<()> {
+        let server = self.peer.server.inner().object_server();
+        server.remove::<Active, _>(ACTIVE).await?;
+        Ok(())
+    }
+
     fn with_peer(
         peer: TestPeer,
         script: impl IntoIterator<Item = Outcome>,
@@ -257,6 +270,9 @@ impl FakeNm {
             second: false,
             cancellation: Arc::new(AtomicBool::new(false)),
             unanswered: None,
+            hides_profiles: false,
+            profile_is_gone: false,
+            names_no_profile: false,
             cancelled_on_delete: false,
             gone_on_delete: false,
             keeps_profiles: false,
@@ -522,7 +538,7 @@ struct Settings(Arc<Mutex<State>>);
 impl Settings {
     fn list_connections(&self) -> Vec<OwnedObjectPath> {
         let state = self.0.lock().unwrap();
-        if state.settings.is_empty() {
+        if state.settings.is_empty() || state.profile_is_gone {
             return vec![];
         }
         let others = state.others.iter().cloned();
@@ -561,14 +577,22 @@ impl Profile {
         self.update(settings);
         HashMap::new()
     }
-    async fn get_settings(&self) -> ConnectionSettings {
+    async fn get_settings(&self) -> zbus::fdo::Result<ConnectionSettings> {
         if let Some(waiting) = &mut self.0.lock().unwrap().unanswered {
             *waiting += 1;
         }
         while self.0.lock().unwrap().unanswered.is_some() {
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
-        self.0.lock().unwrap().settings.clone()
+        let state = self.0.lock().unwrap();
+        if state.profile_is_gone {
+            let why = "Object does not exist at path";
+            return Err(zbus::fdo::Error::UnknownMethod(why.into()));
+        }
+        if state.hides_profiles {
+            return Err(zbus::fdo::Error::AccessDenied("not for this user".into()));
+        }
+        Ok(state.settings.clone())
     }
     fn update(&self, settings: ConnectionSettings) {
         let mut state = self.0.lock().unwrap();
@@ -768,7 +792,8 @@ impl Active {
     }
     #[zbus(property)]
     fn connection(&self) -> OwnedObjectPath {
-        path(PROFILE)
+        let is_gone = self.0.lock().unwrap().names_no_profile;
+        path(if is_gone { "/" } else { PROFILE })
     }
     #[zbus(property)]
     fn devices(&self) -> Vec<OwnedObjectPath> {
