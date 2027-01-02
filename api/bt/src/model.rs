@@ -367,6 +367,7 @@ pub struct ManagementPolicy {
     pub version: u8,
     pub launch_state: LaunchState,
     pub reconnect_on_resume: bool,
+    /// For a pairing that does not say it itself. Later it changes nothing.
     pub trust_after_pair: bool,
     /// Empty when no adapter is preferred.
     pub preferred_adapter_key: String,
@@ -397,7 +398,6 @@ impl Default for ManagementPolicy {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DevicePolicy {
     pub reconnect_on_resume: bool,
-    pub trust_after_pair: bool,
     pub power_on_connect: bool,
     pub wait_for_services: bool,
     pub fast_pair_controls_enabled: bool,

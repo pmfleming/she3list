@@ -229,7 +229,8 @@ impl DeviceEffects<'_> {
     }
 
     async fn pair(&self, trust_after_pair: Option<bool>, public_key: Option<&str>) -> Result<()> {
-        let trust_after_pair = trust_after_pair.unwrap_or(self.policy.trust_after_pair);
+        let trust_after_pair =
+            trust_after_pair.unwrap_or_else(|| self.backend.management.policy().trust_after_pair);
         if public_key.is_some() && self.fast_pair().is_none() {
             bail!("Fast Pair provider is unavailable");
         }

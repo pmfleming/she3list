@@ -84,6 +84,8 @@ pub enum DeviceOperation {
     /// It waits for the services as the policy says.
     Pair {
         power_on: Option<bool>,
+        /// Whether the device is trusted from then on is chosen here, and is no setting of the
+        /// device. `None`: as the settings for every device say.
         trust_after_pair: Option<bool>,
         /// In hexadecimal: the two coordinates of the point. With it, the device also has to
         /// take an account key of Fast Pair.
@@ -191,7 +193,6 @@ type Override<T> = Option<Option<T>>;
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DevicePolicyChange {
     pub reconnect_on_resume: Override<bool>,
-    pub trust_after_pair: Override<bool>,
     pub power_on_connect: Override<bool>,
     pub wait_for_services: Override<bool>,
     pub fast_pair_controls_enabled: Override<bool>,

@@ -21,8 +21,6 @@ struct DevicePolicyOverrides {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     reconnect_on_resume: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    trust_after_pair: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     power_on_connect: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     wait_for_services: Option<bool>,
@@ -435,7 +433,6 @@ impl DevicePolicyOverrides {
             reconnect_on_resume: self
                 .reconnect_on_resume
                 .unwrap_or(global.reconnect_on_resume),
-            trust_after_pair: self.trust_after_pair.unwrap_or(global.trust_after_pair),
             power_on_connect: self.power_on_connect.unwrap_or(true),
             wait_for_services: self.wait_for_services.unwrap_or(true),
             fast_pair_controls_enabled: self.fast_pair_controls_enabled.unwrap_or(true),
@@ -460,7 +457,6 @@ impl DevicePolicyOverrides {
         );
         for (target, value) in [
             (&mut self.reconnect_on_resume, change.reconnect_on_resume),
-            (&mut self.trust_after_pair, change.trust_after_pair),
             (&mut self.power_on_connect, change.power_on_connect),
             (&mut self.wait_for_services, change.wait_for_services),
             (
@@ -647,7 +643,6 @@ mod tests {
         }
         vec![
             setting!(reconnect_on_resume, false, false),
-            setting!(trust_after_pair, false, false),
             setting!(power_on_connect, false, false),
             setting!(wait_for_services, false, false),
             setting!(fast_pair_controls_enabled, false, false),
@@ -697,15 +692,15 @@ mod tests {
         let path = directory.path().join("device-policy.json");
         let mut store = ManagementStore::load(None, None, Some(path.clone())).unwrap();
         let defaults = store.device_policy("peer");
-        let trust = |trust| DevicePolicyChange {
-            trust_after_pair: Some(trust),
+        let power = |on| DevicePolicyChange {
+            power_on_connect: Some(on),
             ..Default::default()
         };
         let policy = store
-            .update_device_policy("peer", &trust(Some(false)))
+            .update_device_policy("peer", &power(Some(false)))
             .unwrap();
         store
-            .update_device_policy("other", &trust(Some(false)))
+            .update_device_policy("other", &power(Some(false)))
             .unwrap();
         // Failed updates and Forget must both leave the saved and live policy retryable.
         store.device_policy_path = Some(path.join("blocked.json"));
@@ -716,7 +711,7 @@ mod tests {
             };
             assert!(store.update_device_policy(key, &controls).is_err());
         }
-        assert!(store.update_device_policy("peer", &trust(None)).is_err());
+        assert!(store.update_device_policy("peer", &power(None)).is_err());
         store.forget_device_policy("peer");
         store.forget_device_policy("missing");
         assert_eq!(store.device_policy("peer"), policy);
@@ -801,13 +796,22 @@ mod tests {
         );
         let devices = file(
             "device-policy.json",
-            r#"{"version":1,"devices":{"peer":{"audio_route_on_connect":"switch"}}}"#,
+            r#"{"version":1,"devices":{"peer":{"trust_after_pair":false,"audio_route_on_connect":"switch"}}}"#,
         );
         let store = ManagementStore::load(policy, None, devices).unwrap();
         assert_eq!(store.policy().launch_state, LaunchState::Disable);
+        assert!(!store.policy().trust_after_pair);
+        // Trust was once a setting of each device. It is passed over, and goes when its file is
+        // written again.
         let peer = store.device_policy("peer");
         assert_eq!(peer.audio_route_on_connect, AudioRoute::Switch);
-        assert!(!peer.trust_after_pair);
+        let off = DevicePolicyChange {
+            power_on_connect: Some(Some(false)),
+            ..Default::default()
+        };
+        store.update_device_policy("other", &off).unwrap();
+        let left = std::fs::read_to_string(directory.path().join("device-policy.json"));
+        assert!(!left.unwrap().contains("trust"));
         let unknown = file("other.json", r#"{"version":1,"launch_state":"sometimes"}"#);
         assert!(ManagementStore::load(unknown, None, None).is_err());
     }

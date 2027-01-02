@@ -125,7 +125,6 @@ pub fn device() -> Device {
         },
         policy: DevicePolicy {
             reconnect_on_resume: false,
-            trust_after_pair: true,
             power_on_connect: false,
             wait_for_services: true,
             fast_pair_controls_enabled: true,

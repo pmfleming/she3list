@@ -223,7 +223,6 @@ async fn the_policies_are_kept_and_what_is_left_out_stays() {
     };
     let of_its_own = DevicePolicyChange {
         reconnect_on_resume: Some(Some(true)),
-        trust_after_pair: Some(Some(true)),
         power_on_connect: Some(Some(false)),
         wait_for_services: Some(Some(false)),
         fast_pair_controls_enabled: Some(Some(false)),
@@ -234,7 +233,6 @@ async fn the_policies_are_kept_and_what_is_left_out_stays() {
     let after = ask::<UpdateDevicePolicy>(&mut story.caller, &set).await;
     let policy = DevicePolicy {
         reconnect_on_resume: true,
-        trust_after_pair: true,
         power_on_connect: false,
         wait_for_services: false,
         fast_pair_controls_enabled: false,
@@ -253,7 +251,6 @@ async fn the_policies_are_kept_and_what_is_left_out_stays() {
     // Without its own settings a device has the global ones, and the defaults.
     let cleared = DevicePolicyChange {
         reconnect_on_resume: Some(None),
-        trust_after_pair: Some(None),
         power_on_connect: Some(None),
         wait_for_services: Some(None),
         fast_pair_controls_enabled: Some(None),
@@ -263,7 +260,7 @@ async fn the_policies_are_kept_and_what_is_left_out_stays() {
     let after = ask::<UpdateDevicePolicy>(&mut story.caller, &update(&lantern, cleared)).await;
     let after = after.unwrap();
     let policy = &device(&after, LANTERN).policy;
-    assert!(!policy.reconnect_on_resume && !policy.trust_after_pair);
+    assert!(!policy.reconnect_on_resume);
     assert!(policy.power_on_connect && policy.wait_for_services);
     assert_eq!(policy.audio_route_on_connect, AudioRoute::Keep);
     assert_eq!(policy.preferred_audio_profile_key, None);

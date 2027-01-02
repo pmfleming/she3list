@@ -375,7 +375,6 @@ fn decoded_device_assembles_into_the_published_device() {
             address: device.address.to_string(),
             policy: DevicePolicy {
                 reconnect_on_resume: false,
-                trust_after_pair: false,
                 power_on_connect: false,
                 wait_for_services: false,
                 fast_pair_controls_enabled: false,

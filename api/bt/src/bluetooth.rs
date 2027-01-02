@@ -141,7 +141,6 @@ shelllist_daemon_core::declare_api! {
                 key: DEVICE.into(),
                 changes: DevicePolicyChange {
                     reconnect_on_resume: Some(Some(true)),
-                    trust_after_pair: Some(Some(true)),
                     power_on_connect: Some(Some(true)),
                     wait_for_services: Some(Some(true)),
                     fast_pair_controls_enabled: Some(Some(true)),
