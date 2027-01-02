@@ -369,18 +369,26 @@ pub(crate) fn empty_log(connection: &Connection) -> Result<(), EngineError> {
     }
 }
 
+/// How long a page of this database is. That stays so for as long as the file is open: only
+/// `VACUUM` changes it, and that is never run on a database in use.
+pub(crate) fn page_size(connection: &Connection) -> Result<usize, EngineError> {
+    let page = integer(connection, "PRAGMA page_size", &[])?;
+    let page = page.and_then(|page| usize::try_from(page).ok());
+    page.ok_or_else(|| EngineError::Other("the pages have no size".into()))
+}
+
 /// The last frame of the log that this connection knows, and its number. `None`: there is
 /// none. Read through the engine, because whoever opens the file and closes it again takes
 /// the engine's lock on it away.
-pub(crate) fn last_frame(connection: &Connection) -> Result<Option<(u64, Vec<u8>)>, EngineError> {
+pub(crate) fn last_frame(
+    connection: &Connection,
+    page_size: usize,
+) -> Result<Option<(u64, Vec<u8>)>, EngineError> {
     let number = contained(|| Ok(connection.wal_state().map_err(classify)?.max_frame))?;
     if number == 0 {
         return Ok(None);
     }
-    let page = integer(connection, "PRAGMA page_size", &[])?;
-    let page = page.and_then(|page| usize::try_from(page).ok());
-    let page = page.ok_or_else(|| EngineError::Other("the pages have no size".into()))?;
-    let mut frame = vec![0; 24 + page];
+    let mut frame = vec![0; 24 + page_size];
     contained(|| {
         connection
             .wal_get_frame(number, &mut frame)

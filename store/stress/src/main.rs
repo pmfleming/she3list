@@ -315,18 +315,23 @@ fn signal(child: &Child, signal: Signal) {
     }
 }
 
-/// Overwrite a tenth of the live database, in its middle.
-fn damage(options: &Options) {
+/// Overwrite a tenth of the live database, in its middle. It may not be there for a moment,
+/// while it is being replaced because of the last damage.
+fn damage(options: &Options) -> bool {
     use std::os::unix::fs::FileExt;
-    let file = std::fs::OpenOptions::new()
+    let opened = std::fs::OpenOptions::new()
         .write(true)
-        .open(options.database(0))
-        .expect("open for damage");
+        .open(options.database(0));
+    let file = match opened {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return false,
+        opened => opened.expect("open for damage"),
+    };
     let pages = file.metadata().expect("metadata").len() / 4096;
     let garbage = vec![0xa5; (pages as usize / 10 + 1) * 4096];
     file.write_all_at(&garbage, pages * 45 / 100 * 4096)
         .expect("damage");
     println!("damaged {} of {pages} pages", garbage.len() / 4096);
+    true
 }
 
 /// Replace a worker, in one of the ways a service manager or a user does it.
@@ -477,10 +482,11 @@ fn drive(options: &Options) -> ExitCode {
                 }
                 Some((_, last)) if last.elapsed() < Duration::from_secs(3) => {}
                 _ => {
-                    damage(options);
-                    asked = false;
-                    let first = damaged.map_or_else(now_ms, |(first, _)| first);
-                    damaged = Some((first, Instant::now()));
+                    if damage(options) {
+                        asked = false;
+                        let first = damaged.map_or_else(now_ms, |(first, _)| first);
+                        damaged = Some((first, Instant::now()));
+                    }
                 }
             }
         }

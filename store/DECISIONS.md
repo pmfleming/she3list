@@ -311,6 +311,14 @@ it checks the file, or while it replaces it. This is what the store does about i
   says where each lies and until when, and `set_aside` has the names too. What the engine keeps beside a
   log (`-shm`, `-tshm`) is made from it and holds nothing else, so that is deleted at once. Nothing else
   is: if another log has the name of the first one by then, it stays and is looked at by itself.
+- **A log is looked at again before it is moved.** Whoever puts a backup back copies two files, and the daemon
+  of the apps answers about the log at once, so the right log may arrive between the judgment and the move. Until
+  2 January 2027 that log was set aside, or deleted where nothing may be kept, with what was only there. Now the
+  store compares the database and the log with the two that it has judged just before it moves the log, and again
+  when that has its new name and before anything is deleted. If one of them is another, the log stays or gets its
+  name back, and the store looks at both from the beginning. If the process is killed between the two names, the
+  log is set aside: then its changes are missing at the next start, somebody is asked, and the log is there for
+  seven days.
 - **A clock that jumps deletes no log.** There is only the clock of the computer to say how old a log is, and
   the times of files are made with the same one. A computer without a battery begins far in the past until
   the network corrects it. So a log is deleted only if it seems to be between seven and thirty days old. If it
@@ -318,12 +326,19 @@ it checks the file, or while it replaces it. This is what the store does about i
   name, and the seven days begin again. So a log may stay longer, if the computer was off for a month. It goes
   early only if the clock jumps ahead by a few days or weeks, so that the log seems to be of an age that can be
   true. Against that there would have to be a second clock that goes on while the computer is off.
-  A computer whose clock begins far in the past at every start, and is corrected later each time, never deletes a
-  log that was set aside. At each start the log comes from the future and gets the time of that start; after
-  the correction it seems older than thirty days and gets the right one. So its seven days begin again with
-  every start, and each start costs two renames and two warnings in the journal. Only if it then runs for seven
-  days without a break does the log go. The log cannot be lost by this: to rename it never replaces another
-  file, and whoever is killed meanwhile leaves it under one of the two names.
+  **A clock that begins in the past at every start**, and is corrected minutes later, neither deletes a log too early
+  nor keeps it for ever. Both happened until 2 January 2027. For the first hour of a process, a log that comes
+  from the future says that the clock is not right yet, and keeps its name and its time. (Before, its seven days
+  began again at every start and were over only if the computer ran for seven days without a break.) If the
+  clock is still behind after that hour, the time in the name is taken for the wrong one, and the days begin
+  again. And if the last change in a log is younger than the time in its name, the clock was behind when it was
+  set aside, because nobody writes into it after that: its seven days begin when the clock has passed that
+  change. (Before, a clock that was ten days behind had a log deleted minutes after it was set aside.)
+  What stays: a clock that begins where the computer was switched off, which is later than the last change. If
+  the log is set aside before the clock is corrected by seven to thirty days, it goes at the next look. And where
+  the clock is not corrected within the hour, the days begin again at every start, as before.
+  A log cannot be lost by its new name: that never replaces another file, and whoever is killed meanwhile
+  leaves it under one of the two.
 - **Who deletes, deletes all of it.** Decided by the owner on the same day. If a person chooses to
   delete the database, every log that was set aside for it goes in the same act. If the question was
   about the log itself, that log and the earlier ones are deleted and the database stays if it is sound. A log
@@ -333,8 +348,9 @@ it checks the file, or while it replaces it. This is what the store does about i
   one that lay beside the new file, it says so in the journal and in `FileHealth::deleted_log`. The store knows
   whose log it is by the log that it has written beside each database (`before` in `.engine`); one that it has
   never seen counts as one of the present database, and goes after seven days at the latest.
-  `deleted_log` is told with the next opening that succeeds, not at the deletion. If the new file turns out to
-  be damaged and that is asked about first, only the journal knows of the deleted log until the answer.
+  `deleted_log` is told as soon as the log is gone, also if the new file turns out to be damaged and that is
+  asked about first. It is kept in memory only: if the process ends before anybody has looked, the journal alone
+  knows of it.
 - **A log without which the store has gone on is never read again.** `.engine` keeps which one it was
   (`given_up`). If it comes back, the database has been written since, and the log would put old pages
   over new ones, so it is foreign, also if the database looks as if the two had been put back together.
@@ -891,10 +907,14 @@ log is emptied.
   changes each, in turns, 1 January 2027). That differs by less than the rounds among themselves, half
   of which lie between 3,500 and 5,500 in a file for one namespace. On an SSD under load there
   were 40 to 260 changes a second, and no difference can be seen (`measure_small_changes` in `tests/writer.rs`).
-- The note of how the log ends ("An old log is known by what is in it") costs more than these looks: with it
-  there were 1,222 small changes a second in a file for one namespace, and 1,551 without it (RAM disk, busy
-  machine, tests without optimisation, medians of 20 rounds of 1,000 changes each, in turns, 2 January 2027).
-  That is about 0.17 ms for a change. On an SSD, where a change waits for the disk, no difference can be seen.
+- The note of how the log ends ("An old log is known by what is in it") takes about 25 µs of processor time for
+  a small change, which takes 290 µs without it (a file for one namespace, RAM disk, busy machine, tests without
+  optimisation, medians of 40 runs of 2,000 changes each, in turns, 2 January 2027). It was 40 µs while the store
+  asked the engine for the size of a page after every commit, which is a statement of its own; that is asked
+  once for each opening. So 2,754 changes a second were stored, and 2,363 before that. The version without the
+  note stored 2,708, which is no difference: half of the runs lie between 1,700 and 3,300. An earlier measurement
+  (1,222 with the note and 1,551 without) compared only such rates. On an SSD, where a change waits for the
+  disk, no difference can be seen: about 350 changes a second in each case, with 40 to 500 in single rounds.
 - Uncommitted pages stay in memory (`cache_spill=OFF`), so a transaction has a byte
   limit, 32 MiB by default.
 
