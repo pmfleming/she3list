@@ -7,7 +7,7 @@ use crate::{
 use anyhow::{Context, Result, ensure};
 use rustix::fs::{FlockOperation, Mode, OFlags};
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeSet, HashSet},
     fs::{self, File},
     os::unix::{ffi::OsStrExt, fs::MetadataExt},
     path::{Path, PathBuf},
@@ -332,11 +332,11 @@ fn uuid(name: &[u8]) -> bool {
         })
 }
 // What this user's processes refer to: their command lines, working
-// directories and open files, read once from a proc directory.
+// directories, open files and the files in their memory, read once from a proc directory.
 #[derive(Debug, Default)]
 pub(crate) struct Processes {
     commands: Vec<String>,
-    paths: Vec<PathBuf>,
+    paths: HashSet<PathBuf>,
     // Something of one of this user's processes could not be read; nothing
     // can then be shown unused.
     unknown: bool,
@@ -381,7 +381,24 @@ impl Processes {
             Err(error) => return gone(error),
         }
         match fs::read_link(process.join("cwd")) {
-            Ok(cwd) => self.paths.push(cwd),
+            Ok(cwd) => _ = self.paths.insert(cwd),
+            Err(error) => denied(error)?,
+        }
+        // A file that was mapped and then closed is in no descriptor, and is written all the
+        // same.
+        match fs::read(process.join("maps")) {
+            Ok(maps) => {
+                // One file has many parts, one after the other.
+                let mut last: &[u8] = &[];
+                for file in maps.split(|byte| *byte == b'\n').filter_map(mapped) {
+                    if file != last {
+                        self.paths.insert(named(file));
+                        last = file;
+                    }
+                }
+            }
+            // So it says that the process has ended meanwhile.
+            Err(error) if error.raw_os_error() == Some(rustix::io::Errno::SRCH.raw_os_error()) => {}
             Err(error) => denied(error)?,
         }
         let descriptors = match fs::read_dir(process.join("fd")) {
@@ -391,7 +408,7 @@ impl Processes {
         for descriptor in descriptors {
             // Listing may be allowed where reading a descriptor is not.
             match fs::read_link(descriptor?.path()) {
-                Ok(target) => self.paths.push(target),
+                Ok(target) => _ = self.paths.insert(target),
                 Err(error) => denied(error)?,
             }
         }
@@ -410,6 +427,23 @@ impl Processes {
     pub(crate) fn inside(&self, directory: &Path) -> bool {
         self.paths.iter().any(|path| path.starts_with(directory))
     }
+}
+// The file of one line of `maps`: what comes after five fields, if it is a path.
+fn mapped(line: &[u8]) -> Option<&[u8]> {
+    let path = &line[line.iter().position(|byte| *byte == b'/')?..];
+    Some(path.strip_suffix(b" (deleted)").unwrap_or(path))
+}
+// A line feed in its name is the only byte that is written in another way there.
+fn named(file: &[u8]) -> PathBuf {
+    use std::os::unix::ffi::OsStringExt as _;
+    let mut name = Vec::with_capacity(file.len());
+    let mut rest = file;
+    while let Some((byte, after)) = rest.split_first() {
+        let feed = rest.strip_prefix(b"\\012");
+        name.push(if feed.is_some() { b'\n' } else { *byte });
+        rest = feed.unwrap_or(after);
+    }
+    std::ffi::OsString::from_vec(name).into()
 }
 // A lock held for a removal, and the path it was opened at.
 pub(crate) struct NativeLock {

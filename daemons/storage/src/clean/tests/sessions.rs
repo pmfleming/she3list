@@ -92,7 +92,7 @@ fn a_named_agent_session_is_removed_and_a_changed_one_is_refused() {
 #[test]
 fn an_agent_session_in_use_is_marked_and_refused() {
     type Uses = fn(&Path, &Path);
-    let uses: [(&str, Uses); 5] = [
+    let uses: [(&str, Uses); 6] = [
         ("its id on a command line", |process, _| {
             let command = format!("claude\0--session-id={SESSION}\0");
             fs::write(process.join("cmdline"), command).unwrap();
@@ -108,6 +108,21 @@ fn an_agent_session_in_use_is_marked_and_refused() {
             let file = session.join("scratchpad/notes.md");
             std::os::unix::fs::symlink(file, process.join("fd/3")).unwrap();
         }),
+        (
+            "a file in its memory that it has closed",
+            |process, session| {
+                fs::write(process.join("cmdline"), "bash\0").unwrap();
+                let file = session.join("scratchpad/notes.md");
+                let maps = format!(
+                    "55d0c8a00000-55d0c8a21000 r--p 00000000 103:02 11 /bin/bash\n\
+                 7f1000000000-7f1000001000 rw-p 00000000 00:00 0 \n\
+                 7f1000002000-7f1000003000 rw-s 00000000 103:02 42     {}\n\
+                 7ffc00000000-7ffc00021000 rw-p 00000000 00:00 0      [stack]\n",
+                    file.display()
+                );
+                fs::write(process.join("maps"), maps).unwrap();
+            },
+        ),
         ("a process that cannot be read", |process, _| {
             fs::create_dir_all(process.join("cmdline")).unwrap();
         }),
@@ -188,6 +203,36 @@ fn an_agent_session_in_use_is_marked_and_refused() {
         );
         assert!(!scratch.session(SESSION).exists(), "{case}");
     }
+}
+
+#[test]
+fn what_a_process_has_in_its_memory_is_in_use_however_it_is_called() {
+    // As the kernel writes it: a name with a space, one with a line feed, one without a file.
+    let scratch = Scratch::new();
+    let maps = "7f1-7f2 rw-s 00000000 103:02 42     /a b/one\n\
+                7f1-7f2 rw-s 00000000 103:02 43     /c\\012d/two\n\
+                7f1-7f2 rw-s 00000000 103:02 44     /e/three (deleted)\n";
+    fs::write(scratch.proc.join("123/maps"), maps).unwrap();
+    let processes = caches::Processes::read(&scratch.proc);
+    for path in ["/a b", "/c\nd/two", "/e/three"] {
+        assert!(processes.inside(Path::new(path)), "{path:?}");
+    }
+    assert!(!processes.inside(Path::new("/f")));
+    // And a real one, which has nothing but its program there.
+    let mut real = std::process::Command::new("sleep")
+        .arg("60")
+        .spawn()
+        .unwrap();
+    let program = loop {
+        let program = fs::read_link(format!("/proc/{}/exe", real.id())).unwrap();
+        if program != std::env::current_exe().unwrap() {
+            break program;
+        }
+    };
+    let found = caches::Processes::read(Path::new("/proc")).inside(&program);
+    real.kill().unwrap();
+    real.wait().unwrap();
+    assert!(found, "{}", program.display());
 }
 
 // What a session may point at outside itself, and must leave as it was.
