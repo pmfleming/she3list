@@ -646,3 +646,48 @@ async fn a_device_that_is_paired_again_while_the_keyring_is_locked_keeps_its_key
     tokio::time::sleep(LONG).await;
     assert_eq!(store.secrets("device", &lantern).len(), 1);
 }
+
+/// What was missing before an adapter came or went says nothing about what is missing after it.
+#[tokio::test]
+async fn an_adapter_that_goes_and_comes_begins_the_comparison_again() {
+    let mut story = Story::begins().await;
+    let lantern = story.device(LANTERN).await;
+    let store = Store::default();
+    store.put(&[SCHEMA, ("device", &lantern)], &[4; 16]);
+    let _keyring = store.serve(story.bus.builder()).await;
+    story.until_state(|it| it.keyring == Keyring::Open).await;
+    story.another_hand_removes(bluez::STUDY, LANTERN).await;
+    // After the first look, and before the second one.
+    tokio::time::sleep(Duration::from_millis(3500)).await;
+    bluez::study_goes_and_comes(&story.bluez, &story.radio).await;
+    // After the second look, and before the third one.
+    tokio::time::sleep(Duration::from_millis(5000)).await;
+    assert_eq!(store.secrets("device", &lantern).len(), 1);
+    bluez::lantern_comes(&story.bluez, &story.radio).await;
+    story.until_state(|it| is_there(it, &lantern)).await;
+    tokio::time::sleep(LONG).await;
+    assert_eq!(store.secrets("device", &lantern).len(), 1);
+}
+
+/// The keyring is asked to let go of the key of a device that is gone, and takes too long. The
+/// key goes when it answers again.
+#[tokio::test]
+async fn the_key_of_a_removed_device_waits_for_a_slow_keyring() {
+    let mut story = Story::begins().await;
+    let lantern = story.device(LANTERN).await;
+    let store = Store::default();
+    store.put(&[SCHEMA, ("device", &lantern)], &[4; 16]);
+    let _keyring = store.serve(story.bus.builder()).await;
+    story.until_state(|it| it.keyring == Keyring::Open).await;
+    store.kept().slow = Duration::from_secs(7);
+    story.another_hand_removes(bluez::STUDY, LANTERN).await;
+    // Nobody else asks it for anything here.
+    story.until_state(|it| it.keyring == Keyring::Away).await;
+    assert_eq!(store.secrets("device", &lantern).len(), 1);
+    assert!(story.knows_on_the_disk(&lantern));
+    store.kept().slow = Duration::ZERO;
+    until("its key is deleted", async || {
+        store.secrets("device", &lantern).is_empty()
+    })
+    .await;
+}

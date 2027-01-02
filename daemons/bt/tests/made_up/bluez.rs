@@ -517,8 +517,8 @@ pub async fn start(bus: &Bus, radio: &Radio) -> Connection {
     serve(bus.builder(), radio).await
 }
 
-pub async fn serve(bus: zbus::connection::Builder<'_>, radio: &Radio) -> Connection {
-    let adapter = |address, alias: &str, powered| Adapter {
+fn adapter(radio: &Radio, address: &'static str, alias: &str, powered: bool) -> Adapter {
+    Adapter {
         held: radio.held.clone(),
         address,
         alias: Mutex::new(alias.into()),
@@ -529,7 +529,20 @@ pub async fn serve(bus: zbus::connection::Builder<'_>, radio: &Radio) -> Connect
         pairable_timeout: 0,
         discovering: Mutex::new(false),
         deaf: false,
-    };
+    }
+}
+
+/// The adapter of the study is pulled out and put in again.
+#[allow(dead_code)] // Only the socket test does.
+pub async fn study_goes_and_comes(bluez: &Connection, radio: &Radio) {
+    let server = bluez.object_server();
+    server.remove::<Adapter, _>(STUDY).await.unwrap();
+    let study = adapter(radio, "02:00:00:00:00:A0", "Study", true);
+    server.at(STUDY, study).await.unwrap();
+}
+
+pub async fn serve(bus: zbus::connection::Builder<'_>, radio: &Radio) -> Connection {
+    let adapter = |address, alias, powered| adapter(radio, address, alias, powered);
     let lantern = device(STUDY, "01");
     let mut attic = adapter("02:00:00:00:00:A1", "Attic", false);
     attic.deaf = true;

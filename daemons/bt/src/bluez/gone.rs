@@ -134,25 +134,4 @@ pub(super) async fn is_gone(backend: &BluezBackend, device_key: &str) -> Result<
 }
 
 #[cfg(test)]
-mod tests {
-    use super::Look;
-
-    fn look(bluez: &str, adapters: u64, missing: &[&str]) -> Look {
-        Look {
-            bluez: bluez.into(),
-            adapters,
-            missing: missing.iter().map(ToString::to_string).collect(),
-        }
-    }
-
-    #[test]
-    fn only_what_is_missing_twice_under_the_same_circumstances_is_gone() {
-        let before = look(":1.5", 2, &["a", "b"]);
-        let both = before.and(&look(":1.5", 2, &["b", "c"]));
-        assert_eq!(both.into_iter().collect::<Vec<_>>(), ["b"]);
-        assert!(before.and(&look(":1.5", 2, &[])).is_empty());
-        // Another BlueZ, and an adapter that came or went.
-        assert!(before.and(&look(":1.6", 2, &["a", "b"])).is_empty());
-        assert!(before.and(&look(":1.5", 3, &["a", "b"])).is_empty());
-    }
-}
+mod tests;
