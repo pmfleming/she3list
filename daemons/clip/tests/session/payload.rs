@@ -7,7 +7,8 @@ use clip_api::{
     ClipDaemon, MAX_CONTENT_BYTES, MAX_FILES, MAX_QUERY_LIMIT, MAX_TEXT_BYTES, MOST_PAGE_BYTES,
     clipboard::{
         Action, CaptureChanged, Details, EditBegin, EditCommit, HistoryChanged, HistoryQuery,
-        HistoryRevision, Interactive, OperationStatus, Publish, SetPaused, UpdateSettings,
+        HistoryRevision, Interactive, Operation, OperationStatus, Publish, SetPaused,
+        UpdateSettings,
     },
     model::{
         CaptureState, EntryDetails, EntryKind, EntrySummary, HistoryState,
@@ -21,7 +22,7 @@ use clip_api::{
 };
 use shelllist_daemon_core::{
     api::{Call as _, WatchOf},
-    socket::{Event, Refused, Secret},
+    socket::{Ended, Event, Refused, Secret},
 };
 use tokio::time::{Duration, Instant, sleep, timeout};
 
@@ -281,6 +282,47 @@ async fn a_slow_reader_misses_changes_of_the_history_and_then_has_the_last() -> 
         Ok(now)
     })
     .await
+}
+
+/// An operation has too few states for anybody to miss one: how it ended is told to whoever
+/// reads too slowly as well.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_slow_reader_misses_nothing_of_an_operation() -> Result<()> {
+    let (mut session, mut healthy) = Session::recording().await?;
+    let text = "🦀".repeat(MAX_TEXT_BYTES / 4).leak();
+    let entry = copied(&session, &mut healthy, "text/plain", text.as_bytes()).await?;
+    let (reader, mut slow) = Slow::peer(&session).await?;
+    let region = InteractiveScreenshot {
+        mode: ScreenshotMode::Region,
+        annotate: false,
+    };
+    let begun = slow.call::<Interactive>(&region).await?.map_err(no)?;
+    let mut steps = slow.watch::<Operation>(&begun.id).await?;
+    assert_eq!(steps.state().await?.status, Status::Started);
+    reader.reads_only(0);
+    let params = EntryParams {
+        entry_id: entry.id,
+        revision: None,
+    };
+    let mut asked = Vec::new();
+    for _ in 0..8 {
+        asked.push(slow.ask::<Details>(&params).await?);
+    }
+    let before = history(&mut healthy).await?.total;
+    session.choose(true)?;
+    until("the picture is there", async || {
+        Ok((history(&mut healthy).await?.total > before).then_some(()))
+    })
+    .await?;
+    reader.reads_everything();
+    for mut asked in asked {
+        asked.answer().await?.map_err(no)?;
+    }
+    let last = steps.next().await?;
+    let is_last = matches!(&last, Ok(Event::State(it)) if it.status == Status::Completed);
+    assert!(is_last, "{last:?}");
+    assert_eq!(steps.end().await?, Ended::Finished);
+    session.shutdown().await
 }
 
 /// A shell that hangs keeps nobody waiting, and what it has begun ends with it.
