@@ -18,6 +18,12 @@ pub enum Fault {
     ReplaceBeforeOpening,
     /// The log of the database, which the test has moved to the same place, comes back then.
     LogBeforeOpening,
+    /// Another log or another database, whichever the test has put there with the ending
+    /// `.other`, takes its place when the store has judged the log and is about to look at it
+    /// for the last time before it takes it away.
+    LogBeforeParting,
+    /// The same when it has looked for the last time.
+    LogAtParting,
     /// Another log is there as soon as the one that did not belong to the database was set
     /// aside. The test has put it beside that place, with the ending `.other`.
     LogAfterParting,
@@ -154,9 +160,16 @@ impl Faults {
 
     /// Put the test's other file in the place of this one.
     pub(crate) fn replace(&self, fault: Fault, path: &Path) -> io::Result<()> {
+        self.replace_one_of(fault, &[path])
+    }
+
+    /// The same for the one of them that has another file beside it.
+    pub(crate) fn replace_one_of(&self, fault: Fault, paths: &[&Path]) -> io::Result<()> {
         if !self.strikes(fault) {
             return Ok(());
         }
+        let other = |path: &&&Path| crate::files::beside(path, ".other").exists();
+        let path = paths.iter().find(other).unwrap_or(&paths[0]);
         let other = crate::files::beside(path, ".other");
         let deletes = self.strikes(Fault::ByDeletingAndCopying);
         if !deletes && !self.strikes(Fault::ByCopyingOver) {

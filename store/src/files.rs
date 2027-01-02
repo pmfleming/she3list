@@ -671,16 +671,20 @@ pub(crate) fn take(
 }
 
 fn give_back(main: &Path, stamp: i64) -> io::Result<()> {
-    let taken = aside(main, stamp, "");
-    match rename_new(&taken, main) {
+    give_name_back(&aside(main, stamp, ""), main)?;
+    main.parent().map_or(Ok(()), sync_directory)
+}
+
+fn give_name_back(taken: &Path, place: &Path) -> io::Result<()> {
+    match rename_new(taken, place) {
         // Somebody has put yet another one there, which would have replaced this
         // one if it had not been taken away for a moment.
         Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
             tracing::error!(path = %taken.display(), "another file has its name");
+            Ok(())
         }
-        result => result?,
+        result => result,
     }
-    main.parent().map_or(Ok(()), sync_directory)
 }
 
 /// The process was killed when it had just taken a database out of its place. If
@@ -810,15 +814,27 @@ pub(crate) fn delete_taken(
 ///
 /// Returns where it is now. If there is another log in its place by then, nobody has judged that
 /// one, and it stays.
-pub(crate) fn part(main: &Path, faults: &Faults) -> io::Result<PathBuf> {
-    let log = free_name(main, now_ms())?;
-    rename_new(&beside(main, LOG), &log)?;
-    faults.replace(Fault::LogWhileParting, &beside(main, LOG))?;
-    for suffix in SIDE_FILES.into_iter().filter(|suffix| *suffix != LOG) {
-        remove_member(&beside(main, suffix))?;
+///
+/// `None`: the log that was moved is not the right one (`is_it` is asked when it has its new
+/// name), and it has got its old name back.
+pub(crate) fn part(
+    main: &Path,
+    faults: &Faults,
+    is_it: impl FnOnce(&Path) -> io::Result<bool>,
+) -> io::Result<Option<PathBuf>> {
+    let (log, place) = (free_name(main, now_ms())?, beside(main, LOG));
+    rename_new(&place, &log)?;
+    faults.replace(Fault::LogWhileParting, &place)?;
+    let right = is_it(&log)?;
+    if right {
+        for suffix in SIDE_FILES.into_iter().filter(|suffix| *suffix != LOG) {
+            remove_member(&beside(main, suffix))?;
+        }
+    } else {
+        give_name_back(&log, &place)?;
     }
     main.parent().map_or(Ok(()), sync_directory)?;
-    Ok(log)
+    Ok(right.then_some(log))
 }
 
 /// What a log is called that is set aside now.

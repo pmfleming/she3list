@@ -311,6 +311,14 @@ it checks the file, or while it replaces it. This is what the store does about i
   says where each lies and until when, and `set_aside` has the names too. What the engine keeps beside a
   log (`-shm`, `-tshm`) is made from it and holds nothing else, so that is deleted at once. Nothing else
   is: if another log has the name of the first one by then, it stays and is looked at by itself.
+- **A log is looked at again before it is moved.** Whoever puts a backup back copies two files, and the daemon
+  of the apps answers about the log at once, so the right log may arrive between the judgment and the move. Until
+  2 January 2027 that log was set aside, or deleted where nothing may be kept, with what was only there. Now the
+  store compares the database and the log with the two that it has judged just before it moves the log, and again
+  when that has its new name and before anything is deleted. If one of them is another, the log stays or gets its
+  name back, and the store looks at both from the beginning. If the process is killed between the two names, the
+  log is set aside: then its changes are missing at the next start, somebody is asked, and the log is there for
+  seven days.
 - **A clock that jumps deletes no log.** There is only the clock of the computer to say how old a log is, and
   the times of files are made with the same one. A computer without a battery begins far in the past until
   the network corrects it. So a log is deleted only if it seems to be between seven and thirty days old. If it

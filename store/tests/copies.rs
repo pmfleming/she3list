@@ -2482,6 +2482,53 @@ async fn a_deleted_log_is_told_with_the_next_question() {
     }
 }
 
+/// While the store takes a foreign log away, somebody puts things right: the own log of the
+/// database comes back, or the database whose log that is. Nobody has judged the two that are
+/// there now, so nothing is set aside or deleted. They are looked at from the beginning and fit.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_log_that_fits_by_now_is_not_taken_away() {
+    for (copies, when, back) in [Copies::Snapshots]
+        .into_iter()
+        .chain(NO_SNAPSHOTS)
+        .flat_map(|copies| [Fault::LogBeforeParting, Fault::LogAtParting].map(|it| (copies, it)))
+        .flat_map(|(copies, when)| ["log", "database"].map(|back| (copies, when, back)))
+    {
+        let case = format!("{copies:?}, {when:?}, {back}");
+        let root = tempfile::tempdir().unwrap();
+        let main = main_file(root.path());
+        let log = log_of(&main);
+        killed_with(root.path(), copies, "only in the log").await;
+        let other = |path: &Path| PathBuf::from(format!("{}.other", path.display()));
+        if back == "log" {
+            // Another database with a log of its own, and the log of this one is late.
+            let theirs = tempfile::tempdir().unwrap();
+            killed_with(theirs.path(), copies, "only in their log").await;
+            let from = main_file(theirs.path());
+            put(None, &std::fs::read(&from).unwrap(), &main);
+            std::fs::copy(log_of(&from), other(&log)).unwrap();
+        } else {
+            std::fs::rename(&main, other(&main)).unwrap();
+            put(None, &a_backup(copies).await, &main);
+        }
+
+        let faults = Faults::default();
+        faults.once(when);
+        let mut config = config(root.path()).with_faults(&faults);
+        config.retry = Duration::from_millis(50);
+        let store = Store::start(config, alpha(copies));
+        let found = broken(&store, "alpha").await;
+        assert_eq!(found.problem, Problem::ForeignLog, "{case}");
+        let namespace = store.namespace("alpha");
+        let _ = namespace.go_on_without_log(found.found_ms).await;
+        let rows = bodies(&ready(&store, "alpha").await, "alpha").await;
+        let expected = ["only in the log", "only in their log"][usize::from(back == "log")];
+        assert_eq!(rows, [expected], "{case}");
+        assert_eq!(foreign_logs(&store), NOTHING, "{case}");
+        let health = store.health().files.remove(0);
+        assert!(!health.deleted_log && !health.without_log, "{case}");
+    }
+}
+
 /// A log was set aside earlier, and lies beside a database that is damaged today. Who chooses
 /// to delete that one deletes the log with it, and who keeps the one keeps the other.
 #[tokio::test(flavor = "multi_thread")]
