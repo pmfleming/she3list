@@ -13,8 +13,9 @@ paths, SQL, arbitrary namespaces, journals, logs, credentials or update actions.
 Public observations are available to all local users, as their prior 0644 file
 policy intended. Clients verify UID 0 with SO_PEERCRED before sending a request.
 
-A request is `History` (with import diagnostics), `Jobs`, `Releases` (the cached
-application releases) or `Builds` (whether the computer builds by itself). Anything else fails, and so does a caller of another build. A
+A request is `History`, `Jobs`, `Releases` (the cached application releases), `Builds`
+(whether the computer builds by itself) or `Background` (what became of the last build that it
+began by itself). Anything else fails, and so does a caller of another build. A
 reply is one frame with the typed answer or a typed refusal. The limit is 96 MiB,
 including history's existing 1,128-record ceiling. No query parameters or mutation
 operations exist. The service does not initialize or migrate schemas, acquire producer

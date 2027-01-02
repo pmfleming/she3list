@@ -21,18 +21,29 @@ Nothing that our programs say to each other is JSON. The types are in
 | `$XDG_RUNTIME_DIR/update-daemon.sock` | `update-daemon daemon` | the same person | `session` |
 | a connection that is handed over at the start | `update-worker read` | whoever started it | `reader` |
 | `/run/nixos-update-observations.sock` | `update-observation-reader`, root | everybody on this computer | `observations` |
-| `/run/nixos-update-actions.sock` | `update-worker action-service`, root | the group `wheel` | `actions` |
+| `/run/nixos-update-actions.sock` | `update-worker action-service`, root | the person whose system it is, and root | `actions` |
 | `/run/nixos-package-policy.sock` | `update-worker policy-service`, root | the person whose system it is, and root | `policy` |
 
 For each connection to one of root's sockets systemd starts a program. Whoever asks there
-checks first that root is at the other end. Root looks at everything again, whatever the
+checks first that root is at the other end, and [`may_ask`](src/connection.rs) decides for all
+three who may ask, from the uid that the kernel gives with the connection. Anybody else who
+wants to change something hears `NotYours`. Root looks at everything again, whatever the
 caller has seen: a plan that is not pending any more is refused with `NotStarted::Changed`.
-"Update" and "Reboot" need one confirmation of the person and no password.
 
-All ends are one build. After an installation the session that still runs is older than root's
-programs, until everything is started again. Until then it says so
-(`NoWorker::OtherBuild`, a history that is not available) and nothing of root is asked. An
-update itself restarts neither the shell nor a daemon.
+"Update" and "Reboot" need one confirmation of the person and no password. That one is
+between the person and the shell: **root cannot tell a confirmed press from a bare call by any
+other program of the same person.** So the confirmation protects against a slip, and not
+against a program. And a connection that somebody hands on carries the uid of whoever
+opened it, not of who uses it.
+
+All ends are one build. An update itself restarts neither the shell nor a daemon, so **between
+an installation and the restart** the session is older than root's programs, and nothing of
+root can be asked. Then the state says one thing, `awaits_restart`: an update was
+installed, and the rest is known again after the restart. The overview, the history and a
+log that is asked for say the same, and no error is shown for it. "Reboot" works all the same:
+`update-daemon` asks the session manager of the system, as the power menu does, and the
+answer says which of the two did it (`BegunBy`). A program that blocks the restart, or another
+person who is at the computer, is a no.
 
 `update-daemon.service` belongs to `graphical-session.target`, and nothing else starts it:
 there is no name on D-Bus and no tray icon. [What it reads](docs/reading.md) has the limits
@@ -46,16 +57,37 @@ settings of the person change that. Both are off until somebody turns them on:
 | `BuildSettings` | On |
 |---|---|
 | `in_background` | What is pending is built after a check, and not installed. It waits for mains power and begins when that comes |
-| `on_battery` | It does not wait for mains power |
+| `on_battery` | Nothing waits for mains power, and "Update" gives no warning |
 
 `session::SetBuilds` changes them, for the person whose system it is, and `reader::Report` says
-what they are. Root keeps them in its ledger, as two words and not as JSON. Each plan is built
-once by itself. A build that has begun goes on when mains power goes away.
+what they are. Root keeps them in its ledger, as two words and not as JSON.
 
-"Update" pressed by hand builds on battery too. The report has `power`, so that the one
-confirmation can say that it is the battery. [`may_build`](src/building.rs) is the one place
-that decides all of this. `nixos-update-build.service` is started by each check, and by udev
-when mains power comes, and asks there.
+[`may_build`](src/building.rs) is the one place that decides:
+
+| | On mains power | On battery, `on_battery` on | On battery, off | Nobody can say |
+|---|---|---|---|---|
+| "Update" | begins | begins | `NotStarted::NotOnMains`, unless the press says that the person has seen the warning | as on battery |
+| By itself | begins | begins | waits | as on battery |
+
+Root reads the power itself, when the press arrives. That nobody can say is taken for the
+battery: one warning too many costs one press.
+
+**A low battery** stops a build that runs on it, whoever began it and whatever was chosen, and
+none begins: a press is refused with `NotStarted::BatteryLow`, also after the warning. Low is
+what UPower calls low. The process of the build listens to it ([`battery`](src/battery.rs)).
+The build ends as it does when somebody cancels it. It is no failure: it is written down as
+`battery-low`, a notification says so, and nothing was installed. What was begun by hand can be
+pressed again, and what the computer began by itself begins again with mains power. An
+installation is never stopped for this. Where UPower cannot be asked the build goes on, and
+the report says that the battery is not known.
+
+`nixos-update-build.service` begins what the computer builds by itself. It is started after
+each check, of the timer and by hand, also after one that failed in part: what the check did
+find is pending all the same. It is started by udev when mains power comes, and by
+root when `in_background` is turned on. Each time it asks `may_build`. What became of the last
+one is in the state of the session (`background`): begun, built, failed and why, or stopped for
+the battery. A plan that was built or failed is not built again by itself. One that was begun
+and has no end, because the computer went off, is.
 
 ### The JSON that is left
 
