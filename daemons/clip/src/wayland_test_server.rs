@@ -60,6 +60,8 @@ pub(crate) struct Server {
     pub stubborn: bool,
     /// Take this long for `set_selection(None)`.
     pub slow: Duration,
+    /// Take this long for everybody who connects, as whoever copies something does first.
+    pub slow_to_meet: Duration,
     /// What a clipboard manager puts on the clipboard as soon as it is empty.
     pub restored: Option<&'static [Representation]>,
     /// What the second seat has, and keeps whatever it is asked.
@@ -257,13 +259,16 @@ bind_with_unit_data!(manager::ZwlrDataControlManagerV1);
 
 impl GlobalDispatch<wl_seat::WlSeat, usize> for Server {
     fn bind(
-        _: &mut Self,
+        state: &mut Self,
         _: &DisplayHandle,
         _: &Client,
         resource: New<wl_seat::WlSeat>,
         seat: &usize,
         data: &mut DataInit<'_, Self>,
     ) {
+        if *seat == 0 {
+            std::thread::sleep(state.slow_to_meet);
+        }
         data.init(resource, *seat);
     }
 }

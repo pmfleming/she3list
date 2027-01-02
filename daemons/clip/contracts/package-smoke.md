@@ -1,16 +1,17 @@
 # Single-service package and isolated activation contract
 
 The production package installs exactly one user unit (`clip-daemon.service`)
-and one D-Bus service (`org.laufan.ClipDaemon.service`). Both select the same
-absolute packaged executable. The unit uses Type=dbus, private umask and a
+and no D-Bus service: nothing starts the daemon by calling it. The unit selects the
+absolute packaged executable. It uses Type=simple, private umask and a
 30-second stop timeout. After an error it starts the daemon again without a limit, and waits
 longer each time, from 2 to 30 seconds. It names no retired Ringboard services. There is no SDK/bootstrap requirement or second storage process.
 
 The Rust `examples/turso_acceptance.rs --package OUT --nested` harness checks the
-installed paths and activates the actual installed daemon on a **private** bus.
-Its isolated HOME/XDG directories contain only synthetic clipboard data. The bus
-configuration does not import host activation service directories. The runner
-verifies daemon ownership and private environment before exercising mutations.
+installed paths and starts the actual installed daemon with a **private** runtime
+directory, where its socket is, and a private bus without any service.
+Its isolated HOME/XDG directories contain only synthetic clipboard data. The runner
+reaches the daemon only through the socket in that private directory, which is how it
+knows before any mutation that it is the private one.
 Every long-lived child has a separately owned process group retained until cleanup.
 No production systemd manager, old history store or normal clipboard is used.
 

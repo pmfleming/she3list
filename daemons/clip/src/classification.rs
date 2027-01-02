@@ -84,6 +84,11 @@ fn looks_like_url(value: &str) -> bool {
         && !value.chars().any(char::is_whitespace)
 }
 
+#[expect(
+    clippy::disallowed_types,
+    clippy::disallowed_methods,
+    reason = "what somebody copied may be JSON, and only its kind is told"
+)]
 fn looks_like_json(value: &str) -> bool {
     matches!(value.as_bytes(), [b'{', .., b'}'] | [b'[', .., b']'])
         && serde_json::from_str::<serde_json::Value>(value).is_ok()

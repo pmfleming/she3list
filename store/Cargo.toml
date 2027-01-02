@@ -13,7 +13,7 @@ testing = []
 
 [dependencies]
 store-logic = { path = "logic" }
-rustix = { version = "1.1.4", features = ["fs", "process"] }
+rustix = { version = "1.1.4", features = ["fs", "process", "time"] }
 sha2 = "0.11"
 thiserror = "2.0.18"
 tokio = { version = "1.54", features = ["macros", "rt", "sync", "time"] }

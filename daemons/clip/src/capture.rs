@@ -5,6 +5,7 @@ use std::sync::{
 };
 
 use async_trait::async_trait;
+use tokio::sync::watch;
 
 mod policy;
 mod transfer;
@@ -46,8 +47,8 @@ pub trait CaptureControl: Send + Sync {
 
     /// The most recent capture dropped after a definite storage failure,
     /// until a later submission succeeds. Capture itself keeps running.
-    fn last_dropped(&self) -> Option<String> {
-        None
+    fn dropped(&self) -> watch::Receiver<Option<String>> {
+        watch::channel(None).1
     }
 }
 

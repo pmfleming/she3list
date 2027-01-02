@@ -62,13 +62,7 @@ impl ArtifactRegistry {
         Ok(())
     }
     pub fn activate_if_generated(&self, path: &Path) -> BackendResult<()> {
-        let generated = self
-            .store
-            .artifact_get(
-                path.to_str()
-                    .ok_or_else(|| operation_error("Generated path is not UTF-8"))?,
-            )?
-            .is_some();
+        let generated = self.store.artifact_get(path)?.is_some();
         *self.active.lock().map_err(|_| super::lock_error())? = generated.then(|| path.to_owned());
         Ok(())
     }
@@ -97,10 +91,7 @@ impl ArtifactRegistry {
         Ok(())
     }
     pub fn remove_registered(&self, path: &Path) -> BackendResult<()> {
-        if let Some(record) = self.store.artifact_get(
-            path.to_str()
-                .ok_or_else(|| operation_error("Generated path is not UTF-8"))?,
-        )? {
+        if let Some(record) = self.store.artifact_get(path)? {
             self.remove(&record)?;
         }
         let mut active = self.active.lock().map_err(|_| super::lock_error())?;

@@ -31,3 +31,16 @@ fn nothing_that_runs_comes_with_it() {
         );
     }
 }
+
+/// The shell builds this crate, and with `serde_json` in its manifest a `Value` would be
+/// back in a message before long. (The framework below still has it, for the daemons that
+/// speak lines of JSON.)
+#[test]
+fn it_asks_for_no_json() {
+    let manifest = include_str!("../Cargo.toml");
+    let asked = manifest.lines().filter_map(|line| line.split_once(" = "));
+    let asked: Vec<&str> = asked.map(|(name, _)| name.trim()).collect();
+    assert!(asked.contains(&"serde"), "{asked:?}");
+    assert!(!asked.contains(&"serde_json"), "{asked:?}");
+    assert!(!asked.contains(&"schemars"), "{asked:?}");
+}

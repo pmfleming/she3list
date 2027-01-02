@@ -73,9 +73,9 @@ one file, its last recovery for example, and a test can break one and leave the 
   log: the log is renamed to `she3list.apphistory.db.foreign-<time>-wal`, the history is used as it is,
   and the journal and `detail` say where the log lies and until when. The store deletes it after
   seven days, or with the history if that is deleted before. If the log is that of a history that is
-  gone, because somebody has put another file there, it is deleted at once, and `detail` says so until
-  the daemon ends. For the preferences the person is asked, and hears of it as `Unclear` with the
-  reason in words.
+  gone, because somebody has put another file there, it is deleted at once, and `detail` says so from then
+  on until the daemon ends, also while that other file cannot be opened. For the preferences the person is
+  asked, and hears of it as `Unclear` with the reason in words.
 * **A directory in the way** of a file that the engine makes, or anything else that the file system
   refuses before the check, is no question. The history is away with the reason and comes back
   when that is over.
@@ -103,7 +103,8 @@ one file, its last recovery for example, and a test can break one and leave the 
   already, it is the disk that damages it, and the daemon keeps trying as above.
 * **Plain damage is not meant by this.** If a complete check finds the file damaged, twice, the store
   begins an empty one at once, as decided on 31 December 2026: nothing in such a file can be shown
-  again, however long anybody waits.
+  again, however long anybody waits. That is also so if the history was replaced the day before. Then
+  the new one goes as well, with what was recorded since.
 * **A file of another engine waits only ten minutes.** This engine will never read it, so to
   wait longer is no use. But the store says "another engine" after a single failed look, and also if the
   engine only panicked, which a sound file can cause. The daemon cannot tell these apart, but
@@ -244,7 +245,9 @@ database. Measuring goes on, and nothing is recorded: the history has a gap ther
 | A history that another version of the engine wrote | `…::a_history_of_another_engine_begins_empty_and_the_preferences_stay` |
 | The same when the file can be read at the last look, when it cannot be copied, and when another process has it | `…::a_history_of_another_engine_that_can_be_read_after_all_is_kept`, `…::a_history_of_another_engine_that_cannot_be_copied_is_not_given_up`, `…::a_history_of_another_engine_that_is_in_use_is_not_given_up` |
 | Preferences that another version of the engine wrote | `…::preferences_of_another_engine_wait_for_the_person` |
-| A disk that damages every file | `…::a_history_that_is_damaged_every_time_is_not_replaced_all_the_time` |
+| A disk that damages every file | `…::a_history_that_is_damaged_every_time_is_not_replaced_all_the_time`, `…::a_history_on_a_bad_disk_is_kept_also_if_an_old_log_is_found_first` |
+| A history that was replaced and is damaged again, within seven days and later | `…::a_history_that_was_replaced_and_is_damaged_again` |
+| A log is deleted, and then the history cannot be opened for a reason that is no question | `…::a_deleted_log_is_told_while_the_history_cannot_be_opened` |
 | The two rates: no gap, no second point, the same energy over the whole time | `history::rate_tests` |
 | Watching ends with the connection | `tests/session/socket.rs`: `the_usage_is_read_often_only_while_somebody_watches_it` |
 | Missing, or damaged, at the start | `…::a_database_missing_at_start_is_asked_about`, `…::a_database_damaged_at_start_is_asked_about` |
@@ -283,6 +286,22 @@ database. Measuring goes on, and nothing is recorded: the history has a gap ther
   graphs. A file that another version of the engine wrote is still given up after ten minutes.
 - **A log that is not the history's own does not hold it up.** The history goes on at once, and the
   daemon says where the log lies. The store keeps it for seven days.
+- **A history whose damage the store itself finds is given up** and begins empty.
+- **A second damage within seven days of a replacement: wait.** The new history is kept, and comes back
+  when the disk can read it.
+
+What the daemon and the store do about a second damage, by who finds it:
+
+| Who finds it | When | Left to show | What happens |
+|---|---|---|---|
+| The store itself, and no question is open | at any time | any | It begins empty in the same look. Only if the new file fails in that look as well, there is a question, and then the daemon waits. |
+| A look after an answer about a log | never replaced, or more than seven days ago | any | The daemon begins empty at once. |
+| A look after an answer about a log | within seven days | the last write is less than seven days old | The history is kept. The daemon has the store look again every ten minutes, until seven days after the last write. |
+| A look after an answer about a log | within seven days | the last write is seven days old or more | The daemon begins empty at once. |
+
+The first row is with the owner (2 January 2027): within seven days of a replacement the first of the
+two decisions says what the row says, and the second says to wait. Until that is decided it stays as
+it is.
 
 ## Decided by the owner (1 January 2027)
 

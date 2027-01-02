@@ -39,7 +39,7 @@ pub trait CaptureSink: Send + Sync + 'static {
 
 /// Capture health shared by every worker that one controller starts.
 pub(super) struct Health {
-    dropped: Mutex<Option<String>>,
+    dropped: watch::Sender<Option<String>>,
     /// Set once, when capture latches an uncertain storage outcome.
     recovery: watch::Sender<Option<String>>,
 }
@@ -47,7 +47,7 @@ pub(super) struct Health {
 impl Default for Health {
     fn default() -> Self {
         Self {
-            dropped: Mutex::new(None),
+            dropped: watch::Sender::new(None),
             recovery: watch::Sender::new(None),
         }
     }
@@ -55,9 +55,11 @@ impl Default for Health {
 
 impl Health {
     fn set_dropped(&self, error: Option<String>) {
-        if let Ok(mut dropped) = self.dropped.lock() {
+        self.dropped.send_if_modified(|dropped| {
+            let other = *dropped != error;
             *dropped = error;
-        }
+            other
+        });
     }
 
     fn require_recovery(&self, error: &str) {
@@ -425,8 +427,8 @@ impl CaptureControl for Controller {
         }
     }
 
-    fn last_dropped(&self) -> Option<String> {
-        self.health.dropped.lock().ok()?.clone()
+    fn dropped(&self) -> watch::Receiver<Option<String>> {
+        self.health.dropped.subscribe()
     }
 }
 
@@ -548,12 +550,12 @@ mod tests {
         assert!(control.gate.admit().is_some());
         control.gate.fence().unwrap();
         assert!(health.recovery.borrow().is_none());
-        let dropped = health.dropped.lock().unwrap().clone().unwrap();
+        let dropped = health.dropped.borrow().clone().unwrap();
         assert!(dropped.contains("History queue is full"), "{dropped}");
         // The next successful capture clears the transient notice.
         ingest_all(&control, &health, &sink, Duration::ZERO, &[b"fourth"]);
         assert_eq!(sink.stored.lock().unwrap().len(), 2);
-        assert!(health.dropped.lock().unwrap().is_none());
+        assert!(health.dropped.borrow().is_none());
     }
 
     #[test]
@@ -609,7 +611,7 @@ mod tests {
             .await
             .expect("uncertain capture must request a restart");
         assert!(cause.contains("uncertain"), "{cause}");
-        assert!(controller.last_dropped().is_none());
+        assert!(controller.dropped().borrow().is_none());
     }
 
     #[tokio::test]
