@@ -8,6 +8,9 @@
 //! But a level that is much louder than the last one waits, as one that is typed does,
 //! until Enter is pressed or a pull ends: see [`Model::is_leap`]. After a click it waits for
 //! Enter or for a second click: see [`Model::lets_go`].
+//!
+//! Every level that is asked for goes through [`Model::want_level`] or [`Model::goes_on`], and
+//! both ask [`Model::may_want`]. A much louder one is asked for only by what [`Cause`] names.
 
 use crate::level::{FINE, LEAP, MOST, STEP, louder, quieter, settable, shorter, typed};
 use crate::model::{ANSWER_MS, Doing, Model, SHOW_MS, UnsureLevel};
@@ -35,6 +38,37 @@ fn level_beside(at: u32, beside: i64) -> u32 {
     if level < 0 { 0 } else { settable(level as u32) }
 }
 
+/// Who has made what waits in the hand, and what letting go does with it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "desk", derive(Debug))]
+pub enum By {
+    /// A key, or the pointer before its hold was over. It waits for Enter.
+    Key,
+    /// The pointer went down there and has pulled nothing. It waits for Enter or for a second
+    /// click.
+    Click,
+    /// The pointer went down there for the second time. Letting go sets it.
+    Again,
+    /// The pointer has pulled the level there. Letting go sets it.
+    Pull,
+}
+
+/// Why a level is asked for.
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "desk", derive(Debug))]
+pub(crate) enum Cause {
+    /// Enter or Tab was pressed.
+    Enter,
+    /// It was clicked twice.
+    Twice,
+    /// The pointer lets go of what it has pulled there.
+    Pulled,
+    /// It was there before, and comes back.
+    Before,
+    /// Anything else. So it is never much louder than what is heard.
+    Move,
+}
+
 /// A level in the hand.
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(feature = "desk", derive(Debug))]
@@ -58,10 +92,8 @@ pub struct Hand {
     pub beside: Option<i64>,
     /// The pointer went down on this level and has not pulled it yet: it may be a click.
     pub press: Option<u32>,
-    /// What waits was made by a key and not by the pointer. Letting go does not set it.
-    pub keyed: bool,
-    /// What waits comes from a click. A second one on it sets it.
-    pub clicked: bool,
+    /// Who has made what waits.
+    pub by: By,
 }
 
 /// How the mute is asked for that belongs to a level.
@@ -102,6 +134,8 @@ pub struct Wait {
     pub told: bool,
     /// Something else is wanted since that request.
     pub again: bool,
+    /// What is wanted has a [`Cause`] to be asked for however loud it is.
+    pub(crate) meant: bool,
     /// It is said when it is done.
     pub tells: bool,
     /// When it ends at the latest.
@@ -172,16 +206,29 @@ impl Model {
         self.waits = out;
     }
 
-    /// Wants a level, and perhaps the mute to change with it.
-    pub(crate) fn want_level(
+    /// The one rule of how loud: more than is heard by [`LEAP`] is asked for only if that is
+    /// meant.
+    fn may_want(&self, id: ThingId, level: u32, cause: Cause) -> bool {
+        cause != Cause::Move || level <= self.limit(id)
+    }
+
+    /// Wants a level, and perhaps the mute to change with it. One that is much louder without
+    /// a cause is not asked for: whoever wants it makes it wait before.
+    fn want_level(
         &mut self,
         id: ThingId,
         level: u32,
         muted: Option<bool>,
         tells: bool,
+        cause: Cause,
         turn: &mut Turn,
     ) {
         let level = settable(level);
+        if !self.may_want(id, level, cause) {
+            self.say_level(id, false, turn);
+            return;
+        }
+        let meant = cause != Cause::Move;
         if let Some(wait) = self.wait(id) {
             if !wait.said {
                 let new = Wait {
@@ -191,6 +238,8 @@ impl Model {
                         None => wait.muted,
                     },
                     again: true,
+                    // What was confirmed is not what is wanted by now.
+                    meant,
                     tells,
                     ..*wait
                 };
@@ -198,7 +247,41 @@ impl Model {
                 return;
             }
         }
-        self.send_level(id, level, muted, tells, turn);
+        self.send_level(id, level, muted, tells, meant, turn);
+    }
+
+    /// What is wanted since a request is asked for, now that this one is over. But somebody else
+    /// may have made it much quieter meanwhile. Then it waits in the hand, or is given up, unless
+    /// it was confirmed. What the pointer holds it has lost to somebody else before this.
+    fn goes_on(&mut self, wait: &Wait, turn: &mut Turn) {
+        let id = wait.id;
+        self.put_wait(
+            id,
+            Some(Wait {
+                said: true,
+                ..*wait
+            }),
+        );
+        let holds = self.is_pulled() && self.is_held(id);
+        if wait.meant || holds || self.may_want(id, wait.level, Cause::Move) {
+            self.send_level(id, wait.level, wait.muted, wait.tells, wait.meant, turn);
+            return;
+        }
+        let told = self.told_level(id);
+        let mut waits = false;
+        if let (true, Some(hand), Some(told)) = (self.is_held(id), self.hand, told) {
+            waits = hand.moved;
+            self.hand = Some(Hand {
+                level: if hand.moved { hand.level } else { told },
+                was: told,
+                ..hand
+            });
+            self.look_at_hand(turn);
+        }
+        self.put_wait(id, None);
+        if !waits {
+            self.say_level(id, false, turn);
+        }
     }
 
     /// Asks for a level now.
@@ -208,6 +291,7 @@ impl Model {
         level: u32,
         muted: Option<bool>,
         tells: bool,
+        meant: bool,
         turn: &mut Turn,
     ) {
         let mut mutes = Mutes::Within;
@@ -247,6 +331,7 @@ impl Model {
             said: false,
             told: false,
             again: false,
+            meant,
             tells,
             until: self.now.ms.saturating_add(ANSWER_MS),
         };
@@ -316,9 +401,7 @@ impl Model {
                 self.put_wait(wait.id, Some(next));
             }
             // Something else is wanted by now, whatever became of the mute.
-            _ if wait.mutes == Mutes::Now && wait.again => {
-                self.send_level(wait.id, wait.level, wait.muted, wait.tells, turn);
-            }
+            _ if wait.mutes == Mutes::Now && wait.again => self.goes_on(&wait, turn),
             Reply::Done => {
                 let said = Wait {
                     said: true,
@@ -327,7 +410,7 @@ impl Model {
                 };
                 self.put_wait(wait.id, Some(said));
                 if wait.again {
-                    self.send_level(wait.id, wait.level, wait.muted, wait.tells, turn);
+                    self.goes_on(&said, turn);
                 } else {
                     self.look_at_levels(turn);
                 }
@@ -352,7 +435,7 @@ impl Model {
     fn doubt_level(&mut self, wait: &Wait, turn: &mut Turn) {
         if wait.mutes == Mutes::Now && wait.again {
             // Something else is wanted by now, whatever became of the mute.
-            self.send_level(wait.id, wait.level, wait.muted, wait.tells, turn);
+            self.goes_on(wait, turn);
             return;
         }
         self.put_wait(wait.id, None);
@@ -483,8 +566,7 @@ impl Model {
             moved: false,
             beside: None,
             press: None,
-            keyed: false,
-            clicked: false,
+            by: By::Key,
         });
         turn
     }
@@ -585,6 +667,7 @@ impl Model {
             self.hand = Some(Hand {
                 level,
                 typed,
+                by: By::Key,
                 ..hand
             });
         }
@@ -691,7 +774,7 @@ impl Model {
             return;
         };
         let level = settable(level);
-        if level > self.limit(hand.id) {
+        if !self.may_want(hand.id, level, Cause::Move) {
             let typed = Some(level);
             self.hand = Some(Hand { typed, ..hand });
             return;
@@ -709,7 +792,7 @@ impl Model {
         });
         self.went = None;
         if asks {
-            self.want_level(hand.id, level, muted, false, turn);
+            self.want_level(hand.id, level, muted, false, Cause::Move, turn);
         }
     }
 
@@ -745,8 +828,7 @@ impl Model {
         // What waits then is what the key has made of it. A pointer that is down has still
         // not pulled it.
         let hand = Hand {
-            keyed: true,
-            clicked: false,
+            by: By::Key,
             ..hand
         };
         self.hand = Some(hand);
@@ -799,13 +881,10 @@ impl Model {
         let (Some(hand), Some(touch)) = (self.hand, touch) else {
             return turn;
         };
-        let clicked = hand.clicked;
-        let hand = Hand {
-            beside: None,
-            press: None,
-            ..hand
-        };
-        self.hand = Some(hand);
+        // It waits since the pointer has let go of the first click.
+        let clicked = hand.beside.is_none() && hand.by == By::Click;
+        self.ends_hold();
+        let hand = self.hand.unwrap_or(hand);
         if touch.off > NEAR {
             return turn;
         }
@@ -828,6 +907,7 @@ impl Model {
                 self.hand = Some(Hand {
                     beside: Some(gap),
                     press: Some(touch.level),
+                    by: By::Again,
                     ..hand
                 });
                 return turn;
@@ -841,8 +921,7 @@ impl Model {
         self.hand = Some(Hand {
             beside: Some(if keeps { gap } else { 0 }),
             press: Some(touch.level),
-            keyed: false,
-            clicked: false,
+            by: By::Click,
             typed: None,
             ..hand
         });
@@ -873,27 +952,29 @@ impl Model {
             }
             _ => (hand.was, None),
         };
-        // A second click that is pulled is no click any more.
-        let hand = Hand {
-            press,
-            clicked: hand.clicked && press.is_some(),
-            ..hand
-        };
-        self.hand = Some(hand);
         let held = hand.typed.unwrap_or(settable(hand.level));
         // Back from where it waited: nothing was heard, and nothing changes.
         let back = hand.typed.is_some() && settable(level) == settable(hand.level);
         let moves = settable(level) != held && !back;
         if moves {
+            // What is refused has pulled nothing: a click is still one.
             if let Some(why) = self.why_not(Wish::Level, hand.id) {
                 turn.say(Word::Why(why));
                 return turn;
             }
         }
-        // The pointer has the level again, whatever a key has made of it.
+        // What a key has made is the pointer's only once that has changed it. A click that is
+        // pulled is none any more.
+        let by = match hand.by {
+            By::Key if !moves && !back => By::Key,
+            _ if press.is_none() => By::Pull,
+            By::Again => By::Again,
+            _ => By::Click,
+        };
         self.hand = Some(Hand {
+            press,
+            by,
             typed: if back { None } else { hand.typed },
-            keyed: false,
             ..hand
         });
         if moves {
@@ -902,54 +983,57 @@ impl Model {
         turn
     }
 
-    /// Letting go now would set nothing of what waits: a key has made it, or it comes from a
-    /// click that would be a jump.
-    fn outlives_the_hold(&self) -> bool {
-        match self.hand {
-            Some(hand) if hand.typed.is_some() => {
-                hand.keyed || hand.press.is_some() && !hand.clicked && self.is_leap()
+    /// What letting go now would set the level for. `None` if it sets nothing: a key has made what
+    /// waits, or it comes from a first click.
+    fn cause_of_letting_go(&self) -> Option<Cause> {
+        let hand = self.hand.filter(|it| it.beside.is_some())?;
+        match (hand.typed, hand.by) {
+            (Some(_), By::Pull) => Some(Cause::Pulled),
+            (Some(_), By::Again) => Some(Cause::Twice),
+            (Some(_), By::Key) => None,
+            (Some(typed), By::Click) => {
+                let may = self.may_want(hand.id, typed, Cause::Move);
+                may.then_some(Cause::Move)
             }
-            _ => false,
+            // Nothing waits: that was asked for while it was moved.
+            (None, _) => Some(Cause::Move),
         }
     }
 
     /// The pointer does not hold the level any more, and nothing is set. What waits goes on
     /// waiting: after a click for a second one or for Enter, else for Enter.
     pub fn ends_hold(&mut self) {
-        let clicked = match self.hand {
-            Some(hand) => hand.clicked || !hand.keyed && self.outlives_the_hold(),
-            None => false,
+        let Some(hand) = self.hand.filter(|it| it.beside.is_some()) else {
+            return;
         };
-        if let Some(hand) = self.hand {
-            self.hand = Some(Hand {
-                beside: None,
-                press: None,
-                clicked,
-                ..hand
-            });
-        }
+        let clicks = matches!(hand.by, By::Click | By::Again) && self.is_leap();
+        self.hand = Some(Hand {
+            beside: None,
+            press: None,
+            by: if clicks { By::Click } else { By::Key },
+            ..hand
+        });
     }
 
     /// The pointer lets go. What it has pulled is kept. But what a key has made of it waits
     /// for Enter, and a click that would be a jump for a second one, or for Enter.
     pub fn lets_go(&mut self, now: Now) -> Turn {
         let mut turn = self.pass(now);
-        if self.outlives_the_hold() {
-            self.ends_hold();
-            return turn;
+        match self.cause_of_letting_go() {
+            Some(cause) => self.let_go(cause, &mut turn),
+            None => self.ends_hold(),
         }
-        self.let_go(&mut turn);
         turn
     }
 
-    /// The hand is empty, and what it did is kept.
+    /// Enter or Tab: the hand is empty, and what it did is kept.
     pub fn keep(&mut self, now: Now) -> Turn {
         let mut turn = self.pass(now);
-        self.let_go(&mut turn);
+        self.let_go(Cause::Enter, &mut turn);
         turn
     }
 
-    fn let_go(&mut self, turn: &mut Turn) {
+    fn let_go(&mut self, cause: Cause, turn: &mut Turn) {
         let Some(hand) = self.hand.take() else {
             return;
         };
@@ -984,6 +1068,7 @@ impl Model {
             if let Some(wait) = self.wait(hand.id) {
                 let tells = Wait {
                     tells: true,
+                    meant: wait.meant || cause != Cause::Move,
                     ..*wait
                 };
                 self.put_wait(hand.id, Some(tells));
@@ -993,7 +1078,7 @@ impl Model {
         match self.what_stops(hand.id) {
             // The hand is empty by now. Whoever pressed Enter has to hear that.
             Some(why) => turn.say(Word::LevelDropped(level, why)),
-            None => self.want_level(hand.id, level, muted, true, turn),
+            None => self.want_level(hand.id, level, muted, true, cause, turn),
         }
     }
 
@@ -1023,7 +1108,7 @@ impl Model {
         if self.wait(hand.id).is_none() && holds {
             return;
         }
-        self.want_level(hand.id, hand.was, muted, false, turn);
+        self.want_level(hand.id, hand.was, muted, false, Cause::Before, turn);
     }
 
     /// The hand is empty: nothing can be done with what it held.
@@ -1061,7 +1146,7 @@ impl Model {
         };
         self.went = None;
         let muted = self.ends_mute(id);
-        self.want_level(id, to, muted, true, turn);
+        self.want_level(id, to, muted, true, Cause::Move, turn);
     }
 
     /// It was muted just now, not by this panel. The first key that would let it sound

@@ -51,6 +51,8 @@ const WISHES: [Wish; 19] = [
 #[derive(Debug, Clone)]
 enum Event {
     News(News),
+    /// Somebody else sets the level of what the page is about.
+    Others(i64),
     /// The daemon shows what was asked last as done.
     Obey,
     /// An answer to one of the last requests.
@@ -65,6 +67,8 @@ enum Event {
     Drag(Option<Touch>),
     Keep,
     LetGo,
+    /// The page with the level is covered while the button is down.
+    Page,
     GiveBack,
     Aim(Walk),
     SendAim,
@@ -219,6 +223,7 @@ fn an_event() -> impl Strategy<Value = Event> {
         4 => a_touch().prop_map(Event::Drag),
         2 => Just(Event::Keep),
         3 => Just(Event::LetGo),
+        1 => Just(Event::Page),
         2 => Just(Event::GiveBack),
         3 => a_walk().prop_map(Event::Aim),
         2 => Just(Event::SendAim),
@@ -227,6 +232,49 @@ fn an_event() -> impl Strategy<Value = Event> {
         1 => any::<bool>().prop_map(Event::Sockets),
         1 => Just(Event::Open),
         2 => Just(Event::Wait),
+    ]
+}
+
+/// What can happen to a level that is in the hand. The pointer is where it was, or near there,
+/// and others set the level of what the page is about.
+fn near_a_level() -> impl Strategy<Value = Event> {
+    let places = [0u32, 20, 21, 22, 23, 50, 70, 89, 90, 91, 93, 100];
+    let level = prop_oneof![4 => proptest::sample::select(places.to_vec()), 1 => 0..=100u32];
+    let off = prop_oneof![9 => Just(0u32), 1 => 20..40u32];
+    let touch = (level, off).prop_map(|(level, off)| Some(Touch { level, off }));
+    let digit = prop_oneof![Just(0u32), Just(2), Just(7), Just(9)];
+    let key = prop_oneof![
+        2 => any::<[bool; 2]>().prop_map(|[up, fine]| LevelKey::Step { up, fine }),
+        1 => Just(LevelKey::Most),
+        3 => digit.prop_map(LevelKey::Digit),
+        1 => Just(LevelKey::Back),
+    ];
+    let wish = prop_oneof![
+        2 => Just(Wish::Louder),
+        1 => Just(Wish::Quieter),
+        2 => Just(Wish::Mute),
+        1 => Just(Wish::Use),
+        1 => Just(Wish::Set(Setting::Calls, false)),
+    ];
+    let wish = wish.prop_map(|wish| {
+        let at = WISHES.iter().position(|it| *it == wish);
+        Event::Wish(at.expect("it is one of them"))
+    });
+    let reply = prop_oneof![2 => Just(Reply::Done), 1 => Just(Reply::Refused)];
+    prop_oneof![
+        3 => touch.clone().prop_map(Event::Grab),
+        2 => (-4..=4i64).prop_map(Event::GrabBeside),
+        6 => touch.prop_map(Event::Drag),
+        6 => key.prop_map(Event::Key),
+        4 => Just(Event::LetGo),
+        1 => Just(Event::Page),
+        1 => Just(Event::Keep),
+        1 => Just(Event::GiveBack),
+        3 => Just(Event::Take),
+        3 => wish,
+        3 => Just(Event::Obey),
+        3 => reply.prop_map(|reply| Event::Answer(0, reply)),
+        3 => prop_oneof![0..=30i64, 0..=140i64].prop_map(Event::Others),
     ]
 }
 
@@ -290,19 +338,51 @@ fn found(hand: &Hand) -> u32 {
 struct Hold {
     /// Where it went down.
     down: u32,
+    /// Where it is, if that is at a wave. It was not refused there.
+    at: Option<u32>,
     /// It has gone 3% or further from there, or away from the waves.
     pulled: bool,
     /// It went down on what an earlier click has left waiting.
     again: bool,
-    /// A key had the level since the pointer moved it last.
+    /// A key had the level since the pointer changed it last.
     keyed: bool,
 }
 
 impl Hold {
+    /// A key has the level. What was a second click before is none any more.
+    fn keyed(self) -> Hold {
+        Hold {
+            keyed: true,
+            again: false,
+            ..self
+        }
+    }
+
     /// Does letting go set what waits?
     fn sets(self) -> bool {
         (self.pulled || self.again) && !self.keyed
     }
+
+    /// Does letting go set this level, in place of the one that `was` there?
+    fn sets_to(self, level: u32, was: u32) -> bool {
+        let there = match self.at {
+            Some(at) => level.abs_diff(at) <= BESIDE as u32,
+            None => level <= was,
+        };
+        self.sets() && there
+    }
+}
+
+/// What is heard of a thing, as far as the panel can know: what was asked last, if it is on its
+/// way or nothing else was told since. What the pointer holds it has asked for itself.
+fn heard(m: &Model, id: ThingId) -> Option<u32> {
+    let told = m.told_level(id);
+    let Some(wait) = m.wait(id) else {
+        return told;
+    };
+    let holds = m.is_pulled() && m.is_held(id);
+    let other = told.filter(|it| wait.told && !holds && *it < wait.sent);
+    other.or(Some(wait.sent))
 }
 
 /// Did the level in the hand take this key?
@@ -370,6 +450,7 @@ fn run(m: &mut Model, now: Now, event: &Event, told: &mut State, last: &Option<A
         Event::Drag(touch) => return m.drag(now, *touch),
         Event::Keep => return m.keep(now),
         Event::LetGo => return m.lets_go(now),
+        Event::Page => m.ends_hold(),
         Event::GiveBack => return m.give_back(now),
         Event::Aim(by) => {
             m.take_aim();
@@ -1027,248 +1108,312 @@ impl Truth {
     }
 }
 
+/// Every promise of the record, after each of these events.
+fn makes_sense(
+    mut m: Model,
+    mut told: State,
+    events: &[(u64, Event)],
+) -> Result<(), TestCaseError> {
+    let mut last: Option<Ask> = None;
+    let mut meant: Vec<(ThingId, u32)> = Vec::new();
+    // The pointer on the waves, and the level that a click has left waiting.
+    let (mut hold, mut click) = (None::<Hold>, None::<u32>);
+    let mut ms = 0;
+    for (wait, event) in events {
+        ms += wait;
+        let now = at(ms);
+        let before = m.clone();
+        let event = &match event {
+            Event::GrabBeside(by) => Event::Grab(beside(&m, *by)),
+            Event::Others(level) => {
+                let mut state = told.clone();
+                let key = m.this().map(|it| it.told.key.clone());
+                let mut things = state.things.iter_mut();
+                if let Some(it) = things.find(|it| Some(&it.key) == key.as_ref()) {
+                    it.level = Some(*level);
+                }
+                Event::News(News::Told(state))
+            }
+            event => event.clone(),
+        };
+        let turn = run(&mut m, now, event, &mut told, &last);
+        is_consistent(&m, &told)
+            .map_err(|e| TestCaseError::fail(format!("after {event:?}: {e}")))?;
+        for word in &turn.says {
+            is_sensible(&m, &before, word)?;
+        }
+        // To obey is two messages: the second can open what was shut after the first.
+        if !matches!(event, Event::Obey) {
+            is_known_shut(&m, &turn)?;
+        }
+        let mut then = before.clone();
+        let passes = then.pass(now);
+        // What Enter, a second click or the end of a pull has set is meant, and what was
+        // there before. It may only be asked for later, and so may anything quieter by then.
+        if let Some(hand) = then.hand.filter(|it| !m.is_held(it.id)) {
+            meant.retain(|it| it.0 != hand.id);
+            let level = m.wait(hand.id).map_or(0, |it| it.level);
+            let sets = match event {
+                Event::Keep => true,
+                Event::LetGo => hold.is_some_and(|it| it.sets_to(level, hand.was)),
+                _ => false,
+            };
+            if sets || level <= level::settable(hand.was) {
+                meant.push((hand.id, level));
+            }
+        }
+        for ask in &turn.asks {
+            is_allowed(&m, &then, event, ask)
+                .map_err(|e| TestCaseError::fail(format!("{ask:?} after {event:?}: {e}")))?;
+            // audio.level.leap, for everything that is ever asked: nothing but the four that
+            // are named above makes a jump of it.
+            let of_mute = matches!(ask.want, Want::Mute(_));
+            let mut waits = m.waits.iter().filter(|_| !of_mute);
+            if let Some(wait) = waits.find(|it| it.ask == ask.number) {
+                let (to, id) = (wait.sent, wait.id);
+                let last = heard(&then, id).unwrap();
+                let is_meant = meant.iter().any(|it| it.0 == id && to <= it.1);
+                meant.retain(|it| it.0 != id);
+                prop_assert!(is_meant || to <= last + LEAP, "{last} to {to}: {ask:?}");
+            }
+            last = Some(ask.clone());
+        }
+        // audio.level.range: above 100% is only what something else has told. No key and no
+        // pointer leads there.
+        if let Some(hand) = m.hand.filter(|it| it.level > 100) {
+            let was = then.hand.filter(|it| it.id == hand.id).map(|it| it.level);
+            let is_told = m.told_level(hand.id) == Some(hand.level);
+            prop_assert!(was == Some(hand.level) || is_told, "{was:?}: {hand:?}");
+        }
+        // audio.level.hand
+        if let (Event::News(_), Some(hand)) = (event, before.hand)
+            && m.is_held(hand.id)
+        {
+            let now = m.hand.unwrap();
+            let follows = !hand.moved && now.level == now.was;
+            // While something waits, the level is the one that is heard. What was in the
+            // hand waits itself once it is a jump.
+            let heard = Some(now.level) == m.told_level(now.id) && hand.beside.is_none();
+            let waits = heard && now.typed.is_some();
+            prop_assert!(now.level == hand.level || follows || waits);
+            let jumps =
+                now.typed == Some(level::settable(hand.level)) && (m.is_leap() || hand.level > 100);
+            prop_assert!(now.typed == hand.typed || hand.typed.is_none() && waits && jumps);
+            // Nothing in the hand is a jump without a word, but what the pointer holds.
+            let set = now.typed.is_none() && now.moved && m.wait(now.id).is_none();
+            if let Some(told) = m.told_level(now.id).filter(|_| set && now.beside.is_none()) {
+                prop_assert!(now.level <= told + LEAP, "{told}: {now:?}");
+            }
+        }
+        // fan.hand.keeps
+        if let (Event::Grab(Some(touch)), Some(hand)) = (event, then.hand)
+            && let level = found(&hand)
+            && touch.off <= NEAR
+            && (touch.level != 100 || level >= 100)
+            && (touch.level != 0 || level == 0)
+            && touch.level.abs_diff(level::settable(level)) < BESIDE as u32
+        {
+            prop_assert_eq!(m.hand.map(|it| it.level), Some(level));
+            prop_assert_eq!(&turn.asks, &vec![]);
+        }
+        // audio.level.hold
+        let over = |it: &Word| matches!(it, Word::LevelElsewhere { .. });
+        let over = turn.says.iter().any(over);
+        prop_assert!(!over || then.is_pulled() && m.hand.is_none());
+        if let (true, Some(hand)) = (then.is_pulled(), then.hand) {
+            prop_assert!(!over || m.wait(hand.id).is_none());
+            let same = m.told_level(hand.id) == then.told_level(hand.id);
+            let asked = then.wait(hand.id).is_some();
+            prop_assert!(!m.is_pulled() || same || asked, "somebody else has set it");
+            prop_assert!(!over || !same || asked, "nobody has set it");
+        }
+        // audio.level.muted
+        let quiet = |it: &Word| matches!(it, Word::MutedElsewhere(_));
+        let quiet = turn.says.iter().any(quiet);
+        prop_assert!(!quiet || m.hand.is_none() && turn.asks.is_empty());
+        if let (Event::News(News::Told(_)), Some(hand)) = (event, then.hand)
+            && then.service == Service::Well
+            && m.is_held(hand.id)
+            && m.is_quiet(hand.id)
+            && !then.is_quiet(hand.id)
+        {
+            let wait = then.wait(hand.id).is_some_and(|it| it.silences);
+            let errand = then.errand.as_ref().map(|it| it.doing);
+            let own = wait || errand == Some(Doing::Muting(hand.id, true));
+            let waits = hand.moved || hand.typed.is_some() || then.is_pulled();
+            prop_assert!(own || !waits, "somebody else has muted it");
+        }
+        if let (Event::Drag(_), None) = (event, then.hand) {
+            prop_assert_eq!(&turn, &passes, "it holds nothing");
+        }
+        // audio.level.click, audio.level.typed: letting go sets what the pointer has pulled
+        // or clicked twice. What a key has made waits, and so does a first click far away.
+        if let (Event::LetGo, Some(hand)) = (event, then.hand)
+            && then.is_pulled()
+            && now.ms >= then.guard
+        {
+            let of = hold.expect("the pointer holds it");
+            let waits = hand.typed.is_some() && (of.keyed || !of.sets() && then.is_leap());
+            prop_assert_eq!(m.is_held(hand.id), waits);
+            prop_assert!(
+                !waits || turn.asks == passes.asks,
+                "nothing has confirmed it"
+            );
+            prop_assert!(!m.is_pulled());
+            click = hand.typed.filter(|_| waits && !of.keyed);
+        }
+        let steps = matches!(event, Event::Wish(n)
+            if matches!(WISHES[*n], Wish::Louder | Wish::Quieter)
+                && then.why(WISHES[*n]).is_none());
+        // A click that another page or another press ends leaves waiting what it has made.
+        let ends = matches!(event, Event::Page | Event::Grab(Some(_))) && then.is_pulled();
+        if let (true, Some(of), Some(hand)) = (ends, hold, then.hand) {
+            let left = !of.keyed && !of.pulled && then.is_leap();
+            click = hand.typed.filter(|_| left);
+        }
+        match event {
+            Event::Grab(Some(touch)) if m.is_pulled() => {
+                let near = |it: u32| touch.level.abs_diff(it) < BESIDE as u32;
+                let again = !then.is_pulled() && click.is_some_and(near);
+                let (down, at) = (touch.level, Some(touch.level));
+                hold = Some(Hold {
+                    down,
+                    at,
+                    pulled: false,
+                    again,
+                    keyed: false,
+                });
+                click = None;
+            }
+            // What was refused has pulled nothing. What a key has made is the pointer's only
+            // once that has changed it.
+            Event::Drag(touch) if is_taken(&turn) => {
+                if let Some(of) = &mut hold {
+                    let near = touch.filter(|it| it.off <= AWAY).map(|it| it.level);
+                    of.at = near;
+                    of.pulled |= near.is_none_or(|it| it.abs_diff(of.down) >= BESIDE as u32);
+                    let level = |m: &Model| m.hand.map(|it| (it.level, it.typed));
+                    of.keyed &= level(&then) == level(&m);
+                }
+            }
+            Event::Key(_) if is_taken(&turn) => {
+                click = None;
+                hold = hold.map(Hold::keyed);
+            }
+            Event::Wish(_) if steps && is_taken(&turn) => {
+                click = None;
+                hold = hold.map(Hold::keyed);
+            }
+            _ => {}
+        }
+        hold = hold.filter(|_| m.is_pulled());
+        click = click.filter(|_| m.hand.is_some());
+        // audio.level.step. From what was typed a step goes from that.
+        let typed = then.hand.is_some_and(|it| it.typed.is_some());
+        let louder = match event {
+            Event::Key(LevelKey::Step { up: true, .. }) => then.hand.map(|it| it.id),
+            Event::Wish(n) if WISHES[*n] == Wish::Louder => then.chosen,
+            _ => None,
+        };
+        let louder = louder.filter(|id| !typed && !then.is_quiet(*id));
+        if let (Some(id), Some(ask)) = (louder, turn.asks.first())
+            && let Want::Level { to, .. } = ask.want
+        {
+            // What is in the hand goes on from there.
+            let hand = then.hand.filter(|it| it.id == id).map(|it| it.level);
+            let from = hand.or(lowered(&then, id)).or(then.level(id));
+            prop_assert!(from.is_some_and(|it| to > it), "louder made it quieter");
+        }
+        if let (Event::Drag(_), Some(old), Some(new)) = (event, then.hand, m.hand)
+            && level::settable(old.level) == level::settable(new.level)
+        {
+            prop_assert_eq!(&turn.asks, &vec![], "nothing has moved");
+        }
+        // fan.hand.reaches
+        if let (Event::Drag(Some(touch)), Some(hand)) = (event, m.hand)
+            && matches!(touch.level, 0 | 100)
+            && touch.off <= AWAY
+            && then.is_pulled()
+            && turn.says.is_empty()
+        {
+            let level = hand.typed.unwrap_or(hand.level);
+            prop_assert_eq!(level::settable(level), touch.level);
+        }
+        // audio.level.typed
+        if let Event::Key(LevelKey::Digit(_) | LevelKey::Back) = event {
+            prop_assert_eq!(
+                m.waits.len(),
+                before.waits.iter().filter(|it| it.until > now.ms).count()
+            );
+        }
+        // audio.ask.offered, audio.keys.guard
+        if let Event::Wish(n) = event {
+            let wish = WISHES[*n];
+            let guarded = now.ms < then.guard;
+            let harmless = matches!(wish, Wish::Read | Wish::Check);
+            let shuts = wish == Wish::Gate && then.is_to_shut();
+            let why = then.why(wish);
+            if guarded && !harmless && !shuts {
+                prop_assert_eq!(said(&turn), Some(&Word::Why(Why::JustChanged)));
+                prop_assert!(turn.asks.is_empty());
+            } else if let Some(why) = why {
+                prop_assert_eq!(said(&turn), Some(&Word::Why(why)));
+                prop_assert!(turn.asks.is_empty());
+            } else {
+                let panel = matches!(wish, Wish::Level | Wish::Send | Wish::Bluetooth);
+                // From what was typed a step can lead to the level that is set, and one
+                // to where it waits.
+                let waits = |m: &Model| m.hand.is_some_and(|it| it.typed.is_some());
+                let typed = waits(&then) || waits(&m);
+                let follows = !turn.asks.is_empty()
+                    || typed && m.hand != then.hand
+                    || !turn.says.is_empty()
+                    || m.waits != then.waits;
+                prop_assert!(panel || follows, "{wish:?} did nothing");
+            }
+        }
+        // audio.ask.one, for the errand itself
+        if let (Some(old), Some(new)) = (&before.errand, &m.errand) {
+            let answered = matches!(event, Event::Obey | Event::Answer(..));
+            prop_assert!(old.ask == new.ask || answered || old.until <= now.ms);
+        }
+    }
+    // audio.ask.end: once nobody answers. What waited for an answer is asked then, and
+    // ends too.
+    for _ in 0..12 {
+        let Some(due) = m.due() else {
+            break;
+        };
+        m.pass(Now { ms: due, ..m.now });
+    }
+    prop_assert!(m.errand.is_none() && m.turning.is_none() && m.reading.is_none());
+    prop_assert!(m.waits.is_empty() && m.heard.is_none());
+    prop_assert_eq!(m.due(), None);
+    Ok(())
+}
+
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(2500))]
 
     #[test]
     fn whatever_happens_the_record_makes_sense(events in events()) {
-        let mut m = new_panel();
-        let mut told = state(Vec::new(), "", "");
-        let mut last: Option<Ask> = None;
-        let mut meant: Vec<(ThingId, u32)> = Vec::new();
-        // The pointer on the waves, and the level that a click has left waiting.
-        let (mut hold, mut click) = (None::<Hold>, None::<u32>);
-        let mut ms = 0;
-        for (wait, event) in &events {
-            ms += wait;
-            let now = at(ms);
-            let before = m.clone();
-            let event = &match event {
-                Event::GrabBeside(by) => Event::Grab(beside(&m, *by)),
-                event => event.clone(),
-            };
-            let turn = run(&mut m, now, event, &mut told, &last);
-            is_consistent(&m, &told).map_err(|e| {
-                TestCaseError::fail(format!("after {event:?}: {e}"))
-            })?;
-            for word in &turn.says {
-                is_sensible(&m, &before, word)?;
-            }
-            // To obey is two messages: the second can open what was shut after the first.
-            if !matches!(event, Event::Obey) {
-                is_known_shut(&m, &turn)?;
-            }
-            let mut then = before.clone();
-            let passes = then.pass(now);
-            // What the hand has let go is meant, also if it is only asked for later, and so is
-            // anything quieter by then.
-            if let Some(hand) = then.hand.filter(|it| !m.is_held(it.id)) {
-                meant.retain(|it| it.0 != hand.id);
-                meant.extend(m.wait(hand.id).map(|it| (hand.id, it.level)));
-            }
-            for ask in &turn.asks {
-                is_allowed(&m, &then, event, ask).map_err(|e| {
-                    TestCaseError::fail(format!("{ask:?} after {event:?}: {e}"))
-                })?;
-                // audio.level.leap
-                if let Some(wait) = m.waits.iter().find(|it| it.ask == ask.number) {
-                    let sent = then.wait(wait.id).map(|it| it.sent);
-                    let last = lowered(&then, wait.id).or(sent);
-                    let last = last.or(then.told_level(wait.id)).unwrap();
-                    let (to, id) = (wait.sent, wait.id);
-                    let is_meant = meant.iter().any(|it| it.0 == id && to <= it.1);
-                    meant.retain(|it| it.0 != id);
-                    prop_assert!(is_meant || to <= last + LEAP, "{last} to {to}: {ask:?}");
-                }
-                last = Some(ask.clone());
-            }
-            // audio.level.range: above 100% is only what something else has told. No key and no
-            // pointer leads there.
-            if let Some(hand) = m.hand.filter(|it| it.level > 100) {
-                let was = then.hand.filter(|it| it.id == hand.id).map(|it| it.level);
-                let is_told = m.told_level(hand.id) == Some(hand.level);
-                prop_assert!(was == Some(hand.level) || is_told, "{was:?}: {hand:?}");
-            }
-            // audio.level.hand
-            if let (Event::News(_), Some(hand)) = (event, before.hand)
-                && m.is_held(hand.id)
-            {
-                let now = m.hand.unwrap();
-                let follows = !hand.moved && now.level == now.was;
-                // While something waits, the level is the one that is heard. What was in the
-                // hand waits itself once it is a jump.
-                let heard = Some(now.level) == m.told_level(now.id) && hand.beside.is_none();
-                let waits = heard && now.typed.is_some();
-                prop_assert!(now.level == hand.level || follows || waits);
-                let jumps = now.typed == Some(hand.level) && m.is_leap();
-                prop_assert!(now.typed == hand.typed || hand.typed.is_none() && waits && jumps);
-                // Nothing in the hand is a jump without a word, but what the pointer holds.
-                let set = now.typed.is_none() && now.moved && m.wait(now.id).is_none();
-                if let Some(told) = m.told_level(now.id).filter(|_| set && now.beside.is_none()) {
-                    prop_assert!(now.level <= told + LEAP, "{told}: {now:?}");
-                }
-            }
-            // fan.hand.keeps
-            if let (Event::Grab(Some(touch)), Some(hand)) = (event, then.hand)
-                && let level = found(&hand)
-                && touch.off <= NEAR
-                && (touch.level != 100 || level >= 100)
-                && (touch.level != 0 || level == 0)
-                && touch.level.abs_diff(level::settable(level)) < BESIDE as u32
-            {
-                prop_assert_eq!(m.hand.map(|it| it.level), Some(level));
-                prop_assert_eq!(&turn.asks, &vec![]);
-            }
-            // audio.level.hold
-            let over = |it: &Word| matches!(it, Word::LevelElsewhere { .. });
-            let over = turn.says.iter().any(over);
-            prop_assert!(!over || then.is_pulled() && m.hand.is_none());
-            if let (true, Some(hand)) = (then.is_pulled(), then.hand) {
-                prop_assert!(!over || m.wait(hand.id).is_none());
-                let same = m.told_level(hand.id) == then.told_level(hand.id);
-                let asked = then.wait(hand.id).is_some();
-                prop_assert!(!m.is_pulled() || same || asked, "somebody else has set it");
-                prop_assert!(!over || !same || asked, "nobody has set it");
-            }
-            // audio.level.muted
-            let quiet = |it: &Word| matches!(it, Word::MutedElsewhere(_));
-            let quiet = turn.says.iter().any(quiet);
-            prop_assert!(!quiet || m.hand.is_none() && turn.asks.is_empty());
-            if let (Event::News(News::Told(_)), Some(hand)) = (event, then.hand)
-                && then.service == Service::Well
-                && m.is_held(hand.id)
-                && m.is_quiet(hand.id)
-                && !then.is_quiet(hand.id)
-            {
-                let wait = then.wait(hand.id).is_some_and(|it| it.silences);
-                let errand = then.errand.as_ref().map(|it| it.doing);
-                let own = wait || errand == Some(Doing::Muting(hand.id, true));
-                let waits = hand.moved || hand.typed.is_some() || then.is_pulled();
-                prop_assert!(own || !waits, "somebody else has muted it");
-            }
-            if let (Event::Drag(_), None) = (event, then.hand) {
-                prop_assert_eq!(&turn, &passes, "it holds nothing");
-            }
-            // audio.level.click, audio.level.typed: letting go sets what the pointer has pulled
-            // or clicked twice. What a key has made waits, and so does a first click far away.
-            if let (Event::LetGo, Some(hand)) = (event, then.hand)
-                && then.is_pulled()
-                && now.ms >= then.guard
-            {
-                let of = hold.expect("the pointer holds it");
-                let waits = hand.typed.is_some() && (of.keyed || !of.sets() && then.is_leap());
-                prop_assert_eq!(m.is_held(hand.id), waits);
-                prop_assert!(!waits || turn.asks == passes.asks, "nothing has confirmed it");
-                prop_assert!(!m.is_pulled());
-                click = hand.typed.filter(|_| waits && !of.keyed);
-            }
-            let steps = matches!(event, Event::Wish(n)
-                if matches!(WISHES[*n], Wish::Louder | Wish::Quieter));
-            match event {
-                Event::Grab(Some(touch)) => {
-                    let again = click.is_some_and(|it| touch.level.abs_diff(it) < BESIDE as u32);
-                    hold = Some(Hold { down: touch.level, pulled: false, again, keyed: false });
-                    click = None;
-                }
-                Event::Drag(touch) => {
-                    if let Some(of) = &mut hold {
-                        of.pulled |= touch.is_none_or(|it| {
-                            it.off > AWAY || it.level.abs_diff(of.down) >= BESIDE as u32
-                        });
-                        of.keyed &= !is_taken(&turn);
-                    }
-                }
-                Event::Key(_) if is_taken(&turn) => {
-                    click = None;
-                    hold = hold.map(|it| Hold { keyed: true, ..it });
-                }
-                Event::Wish(_) if steps && is_taken(&turn) => {
-                    click = None;
-                    hold = hold.map(|it| Hold { keyed: true, ..it });
-                }
-                _ => {}
-            }
-            hold = hold.filter(|_| m.is_pulled());
-            click = click.filter(|_| m.hand.is_some());
-            // audio.level.step. From what was typed a step goes from that.
-            let typed = then.hand.is_some_and(|it| it.typed.is_some());
-            let louder = match event {
-                Event::Key(LevelKey::Step { up: true, .. }) => then.hand.map(|it| it.id),
-                Event::Wish(n) if WISHES[*n] == Wish::Louder => then.chosen,
-                _ => None,
-            };
-            let louder = louder.filter(|id| !typed && !then.is_quiet(*id));
-            if let (Some(id), Some(ask)) = (louder, turn.asks.first())
-                && let Want::Level { to, .. } = ask.want
-            {
-                let from = lowered(&then, id).or(then.level(id));
-                prop_assert!(from.is_some_and(|it| to > it), "louder made it quieter");
-            }
-            if let (Event::Drag(_), Some(old), Some(new)) = (event, then.hand, m.hand)
-                && level::settable(old.level) == level::settable(new.level)
-            {
-                prop_assert_eq!(&turn.asks, &vec![], "nothing has moved");
-            }
-            // fan.hand.reaches
-            if let (Event::Drag(Some(touch)), Some(hand)) = (event, m.hand)
-                && matches!(touch.level, 0 | 100)
-                && touch.off <= AWAY
-                && then.is_pulled()
-                && turn.says.is_empty()
-            {
-                let level = hand.typed.unwrap_or(hand.level);
-                prop_assert_eq!(level::settable(level), touch.level);
-            }
-            // audio.level.typed
-            if let Event::Key(LevelKey::Digit(_) | LevelKey::Back) = event {
-                prop_assert_eq!(m.waits.len(), before.waits.iter().filter(|it| it.until > now.ms).count());
-            }
-            // audio.ask.offered, audio.keys.guard
-            if let Event::Wish(n) = event {
-                let wish = WISHES[*n];
-                let guarded = now.ms < then.guard;
-                let harmless = matches!(wish, Wish::Read | Wish::Check);
-                let shuts = wish == Wish::Gate && then.is_to_shut();
-                let why = then.why(wish);
-                if guarded && !harmless && !shuts {
-                    prop_assert_eq!(said(&turn), Some(&Word::Why(Why::JustChanged)));
-                    prop_assert!(turn.asks.is_empty());
-                } else if let Some(why) = why {
-                    prop_assert_eq!(said(&turn), Some(&Word::Why(why)));
-                    prop_assert!(turn.asks.is_empty());
-                } else {
-                    let panel = matches!(
-                        wish,
-                        Wish::Level | Wish::Send | Wish::Bluetooth
-                    );
-                    // From what was typed a step can lead to the level that is set, and one
-                    // to where it waits.
-                    let waits = |m: &Model| m.hand.is_some_and(|it| it.typed.is_some());
-                    let typed = waits(&then) || waits(&m);
-                    let follows = !turn.asks.is_empty()
-                        || typed && m.hand != then.hand
-                        || !turn.says.is_empty()
-                        || m.waits != then.waits;
-                    prop_assert!(panel || follows, "{wish:?} did nothing");
-                }
-            }
-            // audio.ask.one, for the errand itself
-            if let (Some(old), Some(new)) = (&before.errand, &m.errand) {
-                let answered = matches!(event, Event::Obey | Event::Answer(..));
-                prop_assert!(old.ask == new.ask || answered || old.until <= now.ms);
-            }
-        }
-        // audio.ask.end: once nobody answers. What waited for an answer is asked then, and
-        // ends too.
-        for _ in 0..12 {
-            let Some(due) = m.due() else {
-                break;
-            };
-            m.pass(Now { ms: due, ..m.now });
-        }
-        prop_assert!(m.errand.is_none() && m.turning.is_none() && m.reading.is_none());
-        prop_assert!(m.waits.is_empty() && m.heard.is_none());
-        prop_assert_eq!(m.due(), None);
+        makes_sense(new_panel(), state(Vec::new(), "", ""), &events)?;
+    }
+
+    /// `audio.level.leap`, `audio.level.click`, `audio.level.typed`: the same, for a quiet thing
+    /// whose level is in the hand, and for all that can happen to it there. Nothing but Enter, a
+    /// second click, the end of a pull, and what was there before sets a jump.
+    #[test]
+    fn only_what_is_named_sets_a_jump(
+        (at, level) in (0..4usize, 0..=70i64),
+        events in proptest::collection::vec((0..300u64, near_a_level()), 1..40),
+    ) {
+        let name = ["Box", "Buds", "Desk", "Radio"][at];
+        let told = with(room(), name, |it| it.level = Some(level));
+        let mut m = panel_of(told.clone());
+        choose(&mut m, name);
+        m.take(common::at(0));
+        makes_sense(m, told, &events)?;
     }
 
     /// `audio.level.one`, `audio.level.back`, `audio.ask.one`: whatever the hand does and

@@ -11,7 +11,7 @@
 mod common;
 
 use audio_core::gate::Gate;
-use audio_core::hand::{LevelKey, Touch};
+use audio_core::hand::{By, LevelKey, Touch};
 use audio_core::level;
 use audio_core::model::{
     ANSWER_MS, Doing, GUARD_MS, Goes, LONGEST_KEY, LOST_MS, Model, SHOW_MS, Service, Thing,
@@ -558,7 +558,7 @@ fn a_mute_from_elsewhere_takes_the_level_out_of_the_hand() {
     m.take(at(0));
     m.grab(at(1), on(90));
     m.lets_go(at(2));
-    assert!(m.hand.unwrap().clicked);
+    assert!(m.hand.unwrap().by == By::Click);
     ends(&mut m, 20);
 }
 
@@ -675,7 +675,7 @@ fn a_click_that_is_a_jump_waits() {
         let turn = m.lets_go(at(3));
         (m, turn)
     };
-    let clicks = |m: &Model| m.hand.is_some_and(|it| it.clicked);
+    let clicks = |m: &Model| m.hand.is_some_and(|it| it.by == By::Click);
     // The hand trembles a little.
     for (moves, level) in [(&[][..], 90), (&[91], 91), (&[92, 89], 89)] {
         let (mut m, turn) = clicked(moves);
@@ -747,7 +747,7 @@ fn letting_go_sets_nothing_that_a_key_has_made() {
             let waits = m.hand.unwrap().typed.expect("it waits");
             assert_eq!(m.lets_go(at(3)), Turn::nothing());
             assert_eq!(m.hand.unwrap().typed, Some(waits));
-            assert!(!m.is_pulled() && !m.hand.unwrap().clicked);
+            assert!(!m.is_pulled() && m.hand.unwrap().by == By::Key);
             assert_eq!(level_of(&keep(&mut m)), waits);
             // The pointer that moves on has it again: a pull sets it, and a click still waits.
             let mut m = held(moves);
@@ -758,7 +758,7 @@ fn letting_go_sets_nothing_that_a_key_has_made() {
             keys.iter().for_each(|one| drop(key(&mut m, *one)));
             m.drag(at(3), on(91));
             assert_eq!(m.lets_go(at(4)), Turn::nothing());
-            assert!(m.is_leap() && m.hand.unwrap().clicked);
+            assert!(m.is_leap() && m.hand.unwrap().by == By::Click);
         }
     }
     // What a key has made so quiet that it is no jump is heard at once, as ever.
@@ -769,9 +769,190 @@ fn letting_go_sets_nothing_that_a_key_has_made() {
     for (moves, clicked) in [(&[][..], true), (&[70], false)] {
         let mut m = held(moves);
         m.ends_hold();
-        assert!(m.is_leap() && !m.is_pulled() && m.hand.unwrap().clicked == clicked);
+        assert!(m.is_leap() && !m.is_pulled() && (m.hand.unwrap().by == By::Click) == clicked);
         assert_eq!(level_of(&keep(&mut m)), if clicked { 90 } else { 70 });
     }
+}
+
+/// `audio.level.click`, `audio.level.leap`: the pointer that is pulled away while the level
+/// cannot be changed has pulled nothing. The click is still a click, and letting go sets
+/// nothing, wherever the pointer is by then.
+#[test]
+fn a_pull_that_is_refused_is_no_pull() {
+    let quiet = |name: &str| with(room(), name, |it| it.level = Some(20));
+    let busy = [
+        ("Box", Wish::Mute),
+        ("Buds", Wish::Mute),
+        ("Buds", Wish::Use),
+        ("Buds", Wish::Set(Setting::Calls, false)),
+        ("Radio", Wish::Mute),
+    ];
+    for (name, wish) in busy {
+        for reply in [Reply::Done, Reply::Refused] {
+            for to in [on(25), on(70), None] {
+                let case = format!("{name}, {wish:?}, {reply:?}, {to:?}");
+                let mut m = panel_of(quiet(name));
+                choose(&mut m, name);
+                m.take(at(0));
+                m.grab(at(1), on(90));
+                let errand = m.wish(at(2), wish);
+                let number = only(&errand).number;
+                let turn = m.drag(at(3), to);
+                assert_eq!(turn.asks, [], "{case}");
+                let back = to.is_none().then_some(Turn::nothing());
+                let busy = Some(&Word::Why(Why::Busy));
+                assert!(back == Some(turn.clone()) || said(&turn) == busy, "{case}");
+                m.hear(at(4), &answer(number, reply));
+                tell(&mut m, 5, quiet(name));
+                m.pass(at(20_000));
+                assert_eq!(m.lets_go(at(20_001)).asks, [], "{case}");
+            }
+        }
+    }
+}
+
+/// `audio.level.typed`, `audio.level.leap`: a pointer that moves and does not change the level
+/// has not pulled it. What a key has made still waits for Enter.
+#[test]
+fn a_pointer_that_changes_nothing_has_not_pulled() {
+    let digit = LevelKey::Digit;
+    let cases: [(u32, &[u32], [u32; 2], u32); 4] = [
+        (20, &[], [2, 1], 21),
+        (20, &[], [2, 2], 22),
+        (90, &[70], [7, 0], 70),
+        (90, &[70, 90], [9, 0], 90),
+    ];
+    for (down, moves, digits, level) in cases {
+        let mut m = panel_of(with(room(), "Box", |it| it.level = Some(20)));
+        m.take(at(0));
+        m.grab(at(1), on(down));
+        for to in moves {
+            m.drag(at(2), on(*to));
+        }
+        for one in digits {
+            assert_eq!(key(&mut m, digit(one)), Turn::nothing());
+        }
+        for _ in 0..3 {
+            assert_eq!(m.drag(at(3), on(level)), Turn::nothing());
+        }
+        assert_eq!(m.lets_go(at(4)), Turn::nothing(), "{level}%");
+        assert_eq!(m.hand.unwrap().typed, Some(level));
+        assert_eq!(level_of(&keep(&mut m)), level);
+    }
+}
+
+/// `audio.level.leap`: something else has raised the level in the hand, and lowered it again.
+/// Letting go asks for it once more only if that is no more than 30% louder than what is heard.
+#[test]
+fn a_level_that_others_raised_is_set_again_by_30_at_most() {
+    for (raised, lowered, waits) in [
+        (100, 70, false),
+        (100, 69, true),
+        (101, 71, false),
+        (101, 70, false),
+        (101, 69, true),
+        (140, 70, false),
+    ] {
+        let to = |level| with(room(), "Box", |it| it.level = Some(level));
+        let mut m = panel_of(to(85));
+        m.take(at(0));
+        let turn = key(&mut m, down());
+        done(&mut m, 1, &turn);
+        for level in [80, 20] {
+            tell(&mut m, 2, to(level));
+        }
+        assert_eq!(m.hand.unwrap().typed, Some(80));
+        tell(&mut m, 3, to(raised));
+        for _ in 0..2 {
+            key(&mut m, LevelKey::Back);
+        }
+        assert_eq!(m.hand.unwrap().typed, None);
+        tell(&mut m, 4, to(lowered));
+        let case = format!("{raised}% and then {lowered}%");
+        assert_eq!(m.is_leap(), waits, "{case}");
+        let mut all = m.grab(at(5), on(100)).asks;
+        all.extend(m.lets_go(at(6)).asks);
+        let asks: &[u32] = if waits { &[] } else { &[100] };
+        let asked: Vec<_> = all.iter().map(|it| it.want.clone()).collect();
+        let level = |to: &u32| Want::Level {
+            to: *to,
+            muted: None,
+        };
+        assert_eq!(asked, asks.iter().map(level).collect::<Vec<_>>(), "{case}");
+    }
+}
+
+/// `audio.level.leap`: while one request is on its way the keys go on, by no more than 30%
+/// from that. If somebody else makes it quiet before the answer, the rest is a jump from what is
+/// heard, and is not sent by itself.
+#[test]
+fn what_waits_for_an_answer_is_no_jump_from_what_others_have_set() {
+    let to = |level| with(room(), "Box", |it| it.level = Some(level));
+    for held in [true, false] {
+        let mut m = panel_of(to(50));
+        if held {
+            m.take(at(0));
+        }
+        let first = m.wish(at(1), Wish::Louder);
+        assert_eq!(level_of(&first), 55);
+        for _ in 0..6 {
+            m.wish(at(2), Wish::Louder);
+        }
+        tell(&mut m, 3, to(55));
+        tell(&mut m, 4, to(5));
+        let turn = done(&mut m, 5, &first);
+        assert_eq!(turn.asks, [], "held: {held}");
+        assert!(m.hand.is_none_or(|it| it.typed.is_some()) && m.waits.is_empty());
+        assert_eq!(m.pass(at(20_000)).asks, [], "held: {held}");
+    }
+    // Less than that is sent, and what Enter has set is meant, whatever is heard by then.
+    let mut m = panel_of(to(50));
+    let first = m.wish(at(1), Wish::Louder);
+    m.wish(at(2), Wish::Louder);
+    tell(&mut m, 3, to(55));
+    tell(&mut m, 4, to(40));
+    assert_eq!(level_of(&done(&mut m, 5, &first)), 60);
+    let mut m = panel_of(to(50));
+    m.take(at(0));
+    let first = key(&mut m, up());
+    key(&mut m, LevelKey::Most);
+    assert_eq!(keep(&mut m), Turn::nothing());
+    tell(&mut m, 3, to(55));
+    tell(&mut m, 4, to(5));
+    assert_eq!(level_of(&done(&mut m, 5, &first)), 100);
+}
+
+/// `audio.level.leap`: the steps that work from anywhere, while a jump waits. They change what
+/// waits, and end the waiting for a second click. Nothing is asked for that is a jump.
+#[test]
+fn a_step_from_anywhere_changes_a_jump_and_sets_none() {
+    for (wish, level) in [(Wish::Louder, 95), (Wish::Quieter, 85)] {
+        for lets_go in [true, false] {
+            let mut m = panel_of(with(room(), "Box", |it| it.level = Some(20)));
+            m.take(at(0));
+            m.grab(at(1), on(90));
+            if lets_go {
+                m.lets_go(at(2));
+            }
+            assert_eq!(m.wish(at(3), wish), Turn::nothing());
+            assert_eq!(m.hand.unwrap().typed, Some(level));
+            if lets_go {
+                m.grab(at(4), on(level));
+            }
+            assert_eq!(m.lets_go(at(5)), Turn::nothing());
+            assert!(m.is_leap());
+            assert_eq!(level_of(&keep(&mut m)), level);
+        }
+    }
+    // To the end of what is no jump any more: that is heard, and is 30% louder.
+    let mut m = panel_of(with(room(), "Box", |it| it.level = Some(20)));
+    m.take(at(0));
+    m.grab(at(1), on(90));
+    m.lets_go(at(2));
+    for _ in 0..7 {
+        assert_eq!(m.wish(at(3), Wish::Quieter), Turn::nothing());
+    }
+    assert_eq!(level_of(&m.wish(at(4), Wish::Quieter)), 50);
 }
 
 /// `audio.level.leap`: a key that is held does not run away from a slow daemon.

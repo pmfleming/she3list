@@ -1,6 +1,7 @@
 //! What the core tells, in words.
 
 use audio_core::gate::Gate;
+use audio_core::hand::By;
 use audio_core::model::{Doing, Errand, Goes, Model, NOBODY, Thing, Went};
 use audio_core::news::Turn;
 use audio_core::seam::{Kind, Link, Setting, ThingId};
@@ -800,11 +801,8 @@ impl Voice<'_> {
         let muted = thing.told.muted == Some(true);
         if let (true, Some(hand)) = (held, &model.hand) {
             if let Some(typed) = hand.typed {
-                let clicks = match model.is_pulled() {
-                    true => hand.press.is_some() && !hand.clicked && !hand.keyed,
-                    false => hand.clicked,
-                };
-                let sentence = match (model.is_leap(), model.is_pulled() && !hand.keyed) {
+                let clicks = hand.by == By::Click;
+                let sentence = match (model.is_leap(), model.is_pulled() && hand.by != By::Key) {
                     (true, _) if clicks => "Much louder · Enter or click again sets {}%",
                     (true, true) => "Much louder · let go to set {}%",
                     (true, false) => "Much louder · Enter sets {}%",
