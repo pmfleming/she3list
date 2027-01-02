@@ -1170,9 +1170,9 @@ fn tab_past_a_field_that_does_something_does_nothing() {
     }
 }
 
-/// What may not be saved is not saved by Tab either. A wrong value stays in sight as
-/// refused, and the marker goes on. While the service is busy the edit stays open and
-/// the marker stays, as with any field.
+/// What may not be saved is not saved by Tab either, and Tab stops there as Enter does. A
+/// wrong value stays in sight as refused, and its field keeps the marker; the next Tab goes
+/// on. While the service is busy the edit stays open, as with any field.
 #[test]
 fn tab_saves_nothing_that_enter_would_not() {
     let with = |change: fn(&mut Field)| {
@@ -1183,15 +1183,22 @@ fn tab_saves_nothing_that_enter_would_not() {
         }
     };
     let saves = |told: &[Effect]| told.iter().any(|x| matches!(x, Effect::Save(..)));
+    let middle = |e: &Engine| e.view().fields.get(1).map(|f| f.control.value());
 
     let draw = with(|f| f.invalid = true);
-    let mut e = start(panel(false, false), &draw);
-    type_b(&mut e, 1, &draw);
-    let told = turn(&mut e, 2, key(Key::Tab), &draw);
-    assert!(told.contains(&Effect::Invalid(FIELD)) && !saves(&told));
-    assert_eq!(marked(&e), (Some(NEXT), true));
-    let middle = e.view().fields.get(1).map(|f| f.control.value());
-    assert_eq!(middle, Some(text(66)));
+    let mut open = start(panel(false, false), &draw);
+    type_b(&mut open, 1, &draw);
+    for input in [key(Key::Enter), key(Key::Tab), back()] {
+        let mut e = open.clone();
+        let told = turn(&mut e, 2, input, &draw);
+        assert!(told.contains(&Effect::Invalid(FIELD)) && !saves(&told));
+        assert!(!told.contains(&Effect::Editing(NEXT)), "{told:?}");
+        assert_eq!(marked(&e), (Some(FIELD), false));
+        assert_eq!(middle(&e), Some(text(66)));
+        turn(&mut e, 3, key(Key::Tab), &draw);
+        assert_eq!(marked(&e).0, Some(NEXT));
+        assert_eq!(middle(&e), Some(text(66)));
+    }
 
     let draw = with(|f| f.wait = Some(NAME));
     let mut e = start(panel(false, false), &draw);

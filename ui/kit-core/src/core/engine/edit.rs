@@ -409,16 +409,28 @@ impl Engine {
         }
     }
 
-    /// Tab, after the field before was saved or dropped.
+    /// Tab, after the field before was saved or dropped. It stays at a value that is
+    /// wrong, as Enter does; the next one goes on.
     pub(super) fn next_field(&mut self, from: usize, drawing: u32, forward: bool) {
         // A question has opened, or the edit had to stay open.
         if self.asks() || self.edit.is_some() {
+            return;
+        }
+        if drawing == self.drawing && self.is_refused(from) {
             return;
         }
         if let Some(next) = self.step(forward) {
             if next != from || drawing != self.drawing {
                 self.enter(next);
             }
+        }
+    }
+
+    /// Does the field at a place show a value that could not be saved?
+    fn is_refused(&self, place: usize) -> bool {
+        match self.view.fields.get(place) {
+            Some(f) => f.good.is_some() && f.is_invalid(),
+            None => false,
         }
     }
 
