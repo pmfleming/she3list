@@ -13,6 +13,8 @@ use super::{
 use crate::activity::refusal::Cause;
 
 const QUEUE_CAPACITY: usize = 1024;
+/// How many changes one transaction takes of those that wait.
+const MOST_TOGETHER: usize = 128;
 
 #[derive(Debug)]
 pub(super) enum Mutation {
@@ -119,7 +121,7 @@ impl NotificationPersistence {
                     let last_id = store.last_id().await?;
                     // Stored content is history, never a surviving D-Bus conversation.
                     store
-                        .apply(Mutation::Clear {
+                        .apply(&Mutation::Clear {
                             closed_unix_ms: crate::time::unix_ms(),
                             reason: super::model::close_reason::UNDEFINED,
                         })
@@ -357,7 +359,9 @@ fn persistence_worker(
 ) {
     let mut history_error = None;
     let mut shutdowns = Vec::new();
-    while let Some(command) = receiver.blocking_recv() {
+    // What came while changes were gathered, and is none.
+    let mut next = None;
+    while let Some(command) = next.take().or_else(|| receiver.blocking_recv()) {
         match command {
             // Accepted writes always run, even if their waiter was cancelled.
             PersistenceCommand::Settings { value, response } => {
@@ -403,8 +407,15 @@ fn persistence_worker(
                     block_on(store.policies())
                 })
             }
-            PersistenceCommand::Mutate(mutations) => {
-                apply_mutations(&mut store, mutations, &mut history_error)
+            PersistenceCommand::Mutate(mut mutations) => {
+                while mutations.len() < MOST_TOGETHER && next.is_none() {
+                    match receiver.try_recv() {
+                        Ok(PersistenceCommand::Mutate(more)) => mutations.extend(more),
+                        Ok(other) => next = Some(other),
+                        Err(_) => break,
+                    }
+                }
+                apply_mutations(&mut store, &mutations, &mut history_error)
             }
             PersistenceCommand::Center {
                 query,
@@ -471,19 +482,21 @@ fn persistence_worker(
 
 fn apply_mutations(
     store: &mut NotificationStore,
-    mutations: Vec<Mutation>,
+    mutations: &[Mutation],
     history_error: &mut Option<String>,
 ) {
-    for mutation in mutations {
+    let Err((at, error)) = block_on(store.apply_together(mutations)) else {
+        return;
+    };
+    tracing::warn!(%error, at, changes = mutations.len(), "notification history update failed");
+    // Once stale, never label storage with a newer engine revision.
+    history_error.get_or_insert_with(|| error.to_string());
+    // One that cannot be saved does not keep the others from it.
+    let others = mutations.iter().enumerate();
+    for (number, mutation) in others.filter(|(number, _)| Some(*number) != at) {
         if let Err(error) = block_on(store.apply(mutation)) {
-            tracing::warn!(%error, "notification history update failed");
-            // Once stale, never label storage with a newer engine revision.
-            history_error.get_or_insert_with(|| error.to_string());
+            tracing::warn!(%error, number, "notification history update failed");
         }
-    }
-    if let Err(error) = block_on(store.prune()) {
-        tracing::warn!(%error, "notification history retention failed");
-        history_error.get_or_insert_with(|| error.to_string());
     }
 }
 

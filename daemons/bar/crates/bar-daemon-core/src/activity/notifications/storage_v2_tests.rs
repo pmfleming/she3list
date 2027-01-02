@@ -86,7 +86,9 @@ fn typed_content_actions_and_preferences_round_trip_after_reopen() {
         let path = dir.path().join("history.db");
         let mut db = NotificationStore::open(&path).await.unwrap();
         let n = rich_notification(1);
-        db.apply(Mutation::Save(Box::new(n.clone()))).await.unwrap();
+        db.apply(&Mutation::Save(Box::new(n.clone())))
+            .await
+            .unwrap();
         let settings = Settings {
             countdown: false,
             code_expiry_seconds: 300,
@@ -100,13 +102,13 @@ fn typed_content_actions_and_preferences_round_trip_after_reopen() {
         };
         db.settings(Some(settings.clone())).await.unwrap();
         db.set_policy("app:'%_🦀", &policy).await.unwrap();
-        db.apply(Mutation::SetDnd {
+        db.apply(&Mutation::SetDnd {
             enabled: true,
             until_unix_ms: Some(n.created_unix_ms + 2000),
         })
         .await
         .unwrap();
-        db.apply(Mutation::Close {
+        db.apply(&Mutation::Close {
             id: 1,
             closed_unix_ms: n.updated_unix_ms + 5,
             reason: 3,
@@ -127,7 +129,7 @@ fn typed_content_actions_and_preferences_round_trip_after_reopen() {
             (true, Some(n.created_unix_ms + 2000))
         );
         assert_eq!(db.last_id().await.unwrap(), 1);
-        db.apply(Mutation::SetDnd {
+        db.apply(&Mutation::SetDnd {
             enabled: false,
             until_unix_ms: Some(123),
         })
@@ -135,7 +137,7 @@ fn typed_content_actions_and_preferences_round_trip_after_reopen() {
         .unwrap();
         assert_eq!(db.load_dnd().await.unwrap(), (false, None));
         assert!(
-            db.apply(Mutation::SetDnd {
+            db.apply(&Mutation::SetDnd {
                 enabled: true,
                 until_unix_ms: Some(u64::MAX)
             })
@@ -156,7 +158,9 @@ fn replacement_rollback_transient_and_deletion_own_all_child_rows() {
             .await
             .unwrap();
         let n = rich_notification(1);
-        db.apply(Mutation::Save(Box::new(n.clone()))).await.unwrap();
+        db.apply(&Mutation::Save(Box::new(n.clone())))
+            .await
+            .unwrap();
         let id = db.list(None, 10).await.unwrap()[0].history_id;
         let mut replaced = n.clone();
         replaced.summary = "Replacement".into();
@@ -164,7 +168,7 @@ fn replacement_rollback_transient_and_deletion_own_all_child_rows() {
         replaced.context_actions.clear();
         db.fault = Some(Fault::Children);
         assert!(
-            db.apply(Mutation::Save(Box::new(replaced.clone())))
+            db.apply(&Mutation::Save(Box::new(replaced.clone())))
                 .await
                 .is_err()
         );
@@ -173,7 +177,7 @@ fn replacement_rollback_transient_and_deletion_own_all_child_rows() {
             historical(n)
         );
         assert_eq!(child_counts(&db).await, (2, 2, 1));
-        db.apply(Mutation::Save(Box::new(replaced.clone())))
+        db.apply(&Mutation::Save(Box::new(replaced.clone())))
             .await
             .unwrap();
         assert_eq!(db.list(None, 10).await.unwrap()[0].history_id, id);
@@ -187,10 +191,10 @@ fn replacement_rollback_transient_and_deletion_own_all_child_rows() {
             historical(replaced.clone())
         );
         replaced.hints.transient = true;
-        db.apply(Mutation::Save(Box::new(replaced))).await.unwrap();
+        db.apply(&Mutation::Save(Box::new(replaced))).await.unwrap();
         assert!(db.list(None, 10).await.unwrap().is_empty());
         assert_eq!(child_counts(&db).await, (0, 0, 0));
-        db.apply(Mutation::Save(Box::new(rich_notification(2))))
+        db.apply(&Mutation::Save(Box::new(rich_notification(2))))
             .await
             .unwrap();
         db.delete(&db.targets(None, None).await.unwrap())
@@ -199,7 +203,7 @@ fn replacement_rollback_transient_and_deletion_own_all_child_rows() {
         assert_eq!(child_counts(&db).await, (0, 0, 0));
         let mut expired = rich_notification(3);
         expired.created_unix_ms = 1;
-        db.apply(Mutation::Save(Box::new(expired))).await.unwrap();
+        db.apply(&Mutation::Save(Box::new(expired))).await.unwrap();
         assert_eq!(db.prune().await.unwrap(), 1);
         assert_eq!(child_counts(&db).await, (0, 0, 0));
         db.checkpoint().await.unwrap();
@@ -220,7 +224,7 @@ fn schema_constraints_and_rejection_of_v1_preserve_existing_state() {
             assert!(db.connection.execute(sql, ()).await.is_err(), "{sql}");
         }
         assert_eq!(db.integer("SELECT count(*) FROM sqlite_schema WHERE sql LIKE '%payload_json%' OR sql LIKE '%preview_json%' OR name='notification_meta'").await.unwrap(), 0);
-        db.apply(Mutation::Save(Box::new(rich_notification(1))))
+        db.apply(&Mutation::Save(Box::new(rich_notification(1))))
             .await
             .unwrap();
         db.connection
@@ -259,7 +263,9 @@ fn sql_literal_search_and_cursor_order_match_rust_reference() {
             n.body = "body".into();
             // Different insertion and cursor order, including tied timestamps.
             n.created_unix_ms = 100 + u64::try_from(index % 3).unwrap();
-            db.apply(Mutation::Save(Box::new(n.clone()))).await.unwrap();
+            db.apply(&Mutation::Save(Box::new(n.clone())))
+                .await
+                .unwrap();
             notifications.push(n);
         }
         let excluded = [(notifications[1].created_unix_ms, notifications[1].id)];

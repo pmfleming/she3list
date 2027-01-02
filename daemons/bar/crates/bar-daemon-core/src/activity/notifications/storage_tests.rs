@@ -35,7 +35,9 @@ fn persisted_preview_matches_rust_projection_and_replacement_is_atomic() {
                     label: "Open".into(),
                 });
             }
-            db.apply(Mutation::Save(Box::new(n.clone()))).await.unwrap();
+            db.apply(&Mutation::Save(Box::new(n.clone())))
+                .await
+                .unwrap();
             let rows = db.candidates("é").await.unwrap();
             assert_eq!(rows.len(), 1);
             let expected = Candidate::from_active(&n, "é");
@@ -49,7 +51,7 @@ fn persisted_preview_matches_rust_projection_and_replacement_is_atomic() {
         let current = db.record(1).await.unwrap();
         db.fault = Some(super::super::database::Fault::Save);
         assert!(
-            db.apply(Mutation::Save(Box::new(notification(9))))
+            db.apply(&Mutation::Save(Box::new(notification(9))))
                 .await
                 .is_err()
         );
@@ -78,7 +80,7 @@ fn byte_bounded_pages_progress_without_duplicates() {
         for id in 1..=12 {
             let mut n = notification(id);
             n.body = "é".repeat(30_000);
-            db.apply(Mutation::Save(Box::new(n))).await.unwrap();
+            db.apply(&Mutation::Save(Box::new(n))).await.unwrap();
         }
         let now = crate::time::unix_ms();
         let mut query = HistoryQuery {
@@ -117,7 +119,9 @@ fn center_does_not_hydrate_unselected_content_and_search_is_literal() {
             .await
             .unwrap();
         let n = notification(1);
-        db.apply(Mutation::Save(Box::new(n.clone()))).await.unwrap();
+        db.apply(&Mutation::Save(Box::new(n.clone())))
+            .await
+            .unwrap();
         assert_eq!(
             db.query("éclair 100%_", None, 10, &[]).await.unwrap().len(),
             1
@@ -134,7 +138,7 @@ fn center_does_not_hydrate_unselected_content_and_search_is_literal() {
             other.app_name = app.into();
             other.summary = summary.into();
             other.created_unix_ms += u64::from(id);
-            db.apply(Mutation::Save(Box::new(other))).await.unwrap();
+            db.apply(&Mutation::Save(Box::new(other))).await.unwrap();
         }
         db.connection
             .execute(
@@ -252,7 +256,7 @@ fn complete_window_retention_targets_and_bounded_refresh() {
         db.checkpoint().await.unwrap();
         drop(db);
         let mut db = NotificationStore::open(&path).await.unwrap();
-        db.apply(Mutation::Clear {
+        db.apply(&Mutation::Clear {
             closed_unix_ms: now,
             reason: 4,
         })
@@ -268,7 +272,7 @@ fn complete_window_retention_targets_and_bounded_refresh() {
         db.delete(&db.targets(None, None).await.unwrap())
             .await
             .unwrap();
-        db.apply(Mutation::Save(Box::new(notification(100_001))))
+        db.apply(&Mutation::Save(Box::new(notification(100_001))))
             .await
             .unwrap();
         assert!(db.list(None, 1).await.unwrap()[0].history_id > previous);

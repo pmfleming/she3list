@@ -48,19 +48,19 @@ fn pragmas_constraints_integer_ranges_and_transaction_fences() {
         );
         let mut overflow = notification(1);
         overflow.created_unix_ms = u64::MAX;
-        assert!(db.apply(Mutation::Save(Box::new(overflow))).await.is_err());
+        assert!(db.apply(&Mutation::Save(Box::new(overflow))).await.is_err());
         assert_eq!(db.last_id().await.unwrap(), 0);
         assert!(db.connection.is_autocommit().unwrap());
         db.fault = Some(Fault::Commit);
         assert!(
-            db.apply(Mutation::Save(Box::new(notification(1))))
+            db.apply(&Mutation::Save(Box::new(notification(1))))
                 .await
                 .is_err()
         );
         assert!(db.blocked, "ambiguous commit fences the connection");
         assert!(db.list(None, 10).await.is_err());
         assert!(
-            db.apply(Mutation::Save(Box::new(notification(2))))
+            db.apply(&Mutation::Save(Box::new(notification(2))))
                 .await
                 .is_err()
         );
@@ -202,7 +202,7 @@ fn subprocess_entry() {
     block_on(async {
         let path = root.join("history.db");
         let mut db = NotificationStore::open(&path).await.unwrap();
-        db.apply(Mutation::Save(Box::new(notification(1))))
+        db.apply(&Mutation::Save(Box::new(notification(1))))
             .await
             .unwrap();
         if mode == "crash" {

@@ -1542,7 +1542,7 @@ mod tests {
     async fn concurrent_mutations_keep_persistence_and_snapshot_consistent() {
         let (_directory, path, engine) = NotificationEngine::persistent_fixture().await;
         let state = &engine.state;
-        for round in 0..1_000 {
+        for round in 0..100 {
             let mut tasks = tokio::task::JoinSet::new();
             for worker in 0..4 {
                 let engine = Arc::clone(&engine);

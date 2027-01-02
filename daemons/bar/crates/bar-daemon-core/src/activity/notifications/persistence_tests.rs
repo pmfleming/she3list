@@ -103,7 +103,7 @@ fn failed_pruning_rolls_back_settings() {
             .unwrap();
         let mut old = notification(1, false);
         old.created_unix_ms -= 2 * 86_400_000;
-        store.apply(Mutation::Save(Box::new(old))).await.unwrap();
+        store.apply(&Mutation::Save(Box::new(old))).await.unwrap();
         store.fault = Some(Fault::Prune);
         assert!(
             store

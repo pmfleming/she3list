@@ -45,10 +45,34 @@ impl NotificationStore {
              AND history_id < COALESCE((SELECT history_id FROM notifications ORDER BY history_id DESC LIMIT 1 OFFSET ?1), 0))",
             vec![i64::from(SCOPE_LIMIT - 1).into(), integer(cutoff)?.into()]).await.context("prune notification history")
     }
-    pub(super) async fn apply(&mut self, mutation: Mutation) -> Result<()> {
+    pub(super) async fn apply(&mut self, mutation: &Mutation) -> Result<()> {
         self.begin().await?;
-        let result = match mutation {
-            Mutation::Save(notification) => self.save_inner(&notification).await,
+        let result = self.apply_inner(mutation).await;
+        self.finish(result).await
+    }
+    /// All of them in one transaction, for each waits for the disk, and then what is too old goes.
+    /// After an error nothing of it is saved, or nobody knows. It comes with the number of the one
+    /// that could not be saved.
+    pub(super) async fn apply_together(
+        &mut self,
+        mutations: &[Mutation],
+    ) -> Result<(), (Option<usize>, anyhow::Error)> {
+        self.begin().await.map_err(|error| (None, error))?;
+        let mut at = None;
+        let result = async {
+            for (number, mutation) in mutations.iter().enumerate() {
+                at = Some(number);
+                self.apply_inner(mutation).await?;
+            }
+            at = None;
+            self.prune_inner().await.map(drop)
+        }
+        .await;
+        self.finish(result).await.map_err(|error| (at, error))
+    }
+    async fn apply_inner(&mut self, mutation: &Mutation) -> Result<()> {
+        match *mutation {
+            Mutation::Save(ref notification) => self.save_inner(notification).await,
             Mutation::Close {
                 id,
                 closed_unix_ms,
@@ -62,8 +86,7 @@ impl NotificationStore {
                 enabled,
                 until_unix_ms,
             } => self.set_dnd(enabled, until_unix_ms).await,
-        };
-        self.finish(result).await
+        }
     }
     pub(super) async fn save_once(
         &mut self,

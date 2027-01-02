@@ -6,6 +6,9 @@ All notable changes to bar-daemon are documented here. The project follows Keep 
 
 ### Changed
 
+- Save notification changes that wait together in one transaction. When it fails they are saved one by
+  one, as before.
+
 - Say `NoHelper` when the bus finds no battery helper: nothing was written then, where it was told as
   unconfirmed.
 
