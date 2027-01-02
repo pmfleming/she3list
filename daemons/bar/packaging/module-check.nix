@@ -82,6 +82,8 @@ assert !(helper.systemd.user.services ? bar-daemon);
 assert !(location.systemd.user.services ? bar-daemon);
 assert location.systemd.services ? location-timezone-agent;
 assert comesBack location.systemd.services.location-timezone-agent;
+# It is a program of GeoClue and says nothing of ours to systemd, so it is given no socket for that.
+assert !(location.systemd.services.location-timezone-agent.serviceConfig ? NotifyAccess);
 assert location.services.geoclue2.enable;
 assert !location.services.geoclue2.enableDemoAgent;
 assert !(location.systemd.user.services ? geoclue-agent);
