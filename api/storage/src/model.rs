@@ -3,7 +3,7 @@
 //! Times are seconds since 1970, and sizes are bytes.
 use std::{
     ops::RangeInclusive,
-    path::{Component, Path, PathBuf},
+    path::{Component, PathBuf},
 };
 
 use serde::{Deserialize, Serialize};
@@ -218,15 +218,6 @@ impl Policy {
             return broken(excluded, Rule::Form);
         }
         Ok(())
-    }
-
-    /// Whether the owner keeps this path, a folder that it is in, or something in it:
-    /// removing it would take what is kept.
-    #[must_use]
-    pub fn pins(&self, path: &Path) -> bool {
-        self.excluded_projects
-            .iter()
-            .any(|kept| path.starts_with(kept) || kept.starts_with(path))
     }
 }
 

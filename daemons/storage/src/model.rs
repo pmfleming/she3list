@@ -7,7 +7,8 @@ use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 use shelllist_daemon_core::socket::{Never, Refused};
 use std::{
-    collections::HashSet,
+    cell::RefCell,
+    collections::{HashMap, HashSet},
     path::{Component, Path, PathBuf},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
@@ -165,8 +166,20 @@ pub(crate) struct Pins {
     // The pinned places, and everything that they are in.
     pinned: HashSet<(u64, u64)>,
     around: HashSet<(u64, u64)>,
+    // What was found where, for who asks about many paths at one moment.
+    found: Option<RefCell<Found>>,
 }
+type Found = HashMap<PathBuf, Option<(u64, u64)>>;
+// This is the only way in which anything here asks whether something is pinned.
 impl Pins {
+    // For one plan: every place is looked at once.
+    pub(crate) fn at_once(policy: &Policy) -> Self {
+        Self {
+            found: Some(RefCell::default()),
+            ..Self::of(policy)
+        }
+    }
+    // For a cleanup: every place is looked at every time.
     pub(crate) fn of(policy: &Policy) -> Self {
         let mut paths = policy.excluded_projects.clone();
         paths.extend(
@@ -177,10 +190,19 @@ impl Pins {
             pinned: places(&mut paths.iter().map(PathBuf::as_path)),
             around: places(&mut paths.iter().flat_map(|path| path.ancestors())),
             paths,
+            found: None,
         }
     }
-    // Whether removing `path` would take something that is kept.
+    // Whether the owner keeps this path, a folder that it is in, or something in it:
+    // removing it would take what is kept.
     pub(crate) fn hold(&self, path: &Path) -> bool {
+        if self.paths.is_empty() {
+            return false;
+        }
+        let place = |path: &Path| match &self.found {
+            Some(found) => *(found.borrow_mut().entry(path.into())).or_insert_with(|| place(path)),
+            None => place(path),
+        };
         (self.paths.iter()).any(|kept| path.starts_with(kept) || kept.starts_with(path))
             || place(path).is_some_and(|it| self.around.contains(&it))
             || (path.ancestors().filter_map(place)).any(|it| self.pinned.contains(&it))
@@ -371,18 +393,19 @@ pub fn plan(snapshot: &mut Snapshot, policy: &Policy, at: u64, trigger: Trigger,
     snapshot
         .candidates
         .sort_by(|a, b| a.newest.cmp(&b.newest).then(a.path.cmp(&b.path)));
-    let freed = units::plan(snapshot, policy, at);
+    let pins = Pins::at_once(policy);
+    let freed = units::plan(snapshot, policy, &pins, at);
     let size = |c: &Candidate| {
         c.bytes
             .saturating_sub(freed.get(&c.path).copied().unwrap_or(0))
     };
-    let mut remaining = budgets(&snapshot.candidates, policy, &size);
+    let mut remaining = budgets(&snapshot.candidates, &pins, &size);
     for c in &mut snapshot.candidates {
-        select(c, policy, at, &mut remaining, &size);
+        select(c, (policy, &pins), at, &mut remaining, &size);
     }
     units::supersede(snapshot);
     if under_pressure(policy, trigger, available) {
-        relieve(snapshot, policy, at, available, &size);
+        relieve(snapshot, (policy, &pins), at, available, &size);
         units::supersede(snapshot);
     }
 }
@@ -390,15 +413,12 @@ pub fn plan(snapshot: &mut Snapshot, policy: &Policy, at: u64, trigger: Trigger,
 // candidate is the owner's to keep and a protected one cannot be removed
 // until a fresh scan, so neither may push another over a budget. One in
 // use counts: it is managed, only held back for now.
-fn budgets(
-    candidates: &[Candidate],
-    policy: &Policy,
-    size: &dyn Fn(&Candidate) -> u64,
-) -> [u64; 2] {
+fn budgets(candidates: &[Candidate], pins: &Pins, size: &dyn Fn(&Candidate) -> u64) -> [u64; 2] {
     let mut remaining = [0u64; 2];
     for c in candidates {
         if let Some(budget) = budget(c.kind)
-            && managed(c, policy)
+            && !c.protected
+            && !pins.hold(&c.path)
         {
             remaining[budget] = remaining[budget].saturating_add(size(c));
         }
@@ -409,7 +429,7 @@ fn budgets(
 // before; what is selected no longer counts against its budget.
 fn select(
     c: &mut Candidate,
-    policy: &Policy,
+    rules: (&Policy, &Pins),
     at: u64,
     remaining: &mut [u64; 2],
     size: &dyn Fn(&Candidate) -> u64,
@@ -426,17 +446,14 @@ fn select(
         return;
     }
     let left = budget(c.kind).map_or(0, |budget| remaining[budget]);
-    let (eligible, reason) = decide(c, policy, at, left);
+    let (eligible, reason) = decide(c, rules, at, left);
     c.eligible = eligible;
     c.reason = reason;
     if eligible && let Some(budget) = budget(c.kind) {
         remaining[budget] = remaining[budget].saturating_sub(size(c));
     }
 }
-// Whether a candidate's bytes count towards its budget.
-fn managed(c: &Candidate, policy: &Policy) -> bool {
-    !c.protected && !policy.pins(&c.path)
-}
+
 // A pressure run always works towards the target. The manual preview does
 // only while space is below the floor; the other triggers never do.
 fn under_pressure(policy: &Policy, trigger: Trigger, available: u64) -> bool {
@@ -454,7 +471,7 @@ fn under_pressure(policy: &Policy, trigger: Trigger, available: u64) -> bool {
 // actual free space.
 fn relieve(
     snapshot: &mut Snapshot,
-    policy: &Policy,
+    (policy, pins): (&Policy, &Pins),
     at: u64,
     available: u64,
     size: &dyn Fn(&Candidate) -> u64,
@@ -466,7 +483,7 @@ fn relieve(
         if projected >= target {
             break;
         }
-        if c.eligible || !spare(c, policy, at) {
+        if c.eligible || !spare(c, policy, pins, at) {
             continue;
         }
         c.eligible = true;
@@ -478,7 +495,7 @@ fn relieve(
 // unprotected, not in use, and neither a log batch, a band nor a kind removed
 // only on request. A pressure run goes on to these, oldest first, when what
 // it selected falls short at removal.
-pub(crate) fn spare(c: &Candidate, policy: &Policy, at: u64) -> bool {
+pub(crate) fn spare(c: &Candidate, policy: &Policy, pins: &Pins, at: u64) -> bool {
     let warm = at.saturating_sub(c.newest) < policy.warm_hours * 3600;
     !(c.protected
         || c.activity_blocked
@@ -486,12 +503,17 @@ pub(crate) fn spare(c: &Candidate, policy: &Policy, at: u64) -> bool {
         || on_request(c.kind)
         || units::band(c.kind)
         || warm
-        || policy.pins(&c.path))
+        || pins.hold(&c.path))
 }
 // Whether an unprotected candidate is selected at `at`, and why.
-fn decide(c: &Candidate, policy: &Policy, at: u64, remaining: u64) -> (bool, Reason) {
+fn decide(
+    c: &Candidate,
+    (policy, pins): (&Policy, &Pins),
+    at: u64,
+    remaining: u64,
+) -> (bool, Reason) {
     let age = at.saturating_sub(c.newest);
-    if policy.pins(&c.path) {
+    if pins.hold(&c.path) {
         return (false, Reason::Pinned);
     }
     if age < policy.warm_hours * 3600 {
@@ -527,8 +549,23 @@ pub(crate) fn used_since(c: &Candidate, policy: &Policy, at: u64, newest: u64) -
 #[cfg(test)]
 mod tests {
     use super::{
-        Candidate, DAY, GIB, Kind, Policy, Reason, Snapshot, Trigger, plan, replan, used_since,
+        Candidate, DAY, GIB, Kind, Pins, Policy, Reason, Snapshot, Trigger, plan, replan,
+        used_since,
     };
+    #[test]
+    fn a_pin_holds_what_is_in_it_and_what_it_is_in_and_nothing_beside_it() {
+        let policy = Policy {
+            excluded_projects: vec!["/home/u/Projects/kept".into()],
+            ..Default::default()
+        };
+        for pins in [Pins::of(&policy), Pins::at_once(&policy)] {
+            let hold = |path: &str| pins.hold(path.as_ref());
+            assert!(hold("/home/u/Projects/kept") && hold("/home/u/Projects/kept/target"));
+            assert!(hold("/home/u/Projects") && hold("/"));
+            assert!(!hold("/home/u/Projects/kept-not") && !hold("/home/u/Projects/other/kept"));
+        }
+        assert!(!Pins::of(&Policy::default()).hold("/".as_ref()));
+    }
     fn candidate(name: &str, kind: Kind, gib: u64, age_days: u64, at: u64) -> Candidate {
         let path = format!("/home/u/Projects/{name}");
         Candidate {
@@ -732,5 +769,36 @@ mod tests {
         // Inside retention is no reason to keep it; inside the warm window is.
         assert!(!used_since(&chosen, &policy, at, at - 2 * DAY));
         assert!(used_since(&chosen, &policy, at, at - 3600));
+    }
+    #[test]
+    fn a_pin_that_leads_to_a_cache_only_later_keeps_its_bytes_out_of_the_budget() {
+        let temp = tempfile::tempdir().unwrap();
+        let projects = temp.path().canonicalize().unwrap();
+        let at = 100 * DAY;
+        let make = |name: &str, gib: u64, days: u64| {
+            let path = projects.join(name);
+            std::fs::create_dir(&path).unwrap();
+            Candidate {
+                bytes: gib * GIB,
+                newest: at - days * DAY,
+                ..Candidate::of(path.clone(), path, Kind::Cargo)
+            }
+        };
+        let mut snapshot = Snapshot {
+            candidates: vec![make("huge", 100, 3), make("other", 10, 6)],
+            ..Default::default()
+        };
+        // It did not exist when the owner wrote it down.
+        let policy = Policy {
+            excluded_projects: vec![projects.join("future_link")],
+            ..Default::default()
+        };
+        std::os::unix::fs::symlink(projects.join("huge"), projects.join("future_link")).unwrap();
+        for trigger in [Trigger::Manual, Trigger::Shutdown, Trigger::Pressure] {
+            plan(&mut snapshot, &policy, at, trigger, u64::MAX);
+            assert!(selected(&snapshot).is_empty(), "{trigger:?}: {snapshot:?}");
+            let huge = (snapshot.candidates.iter()).find(|c| c.path.ends_with("huge"));
+            assert_eq!(huge.unwrap().reason, Reason::Pinned, "{trigger:?}");
+        }
     }
 }

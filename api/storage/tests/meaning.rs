@@ -5,7 +5,7 @@ use shelllist_daemon_core::{
     socket::{Never, Refused},
 };
 use storage_api::{
-    StorageDaemon, examples,
+    StorageDaemon,
     model::{Policy, Trigger},
     params::{CleanParams, MOST_OWNERS},
     storage::{Clean, Method},
@@ -116,15 +116,6 @@ fn a_target_is_not_below_the_floor_and_pins_are_plain_paths() {
         let refused = Some(("excluded_projects".to_owned(), "Form".to_owned()));
         assert_eq!(pins(vec!["/a", path]), refused, "{path}");
     }
-}
-
-#[test]
-fn a_pin_holds_for_what_is_in_it_and_what_it_is_in_and_for_nothing_beside_it() {
-    let policy = examples::policy();
-    let pins = |path: &str| policy.pins(path.as_ref());
-    assert!(pins("/home/user/Projects/kept") && pins("/home/user/Projects/kept/target"));
-    assert!(pins("/home/user/Projects") && pins("/"));
-    assert!(!pins("/home/user/Projects/kept-not") && !pins("/home/user/Projects/other/kept"));
 }
 
 /// What may be dropped when the caller goes away, and what goes on.

@@ -5,7 +5,7 @@
 // band is private state (see Membership), never part of the snapshot.
 use crate::{
     caches,
-    model::{Candidate, DAY, Held, Kind, Policy, Reason, Snapshot},
+    model::{Candidate, DAY, Held, Kind, Pins, Policy, Reason, Snapshot},
     tree::Digest,
 };
 use serde::{Deserialize, Serialize};
@@ -229,7 +229,12 @@ pub(crate) fn profile_of(band: &Path, kind: Kind) -> Option<&Path> {
 // removal holds the profile's locks. Bands are never selected by budgets or
 // free space. Returns the bytes the selected
 // bands free inside each profile, which are then no longer the profile's.
-pub(crate) fn plan(snapshot: &mut Snapshot, policy: &Policy, at: u64) -> HashMap<PathBuf, u64> {
+pub(crate) fn plan(
+    snapshot: &mut Snapshot,
+    policy: &Policy,
+    pins: &Pins,
+    at: u64,
+) -> HashMap<PathBuf, u64> {
     let profiles: HashMap<PathBuf, Option<Held>> = (snapshot.candidates.iter())
         .filter(|c| matches!(c.kind, Kind::Cargo | Kind::CargoShared))
         .map(|c| (c.path.clone(), held(c)))
@@ -239,7 +244,7 @@ pub(crate) fn plan(snapshot: &mut Snapshot, policy: &Policy, at: u64) -> HashMap
     for c in snapshot.candidates.iter_mut().filter(|c| band(c.kind)) {
         let path = profile_of(&c.path, c.kind);
         let profile = path.and_then(|path| profiles.get(path));
-        let (eligible, reason) = decide(c, profile, policy, at, current);
+        let (eligible, reason) = decide(c, profile, (policy, pins), at, current);
         c.eligible = eligible;
         c.reason = reason;
         if let (true, Some(path)) = (eligible, path) {
@@ -259,7 +264,7 @@ fn held(profile: &Candidate) -> Option<Held> {
 fn decide(
     band: &Candidate,
     profile: Option<&Option<Held>>,
-    policy: &Policy,
+    (policy, pins): (&Policy, &Pins),
     at: u64,
     current: bool,
 ) -> (bool, Reason) {
@@ -272,7 +277,7 @@ fn decide(
     if !current {
         return (false, Reason::UnitsStale);
     }
-    if policy.pins(&band.path) {
+    if pins.hold(&band.path) {
         return (false, Reason::Pinned);
     }
     if let Some(held) = held {

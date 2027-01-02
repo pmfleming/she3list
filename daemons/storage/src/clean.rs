@@ -284,7 +284,9 @@ fn fallback(checked: &Snapshot, pass: &Pass, trigger: Trigger) -> Vec<Candidate>
         .filter_map(|c| units::profile_of(&c.path, c.kind))
         .collect();
     let left = |c: &&Candidate| {
-        !c.eligible && spare(c, pass.policy, pass.at) && !pruned.contains(c.path.as_path())
+        !c.eligible
+            && spare(c, pass.policy, &pass.pins, pass.at)
+            && !pruned.contains(c.path.as_path())
     };
     let selected = |c: &Candidate| Candidate {
         eligible: true,

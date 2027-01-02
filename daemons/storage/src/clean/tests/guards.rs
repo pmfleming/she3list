@@ -302,7 +302,8 @@ fn a_pin_keeps_what_it_leads_to_however_it_is_written() {
         let snapshot = measured(&config, at, &idle);
         assert!(snapshot.candidates[0].eligible);
         let run = run_all(&keep(link, &config), &snapshot, at);
-        assert_eq!((run.removed, run.skipped), (0, 1), "{inside}: {run:?}");
+        // The plan knows it too, and does not even select it.
+        assert_eq!((run.removed, run.skipped), (0, 0), "{inside}: {run:?}");
         assert_eq!(files(&modules), 4, "{inside}");
     }
 }
