@@ -10,10 +10,10 @@
 //   <n>.held  moved and not compared yet. It is not deleted: after a crash it goes back
 //   <n>.gone  compared. It is deleted, by a later cleanup too, if that one may
 //   <n>.upto  a link whose text says in which folder of it its deletion was stopped
-use super::reserve::{Reserve, no_room};
+use super::reserve::Reserve;
 use crate::{
     model::{Kind, Pins, Policy, on_request},
-    state::Owner,
+    state::{Owner, no_room},
     units,
 };
 use anyhow::{Context, Error, Result, bail, ensure};
@@ -65,7 +65,7 @@ pub(super) fn directory(path: &Path) -> Result<File> {
     Ok(openat2(CWD, path, folder_flags(), Mode::empty(), resolve)?.into())
 }
 // A directory below an open one: never through a symlink, and never on another mount.
-fn beneath(folder: &File, path: &Path) -> Result<File> {
+pub(super) fn beneath(folder: &File, path: &Path) -> Result<File> {
     let resolve = ResolveFlags::BENEATH | ResolveFlags::NO_SYMLINKS | ResolveFlags::NO_XDEV;
     match openat2(folder, path, folder_flags(), Mode::empty(), resolve) {
         Ok(fd) => Ok(fd.into()),
@@ -450,14 +450,10 @@ struct Place {
 }
 impl Place {
     fn new(folder: File, path: PathBuf, record: Option<OsString>) -> Result<Self> {
-        let seen = Seen::of(&folder)?;
-        ensure!(
-            seen.mode & 0o7777 == 0o700 && folder.metadata()?.uid() == crate::caches::uid(),
-            "{} is not private",
-            path.display()
-        );
+        let user = crate::caches::uid();
+        ensure!(private(&folder, user)?, "{} is not private", path.display());
         Ok(Self {
-            mount: seen.mount,
+            mount: Seen::of(&folder)?.mount,
             folder,
             path,
             record,
@@ -774,7 +770,11 @@ pub(super) trait Removing {
 fn name(stem: &str, state: &str) -> String {
     format!("{stem}.{state}")
 }
-fn names(folder: &File) -> Result<Vec<OsString>> {
+// Whether nobody but this user gets into it.
+pub(super) fn private(folder: &File, user: u32) -> Result<bool> {
+    Ok(Seen::of(folder)?.mode & 0o7777 == 0o700 && folder.metadata()?.uid() == user)
+}
+pub(super) fn names(folder: &File) -> Result<Vec<OsString>> {
     let mut names = vec![];
     for entry in Dir::read_from(folder)? {
         let name = entry?.file_name().to_bytes().to_vec();

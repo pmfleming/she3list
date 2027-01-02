@@ -1,6 +1,7 @@
 // Cleanups where there is no room: that is when a person asks for one.
 use super::guards::{mount, where_mounts_are_private};
 use super::*;
+use std::os::unix::fs::PermissionsExt as _;
 
 // A cache on a small disk of its own that has the state too, and everything else.
 fn small_disk(options: &str) -> (tempfile::TempDir, Config, PathBuf) {
@@ -150,4 +151,102 @@ fn a_full_disk_is_cleaned_all_the_same() {
             assert_eq!((files(&modules), on_its_way(&config)), (0, 0));
         }
     }
+}
+
+// What may be in the place of the reserve: a link to a folder of somebody's, a folder that
+// others may enter, and a file of somebody's among ours. Gives back where the files are that
+// have to stay.
+fn not_the_reserve(config: &Config, case: &str, size: usize) -> PathBuf {
+    let reserve = state::directory(config).join("reserve");
+    let theirs = config.home.join("theirs");
+    let fill = |folder: &Path, names: std::ops::Range<usize>| {
+        for name in names {
+            fs::write(folder.join(name.to_string()), vec![b'x'; size]).unwrap();
+        }
+    };
+    left_over(config);
+    if case != NOT_OURS[2] {
+        fs::remove_dir_all(&reserve).unwrap();
+    }
+    match case {
+        "a link" => {
+            fs::create_dir(&theirs).unwrap();
+            fs::set_permissions(&theirs, fs::Permissions::from_mode(0o700)).unwrap();
+            fill(&theirs, 0..8);
+            std::os::unix::fs::symlink(&theirs, &reserve).unwrap();
+            theirs
+        }
+        "open to others" => {
+            fs::create_dir(&reserve).unwrap();
+            fs::set_permissions(&reserve, fs::Permissions::from_mode(0o755)).unwrap();
+            fill(&reserve, 0..8);
+            reserve
+        }
+        _ => {
+            fs::remove_file(reserve.join("3")).unwrap();
+            fill(&reserve, 3..4);
+            reserve
+        }
+    }
+}
+const NOT_OURS: [&str; 3] = ["a link", "open to others", "a file of somebody's"];
+// One of ours is as large as the first.
+const SIZES: [usize; 2] = [8192, 5];
+fn theirs(folder: &Path) -> usize {
+    let all = tree_files(folder).into_iter();
+    all.filter(|it| fs::read(it).unwrap().starts_with(b"xxxxx"))
+        .count()
+}
+
+#[test]
+fn what_is_in_the_place_of_the_reserve_and_is_not_ours_stays() {
+    let cases = SIZES.map(|size| NOT_OURS.map(|case| (case, size)));
+    for (case, size) in cases.into_iter().flatten() {
+        let (_temp, config, _) = node_modules();
+        let folder = not_the_reserve(&config, case, size);
+        let before = (theirs(&folder), fs::read_dir(&folder).unwrap().count());
+        left_over(&config);
+        manual(&config, &idle);
+        let after = (theirs(&folder), fs::read_dir(&folder).unwrap().count());
+        assert_eq!(after, before, "{case}");
+        assert!(before.0 > 0);
+    }
+}
+
+#[test]
+fn a_full_disk_takes_nothing_of_what_is_in_the_place_of_the_reserve() {
+    let name = "room::a_full_disk_takes_nothing_of_what_is_in_the_place_of_the_reserve";
+    if !where_mounts_are_private(name) {
+        return;
+    }
+    for case in NOT_OURS {
+        let (_temp, config, modules) = small_disk("size=2m");
+        let folder = not_the_reserve(&config, case, SIZES[0]);
+        let before = (theirs(&folder), fs::read_dir(&folder).unwrap().count());
+        let at = now() + 31 * DAY;
+        let snapshot = measured(&config, at, &idle);
+        fill(&config.home, false);
+        let run = run(&config, &snapshot, Trigger::Manual, at, &idle, &|_| false);
+        let after = (theirs(&folder), fs::read_dir(&folder).unwrap().count());
+        assert_eq!(after, before, "{case}");
+        assert_eq!((run.removed, run.skipped), (0, 1), "{case}: {run:?}");
+        assert!(noted(&run, "No space left"), "{case}: {run:?}");
+        assert_eq!((files(&modules), on_its_way(&config)), (3, 0), "{case}");
+    }
+}
+
+#[test]
+fn the_state_says_why_no_room_is_kept() {
+    use crate::service::Storage;
+    for case in NOT_OURS {
+        let (_temp, config, _) = node_modules();
+        let folder = not_the_reserve(&config, case, SIZES[1]);
+        let storage = Storage::with_clock(config.clone(), now).unwrap();
+        let why = storage.state().no_reserve.unwrap();
+        assert!(why.contains("/reserve"), "{case}: {why}");
+        assert!(theirs(&folder) > 0);
+    }
+    let (_temp, config, _) = node_modules();
+    let storage = Storage::with_clock(config, now).unwrap();
+    assert_eq!(storage.state().no_reserve, None);
 }

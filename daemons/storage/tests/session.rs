@@ -848,11 +848,11 @@ async fn what_waits_for_its_place_is_told_once() -> Result<()> {
 }
 
 /// Between the last look at something and the call that takes it away there is always time,
-/// and nobody knows how much. Here it is a second.
+/// and nobody knows how much. Here it is a third of a second.
 #[tokio::test]
 async fn what_is_put_in_a_place_while_the_call_that_empties_it_is_held_up_stays() -> Result<()> {
     let home = Home::new()?;
-    let fault = "renameat2,unlinkat:delay_enter=1000000";
+    let fault = "renameat2,unlinkat:delay_enter=300000";
     let Some(mut daemon) = home.spawn_with(fault)? else {
         return Ok(());
     };

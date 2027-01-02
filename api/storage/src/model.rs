@@ -45,6 +45,10 @@ pub struct State {
     pub leftovers: Vec<Leftover>,
     /// How many more of them there are. They can be named by their `owner` all the same.
     pub leftovers_left_out: usize,
+    /// Why no room is kept on the disk for cleaning it when it is full, so that a full disk may
+    /// not be cleaned. It was full already, or something that is not the daemon's is in the
+    /// place for it, which the daemon leaves as it is. A sentence. `None`: it is kept.
+    pub no_reserve: Option<String>,
     /// Advice about what the daemon measures and never deletes, as the last inventory found
     /// it.
     pub advisories: Vec<Advisory>,

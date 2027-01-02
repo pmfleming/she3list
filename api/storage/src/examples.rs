@@ -48,6 +48,7 @@ pub fn state() -> State {
             waits_for: WaitsFor::Unpinning,
         }],
         leftovers_left_out: 15,
+        no_reserve: Some("Too little room is kept: reserve/3 is not the daemon's".into()),
         advisories: vec![Advisory {
             about: About::NixGcRoots(RootsIn::Workspace),
             count: 21,

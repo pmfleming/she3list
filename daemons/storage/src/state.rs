@@ -164,6 +164,15 @@ impl Owner {
         holder
     }
 }
+// Whether it is for want of room on the disk that something could not be done.
+pub(crate) fn no_room(error: &anyhow::Error) -> bool {
+    use rustix::io::Errno;
+    error.chain().any(|it| {
+        let errno = it.downcast_ref().copied();
+        let errno = errno.or_else(|| Errno::from_io_error(it.downcast_ref()?));
+        matches!(errno, Some(Errno::NOSPC | Errno::DQUOT))
+    })
+}
 pub(crate) fn own(config: Config) -> Result<Owner> {
     let path = directory(&config);
     let names = claimed(&path)?;

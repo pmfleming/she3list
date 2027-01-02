@@ -3,12 +3,21 @@
 //
 // It is given up when a link finds no room, and made again when the cleanup has made some.
 // These are several files, since a disk can also be out of files and not of bytes.
-use crate::state::Owner;
-use rustix::io::Errno;
+//
+// Nothing else is deleted here. The folder is opened as the one of the removals is, and when
+// it is not ours, or has anything in it that we have not put there, then all of it stays as it
+// is and nothing is kept.
+use super::vault::{beneath, directory, names, private};
+use crate::state::{Owner, no_room};
+use anyhow::{Context as _, Result, ensure};
+use rustix::{
+    fs::{AtFlags, Mode, OFlags, RenameFlags, mkdirat, openat, renameat_with, unlinkat},
+    io::Errno,
+};
 use std::{
-    fs::{self, File},
-    io::Write as _,
-    os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _},
+    fs::File,
+    io::{Read as _, Write as _},
+    os::unix::fs::MetadataExt as _,
     path::{Path, PathBuf},
 };
 
@@ -16,58 +25,166 @@ use std::{
 // folder on another mount with the link to it. Each needs a file, and a block when it is long.
 const FILES: usize = 8;
 const BYTES: usize = 8 * 1024;
+// One that is being written. Only when it is on the disk does it get its number, so a file with
+// a number is never half of one.
+const MAKING: &str = "making";
+// What is in each of them. A file system that compresses would keep less room for the same byte
+// over and over.
+const CONTENT: [u8; BYTES] = {
+    let (mut content, mut at, mut state) = ([0; BYTES], 0, 0x9e37_79b9_7f4a_7c15_u64);
+    while at < BYTES {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        content[at] = state.to_le_bytes()[3];
+        at += 1;
+    }
+    content
+};
 
 pub(super) struct Reserve {
-    folder: PathBuf,
+    path: PathBuf,
+    user: u32,
 }
 impl Reserve {
     pub(super) fn of(holder: &Owner) -> Self {
         Self {
-            folder: holder.reserve(),
+            path: holder.reserve(),
+            user: crate::caches::uid(),
         }
     }
-    fn files(&self) -> impl Iterator<Item = PathBuf> + use<'_> {
-        (0..FILES).map(|number| self.folder.join(number.to_string()))
+    // The folder with nothing in it but ours, and the names that are there.
+    fn open(&self, makes: bool) -> Result<(File, Vec<String>)> {
+        let shown = self.path.display();
+        let (state, name) = (self.path.parent(), self.path.file_name());
+        let (state, name) = state.zip(name).context("Reserve name")?;
+        let state = directory(state)?;
+        if makes && let Err(error) = mkdirat(&state, name, Mode::RWXU) {
+            ensure!(error == Errno::EXIST, error);
+        }
+        let folder = beneath(&state, Path::new(name)).with_context(|| shown.to_string())?;
+        ensure!(private(&folder, self.user)?, "{shown} is not private");
+        let mut ours = vec![];
+        for name in names(&folder)? {
+            let name = name.to_string_lossy().into_owned();
+            let known = self.is_ours(&folder, &name);
+            ensure!(
+                known.is_ok_and(|it| it),
+                "{shown}/{name} is not the daemon's"
+            );
+            ours.push(name);
+        }
+        Ok((folder, ours))
+    }
+    // A plain file with one name and what we write into it: all of it, or for one that was not
+    // finished the beginning.
+    fn is_ours(&self, folder: &File, name: &str) -> Result<bool> {
+        let whole = (0..FILES).any(|number| number.to_string() == name);
+        if !whole && name != MAKING {
+            return Ok(false);
+        }
+        let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
+        let file = File::from(openat(folder, name, flags, Mode::empty())?);
+        let meta = file.metadata()?;
+        let plain = meta.is_file() && meta.nlink() == 1 && meta.uid() == self.user;
+        if !plain || meta.len() > BYTES as u64 || (whole && meta.len() != BYTES as u64) {
+            return Ok(false);
+        }
+        let mut content = vec![];
+        file.take(BYTES as u64 + 1).read_to_end(&mut content)?;
+        Ok(CONTENT.starts_with(&content) && (!whole || content.len() == BYTES))
     }
     // As far as there is room. What is there already stays.
     pub(super) fn make(&self) {
-        let _ = fs::DirBuilder::new().mode(0o700).create(&self.folder);
-        for path in self.files() {
-            let whole = |it: fs::Metadata| it.is_file() && it.len() == BYTES as u64;
-            if fs::symlink_metadata(&path).is_ok_and(whole) {
-                continue;
+        let make = || -> Result<()> {
+            let (folder, ours) = self.open(true)?;
+            if ours.iter().any(|it| it == MAKING) {
+                // From a daemon that has ended in the middle of it.
+                unlinkat(&folder, MAKING, AtFlags::empty())?;
             }
-            if let Err(error) = keep(&path) {
-                let _ = fs::remove_file(&path);
-                tracing::info!("no room is kept for the next removal: {error}");
-                return;
+            for number in (0..FILES).map(|it| it.to_string()) {
+                if !ours.contains(&number) {
+                    keep(&folder, &number)?;
+                }
             }
+            Ok(())
+        };
+        if let Err(error) = make() {
+            tracing::debug!("not all of the room is kept: {error:#}");
         }
+    }
+    // Why not all of it is there. A sentence for the state.
+    pub(super) fn missing(&self) -> Option<String> {
+        let why = match self.open(false) {
+            Ok((_, ours)) if (0..FILES).all(|it| ours.contains(&it.to_string())) => return None,
+            Ok(_) => format!("there was none for all of {}", self.path.display()),
+            Err(error) => format!("{error:#}"),
+        };
+        Some(format!(
+            "Too little room is kept for cleaning a full disk: {why}"
+        ))
     }
     // Whether there was anything to give up.
     fn give_up(&self) -> bool {
-        let given = self.files().filter(|it| fs::remove_file(it).is_ok());
-        if given.count() == 0 {
+        let (folder, ours) = match self.open(false) {
+            Ok(open) => open,
+            Err(error) => {
+                tracing::warn!("nothing can be given up for the full disk: {error:#}");
+                return false;
+            }
+        };
+        let gone = |it: &&String| unlinkat(&folder, it.as_str(), AtFlags::empty()).is_ok();
+        let given = ours.iter().filter(gone).count();
+        if given == 0 {
             return false;
         }
         // Some file systems have the room only then.
-        let _ = File::open(&self.folder).and_then(|it| it.sync_all());
+        let _ = folder.sync_all();
+        tracing::info!("the disk is full: {given} files that were kept for that are given up");
         true
     }
     // Once more with the room that is kept, if there was none.
-    pub(super) fn with_room<T>(&self, act: impl Fn() -> anyhow::Result<T>) -> anyhow::Result<T> {
+    pub(super) fn with_room<T>(&self, act: impl Fn() -> Result<T>) -> Result<T> {
         match act() {
             Err(error) if no_room(&error) && self.give_up() => act(),
             result => result,
         }
     }
 }
-fn keep(path: &Path) -> std::io::Result<()> {
-    let _ = fs::remove_file(path);
-    let mut new = File::options();
-    let mut file = new.write(true).create_new(true).mode(0o600).open(path)?;
-    file.write_all(&[b'.'; BYTES])
+fn keep(folder: &File, number: &str) -> Result<()> {
+    let flags = OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::CLOEXEC;
+    let write = || -> Result<()> {
+        let mut file = File::from(openat(folder, MAKING, flags, Mode::RUSR | Mode::WUSR)?);
+        file.write_all(&CONTENT)?;
+        file.sync_all()?;
+        renameat_with(folder, MAKING, folder, number, RenameFlags::NOREPLACE)?;
+        Ok(())
+    };
+    write().inspect_err(|_| _ = unlinkat(folder, MAKING, AtFlags::empty()))
 }
-pub(super) fn no_room(error: &anyhow::Error) -> bool {
-    matches!(error.downcast_ref(), Some(&(Errno::NOSPC | Errno::DQUOT)))
+
+#[cfg(test)]
+#[test]
+fn a_folder_of_another_user_is_left_as_it_is() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().canonicalize().unwrap().join("reserve");
+    let count = || std::fs::read_dir(&path).unwrap().count();
+    let user = crate::caches::uid();
+    let reserve = |user| Reserve {
+        path: path.clone(),
+        user,
+    };
+    reserve(user).make();
+    assert_eq!((count(), reserve(user).missing()), (FILES, None));
+    // As that one would see it.
+    let theirs = reserve(user + 1);
+    std::fs::remove_file(path.join("3")).unwrap();
+    theirs.make();
+    assert_eq!((count(), theirs.give_up()), (FILES - 1, false));
+    assert!(theirs.missing().unwrap().contains("is not private"));
+    // And one that had to stop while it wrote is made good.
+    std::fs::write(path.join(MAKING), &CONTENT[..100]).unwrap();
+    reserve(user).make();
+    assert_eq!((count(), reserve(user).missing()), (FILES, None));
+    assert!(reserve(user).give_up() && count() == 0);
 }

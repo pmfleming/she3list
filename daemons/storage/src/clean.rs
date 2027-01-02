@@ -27,6 +27,11 @@ pub(crate) use remove::kept;
 use vault::Vault;
 pub(crate) use vault::{able, elsewhere, only_look, settle};
 
+// Why there is no room kept for cleaning a full disk, if that is so.
+pub(crate) fn no_reserve(holder: &crate::state::Owner) -> Option<String> {
+    reserve::Reserve::of(holder).missing()
+}
+
 // The cleanup at the end of the session. It uses the last measured plan:
 // revalidation is mandatory, and it never walks the whole disk, waits on a scan, or
 // widens the measured candidates. An attempt that cannot run is recorded so that it
