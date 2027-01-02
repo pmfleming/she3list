@@ -244,6 +244,9 @@ impl DeviceEffects<'_> {
                 self.device.clone(),
             )
             .await?;
+        // At once: what is set for it may be saved before the next snapshot.
+        let (adapter, address) = (self.device.adapter_name(), self.device.address());
+        backend.identities.promote_device(adapter, address);
         if let Some(provider) = self.fast_pair() {
             provider
                 .note_pairing(self.device.adapter_name(), self.device.address(), true)

@@ -518,6 +518,28 @@ async fn a_pairing_after_one_that_was_left_is_not_cancelled() {
     assert_eq!(last.stage, Stage::Completed);
 }
 
+/// The other side has asked for the pairing. The device is a remembered one from then on, and not
+/// only when somebody looks at all of them again.
+#[tokio::test]
+async fn a_device_is_remembered_from_the_moment_it_is_paired() {
+    let mut story = Story::begins().await;
+    story.finds(KEYBOARD).await;
+    let held = story.radio.held.clone();
+    // No snapshot comes to an end.
+    held.hold("Modalias");
+    let server = story.bluez.object_server();
+    let path = bluez::device(bluez::STUDY, KEYBOARD);
+    let keyboard = server.interface::<_, bluez::Device>(path).await.unwrap();
+    let paired = keyboard.get().await;
+    paired.is_paired_from_there(keyboard.signal_emitter()).await;
+    let known = story.home.join("state/device-identities.json");
+    until("it is on the disk", async || {
+        let known = std::fs::read_to_string(&known).unwrap_or_default();
+        known.contains("02:00:00:00:00:02")
+    })
+    .await;
+}
+
 /// The daemon listens to BlueZ before it does anything for a caller. What BlueZ says from then on
 /// is heard, and it says it once.
 #[tokio::test]

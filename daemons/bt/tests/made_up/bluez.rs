@@ -337,7 +337,13 @@ impl Device {
         }
         lock(&self.link).connected = true;
         Ok(self.connected_changed(emitter).await?)
-    }    pub async fn heard(&self, emitter: &SignalEmitter<'_>) {
+    }
+    /// The other side has asked for it, and BlueZ says so.
+    pub async fn is_paired_from_there(&self, emitter: &SignalEmitter<'_>) {
+        lock(&self.link).paired = true;
+        self.paired_changed(emitter).await.unwrap();
+    }
+    pub async fn heard(&self, emitter: &SignalEmitter<'_>) {
         let rssi = std::collections::HashMap::from([("RSSI", zbus::Variant::from(self.rssi))]);
         let interface = "org.bluez.Device1".try_into().unwrap();
         fdo::Properties::properties_changed(emitter, interface, rssi, (&[]).into())

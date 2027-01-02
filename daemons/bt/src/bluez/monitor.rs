@@ -382,7 +382,10 @@ async fn handle_property(
                 .record(adapter, address, Some(rssi))
         }
         DeviceProperty::Paired(paired) => {
-            if !paired {
+            if paired {
+                // At once: what is set for it may be saved before the next snapshot.
+                backend.identities.promote_device(adapter, address);
+            } else {
                 backend
                     .disconnects
                     .lock()
