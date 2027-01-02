@@ -13,8 +13,16 @@ impl Nm {
     pub(super) fn connection_remembered(&self, path: &OwnedObjectPath) -> Result<bool> {
         let proxy = self.proxy_path(path, SETTINGS_CONNECTION_IFACE)?;
         let unsaved: bool = proxy.get_property("Unsaved")?;
+        drop(proxy);
+        Ok(!unsaved && !self.is_volatile(path)?)
+    }
+
+    /// NetworkManager takes this profile away itself when its connection ends.
+    pub(in crate::nm) fn is_volatile(&self, path: &OwnedObjectPath) -> Result<bool> {
+        const NM_SETTINGS_CONNECTION_FLAG_VOLATILE: u32 = 0x4;
+        let proxy = self.proxy_path(path, SETTINGS_CONNECTION_IFACE)?;
         let flags: u32 = proxy.get_property("Flags")?;
-        Ok(!unsaved && flags & 4 == 0) // NM_SETTINGS_CONNECTION_FLAG_VOLATILE
+        Ok(flags & NM_SETTINGS_CONNECTION_FLAG_VOLATILE != 0)
     }
 
     pub(crate) fn set_connection_remember_by_path(

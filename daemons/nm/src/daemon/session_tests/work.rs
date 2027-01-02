@@ -38,6 +38,7 @@ use crate::{
         peer::Watching,
         workflows::{ACTIVE, ACTIVE2, DEVICE, FakeNm, Outcome, PROFILE},
     },
+    variant::{owned_value, value_map},
 };
 
 const NOT_KNOWN: Refused<NoOperation> = Refused::Said(NoOperation::NotKnown);
@@ -211,6 +212,51 @@ fn a_hotspot_whose_profile_stays_is_not_told_as_stopped() -> Result<()> {
                 assert_eq!(session.state().deleted, 0);
                 let mut state = session.state();
                 (state.keeps_profiles, state.current) = (false, None);
+            }
+            ensure!(wrong.is_empty(), "{wrong:#?}");
+            Ok(())
+        },
+    )
+}
+
+/// A hotspot that a person saved ends and stays saved. What is no hotspot goes on, also when the
+/// device was one a moment ago.
+#[test]
+fn a_profile_that_a_person_saved_is_not_taken_with_the_hotspot() -> Result<()> {
+    session(
+        concat!(
+            module_path!(),
+            "::a_profile_that_a_person_saved_is_not_taken_with_the_hotspot"
+        ),
+        with([]),
+        async |session| {
+            let mut peer = session.peer().await?;
+            let mut wrong = Vec::new();
+            for (mode, persist, status, ended) in [
+                (Some("ap"), None, HotspotStopStatus::Stopped, 1),
+                (Some("infrastructure"), None, HotspotStopStatus::Noop, 0),
+                // It is this where a profile does not say.
+                (None, None, HotspotStopStatus::Noop, 0),
+                // One that is used once.
+                (None, Some("volatile"), HotspotStopStatus::Noop, 0),
+            ] {
+                let mut wireless = value_map([("ssid", b"Example".to_vec().into())])?;
+                if let Some(mode) = mode {
+                    wireless.insert("mode".into(), owned_value(mode)?);
+                }
+                {
+                    let mut state = session.state();
+                    state.settings = [("802-11-wireless".to_owned(), wireless)].into();
+                    state.persist = persist.map(str::to_owned);
+                    (state.hotspot, state.current) = (true, Some(Outcome::Connected));
+                    state.deactivated.clear();
+                }
+                let told = give::<StopHotspot>(&mut peer, &()).await?;
+                let state = session.state();
+                let did = (told.status, state.deactivated.len(), state.deleted);
+                if did != (status, ended, 0) {
+                    wrong.push(format!("{mode:?}, {persist:?}: {did:?}"));
+                }
             }
             ensure!(wrong.is_empty(), "{wrong:#?}");
             Ok(())
