@@ -8,12 +8,12 @@ use std::sync::{
 use clip_api::{
     clipboard::{
         CancelOperation, Details, EditBegin, EditCancel, EditCommit, HistoryChanged, HistoryQuery,
-        HistoryRevision, Interactive, Operation, OperationStatus, WipePrepare,
+        HistoryRevision, Interactive, Operation, OperationStatus, SetPaused, WipePrepare,
     },
     model::{HistoryState, OperationStatus as Status},
     params::{
         EditCancelParams, EditCommitParams, EntryParams, InteractiveScreenshot, OperationParams,
-        QueryParams, ScreenshotMode,
+        PauseParams, QueryParams, ScreenshotMode,
     },
     refusals::{NoEntry, NoHistory, NoOperation, NoPage, NotCancelled},
 };
@@ -246,7 +246,9 @@ fn the_daemon_leaves_before_systemd_kills_it() {
     let killed = killed.and_then(|it| it.strip_suffix('s')).unwrap();
     let killed = Duration::from_secs(killed.parse().unwrap());
     assert!(super::CAPTURE_IS_FIRST < super::WORK_HAS);
-    assert!(super::WORK_HAS + super::ANSWERS_HAVE < super::HISTORY_IS_HELD);
+    // The connections count from when the door is closed, which waits for the capture.
+    let closed = super::CAPTURE_IS_FIRST + super::WORK_HAS + super::ANSWERS_HAVE;
+    assert!(closed < super::HISTORY_IS_HELD);
     assert!(super::HISTORY_IS_HELD < super::LEAVES);
     assert!(super::LEAVES + Duration::from_secs(4) <= killed);
 }
@@ -288,6 +290,51 @@ async fn what_was_copied_last_is_recorded_although_it_takes_its_time() {
     let ended = serve(api, listener, Arc::default(), stop, std::future::pending());
     ended.await.unwrap();
     assert!(capture.stopped.load(SeqCst));
+}
+
+/// Who asks for a pause meanwhile waits for the settings, and only as long as the capture
+/// takes: it goes on while callers are answered.
+#[tokio::test]
+async fn a_capture_that_takes_its_time_keeps_nobody_waiting_for_the_settings() {
+    let folder = tempfile::tempdir().unwrap();
+    let mine = std::os::unix::fs::PermissionsExt::from_mode(0o700);
+    std::fs::set_permissions(folder.path(), mine).unwrap();
+    let listener = bind(Some(folder.path().into())).await.unwrap();
+    let capture = Arc::new(SlowToStop::default());
+    let backend = Arc::new(FakeBackend::default());
+    let api = Arc::new(ApiService::with_capture(backend, None, capture.clone()));
+    let (stop, stopped) = oneshot::channel();
+    let told = capture.clone();
+    let stopped = async move {
+        let _ = stopped.await;
+        told.told.store(true, SeqCst);
+    };
+    let ending = Arc::default();
+    let daemon = tokio::spawn(serve(
+        api,
+        listener,
+        ending,
+        stopped,
+        std::future::pending(),
+    ));
+    let socket = folder.path().join("clip-daemon.sock");
+    let mut peer = Peer::open(clip_api::ClipDaemon, &socket).await.unwrap();
+    peer.call::<WipePrepare>(&()).await.unwrap().unwrap();
+    let begun = tokio::time::Instant::now();
+    stop.send(()).unwrap();
+    while !capture.told.load(SeqCst) {
+        tokio::task::yield_now().await;
+    }
+    let pause = PauseParams {
+        paused: true,
+        private_mode: false,
+    };
+    let answer = peer.call::<SetPaused>(&pause).await.unwrap();
+    assert_eq!(answer, Err(Refused::NotDone(NotDone::Stopping)));
+    daemon.await.unwrap().unwrap();
+    assert!(capture.stopped.load(SeqCst));
+    let took = begun.elapsed();
+    assert!(took < super::WORK_HAS - Duration::from_secs(4), "{took:?}");
 }
 
 #[tokio::test]

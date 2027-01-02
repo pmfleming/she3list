@@ -298,8 +298,9 @@ async fn addresses_and_files_are_opened_and_shown() -> Result<()> {
 /// A setting that cannot be followed is no reason to have no editor.
 #[tokio::test]
 async fn without_a_good_setting_pictures_go_to_satty() -> Result<()> {
-    let mut session = Session::start_with(|_, command| {
-        command.env(
+    let mut session = Session::start_with(|root, command| {
+        let log = fs::File::create(root.join("log")).unwrap();
+        command.env("RUST_LOG", "warn").stderr(log).env(
             "CLIP_DAEMON_IMAGE_EDITOR_COMMAND",
             "editor\n\n{input}\n{output}",
         );
@@ -314,5 +315,12 @@ async fn without_a_good_setting_pictures_go_to_satty() -> Result<()> {
     let last = asked.then().until(|it| it.status.is_over()).await?;
     assert_eq!(last.status, Status::Completed);
     assert_eq!(session.effects(), ["satty"]);
+    let log = fs::read_to_string(session.root.path().join("log"))?;
+    let warned = log.lines().find(|it| it.contains("invalid image editor"));
+    let warned = warned.with_context(|| format!("no warning: {log}"))?;
+    assert!(
+        warned.contains("WARN") && warned.contains("line 2 is empty"),
+        "{log}"
+    );
     session.shutdown().await
 }

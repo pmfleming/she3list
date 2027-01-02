@@ -116,6 +116,27 @@ impl Screen {
         self.there().copy(&[(mime, bytes) as Representation]);
     }
 
+    /// Whoever asks for what is copied from now on waits for what it [gives](Self::gives).
+    pub fn holds_back(&self) {
+        self.there().state.lock().unwrap().stall = true;
+    }
+
+    /// Whether somebody waits for it.
+    pub fn is_asked(&self) -> bool {
+        self.there().state.lock().unwrap().stalled.is_some()
+    }
+
+    pub fn gives(&self, bytes: &[u8]) {
+        let mut state = self.there().state.lock().unwrap();
+        // Who asked may have stopped meanwhile.
+        let _ = state.stalled.as_mut().unwrap().write_all(bytes);
+    }
+
+    /// That was all.
+    pub fn has_given(&self) {
+        self.there().state.lock().unwrap().stalled = None;
+    }
+
     /// The MIME types of what can be pasted.
     pub fn pastable(&self) -> Option<Vec<String>> {
         self.there().pastable()
@@ -164,6 +185,15 @@ impl Session {
         };
         session.peer().await?;
         Ok(session)
+    }
+
+    /// The same, with a log in the file `log`.
+    pub async fn logging(level: &str) -> Result<Self> {
+        Self::start_with(|root, command| {
+            let log = fs::File::create(root.join("log")).unwrap();
+            command.env("RUST_LOG", level).stderr(log);
+        })
+        .await
     }
 
     /// The same, and it records what is copied.

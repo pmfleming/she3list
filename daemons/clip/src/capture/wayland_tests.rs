@@ -97,6 +97,35 @@ impl Compositor {
     }
 }
 
+/// A queue that is full loses none of the last copies, and nothing is taken after them.
+#[test]
+fn the_last_copies_wait_for_their_turn_and_nothing_comes_after_them() {
+    let mut server = Compositor::new(true);
+    server.send(&[("text/plain", b"first")], false);
+    server.state.stall = true;
+    let handle = server.display.handle();
+    let second: &[Representation] = &[("text/plain", b"")];
+    server.state.offer(&handle, second, false);
+    server.until(|fixture| fixture.state.stalled.is_some());
+    let mut second = server.state.stalled.take().unwrap();
+    server.session.control.let_finish();
+    server.send(&[("text/plain", b"too late")], false);
+    assert!(server.state.stalled.is_none(), "it was asked for");
+    second.write_all(b"second").unwrap();
+    drop(second);
+    for expected in [b"first".as_slice(), b"second"] {
+        let mut received = None;
+        server.until(|fixture| {
+            received = fixture.received();
+            received.is_some()
+        });
+        assert_eq!(received.unwrap().1, expected);
+    }
+    server.until(|fixture| fixture.worker.as_ref().unwrap().is_finished());
+    server.worker.take().unwrap().join().unwrap().unwrap();
+    assert!(server.received().is_none());
+}
+
 #[test]
 fn native_capture_enforces_offer_policy_bootstrap_and_backpressure() {
     for skip_initial in [false, true] {

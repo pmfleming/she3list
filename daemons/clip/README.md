@@ -228,7 +228,7 @@ Both ends are the same build. Another one is turned away at the opening, before 
 
 When a connection ends, its watches, searches, paste sessions and edits end, its challenge to wipe is void, and its unfinished operations are cancelled: a screenshot that the person is choosing, an editor that is open. What is being written at that moment is written, also when it is the daemon that ends.
 
-The daemon leaves within 26 seconds of being told to end, whatever hangs, and systemd would kill it after 30. It takes no more calls. A question that is still open after 3 seconds is refused as `Stopping`, and a change after 14 as `Late`: nobody knows how it ends. What was copied last is recorded if that takes no longer than 15. After 20 seconds at the latest the history is closed, also under work that still holds it. If anything was cut off, the daemon ends with an error, and the log says what. Nothing that was written is lost, and nothing is there in half: of an edit that the compositor did not take, the new text is in the history and not on the clipboard.
+The daemon leaves within 26 seconds of being told to end, whatever hangs, and systemd would kill it after 30. It takes no more calls. A question that is still open after 3 seconds is refused as `Stopping`, and a change after 14 as `Late`: nobody knows how it ends. A copy that is being read at that moment is still recorded, within 15 seconds and as long as its program does not pause for 5; nothing is taken after it. If it does not come, the log says that what was copied last is not recorded. After 20 seconds at the latest the history is closed, also under work that still holds it. If anything was cut off, the daemon ends with an error, and the log says what. Nothing that was written is lost, and nothing is there in half: of an edit that the compositor did not take, the new text is in the history and not on the clipboard.
 
 To stop watching an operation does not end it; `CancelOperation` does, for the connection that began it. After a call without an answer nobody knows what became of it, and nothing is ever published, pasted or deleted again by itself.
 
@@ -238,7 +238,7 @@ To stop watching an operation does not end it; `CancelOperation` does, for the c
 | `CaptureChanged` | Whether anything is recorded, and what was dropped last |
 | `Operation` | One operation of this connection, to its end |
 
-Each tells the whole state at the beginning and after every change. Who reads too slowly misses states, hears that it did, and gets the last one.
+Each tells the whole state at the beginning and after every change. Who reads too slowly misses states, hears that it did, and gets the last one. An operation has too few states for that.
 
 A content of 64 MiB goes through the socket in one piece, and no more: the limits are in [`api/clip`](../../api/clip/src/lib.rs), and `tests/session/payload.rs` holds them with the largest content, page and text. Contents, previews, queries and names of files are in no log and no refusal.
 
