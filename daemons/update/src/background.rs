@@ -123,7 +123,7 @@ pub async fn build(config: &Config, runner: &Runner) -> Result<()> {
         keep_background(&ledger, Some(&BackgroundBuild { plan, state, since }))
     };
     // Until the end of this function.
-    let Some(_runs) = building::begins(config)? else {
+    let Some(_runs) = building::begins(config).await? else {
         return Ok(());
     };
     say(BuildState::Begun)?;

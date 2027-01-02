@@ -143,13 +143,16 @@ const RUNS: &str = "update/build-runs.lock";
 /// Held for the moment in which somebody decides whether there is such a build: by the build
 /// that begins, and by whoever turns it off. So no build begins between the look and the word.
 const DECIDES: &str = "update/build-decides.lock";
-/// Nobody decides for longer. It is less than the time that root has for an answer.
+/// How long who turns it off waits to decide: less than the time that root has for an answer.
 const A_MOMENT: Duration = Duration::from_secs(1);
+/// A build has no such hurry. systemd ends root's program long before this, and with it
+/// whatever it was deciding.
+const ENOUGH: Duration = Duration::from_secs(30);
 
 /// Lets one decide at a time.
-pub fn decide(config: &Config) -> Result<Flock<File>> {
+pub fn decide(config: &Config, patience: Duration) -> Result<Flock<File>> {
     fs::private_directory(&config.state_directory.join("update"))?;
-    let end = Instant::now() + A_MOMENT;
+    let end = Instant::now() + patience;
     loop {
         if let Some(decides) = fs::lock(&config.state_directory.join(DECIDES), true)? {
             return Ok(decides);
@@ -163,12 +166,16 @@ pub fn decide(config: &Config) -> Result<Flock<File>> {
 }
 
 /// The build begins, if it is still chosen and none runs. It runs until the lock is dropped.
-pub fn begins(config: &Config) -> Result<Option<Flock<File>>> {
-    let _decides = decide(config)?;
-    if !chosen(config)?.in_background {
-        return Ok(None);
-    }
-    fs::lock(&config.state_directory.join(RUNS), true)
+pub async fn begins(config: &Config) -> Result<Option<Flock<File>>> {
+    let config = config.clone();
+    let begins = move || {
+        let _decides = decide(&config, ENOUGH)?;
+        if !chosen(&config)?.in_background {
+            return Ok(None);
+        }
+        fs::lock(&config.state_directory.join(RUNS), true)
+    };
+    tokio::task::spawn_blocking(begins).await?
 }
 
 /// Keeps what the person wants from now on. To turn building in the background off stops the
@@ -194,7 +201,8 @@ pub async fn change(config: &Config, runner: &Runner, change: BuildChange) -> Re
 /// Writes it down, and says whether a build has to be stopped for it, and what was so before.
 /// The build reads it when it is stopped, and so knows why.
 fn keep(config: &Config, change: BuildChange) -> Result<(Flock<File>, BuildSettings, BuildsSaved)> {
-    let decides = decide(config).map_err(|error| say(NotSaved::Busy, format!("{error:#}")))?;
+    let decides =
+        decide(config, A_MOMENT).map_err(|error| say(NotSaved::Busy, format!("{error:#}")))?;
     // What cannot be read is written anew. A build that runs was begun where it was on.
     let before = chosen(config).unwrap_or(BuildSettings {
         in_background: true,

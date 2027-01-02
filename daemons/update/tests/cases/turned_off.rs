@@ -194,11 +194,13 @@ async fn a_build_and_who_turns_it_off_do_not_miss_each_other() {
     f.effect("systemctl", "systemctl");
     choose(&f, true, false);
     let calls = f.calls().len();
-    let decides = building::decide(&f.config).unwrap();
+    let decides = building::decide(&f.config, PATIENCE).unwrap();
     let build = Running::build_pending(&f);
     // It has looked at everything by then, and waits for its turn.
     wait_for(&f.config.state_directory.join("update/ahead")).await;
     choose(&f, false, false);
+    // Longer than root's program would wait for it: a build has the time.
+    std::thread::sleep(Duration::from_millis(1500));
     drop(decides);
     build.ends().await;
     assert_eq!(f.calls().len(), calls, "a build was begun");
@@ -206,7 +208,7 @@ async fn a_build_and_who_turns_it_off_do_not_miss_each_other() {
 
     // A build begins while somebody is about to turn it off: then they are warned.
     choose(&f, true, false);
-    let decides = building::decide(&f.config).unwrap();
+    let decides = building::decide(&f.config, PATIENCE).unwrap();
     let answer = std::thread::scope(|scope| {
         let asked = scope.spawn(|| set(&f, OFF, StopWarning::NotShown));
         std::thread::sleep(Duration::from_millis(200));
