@@ -15,7 +15,7 @@ use crate::model::{SelectionKind, VpnSelector};
 const DEFAULT_TIMEOUT_SECS: u64 = 45;
 const MAX_TIMEOUT_SECS: u64 = 300;
 
-/// With neither it is the only active VPN.
+/// With neither it is the first active VPN.
 pub(crate) fn selector(params: VpnSelectParams) -> VpnSelector {
     VpnSelector {
         uuid: nonempty(params.uuid),

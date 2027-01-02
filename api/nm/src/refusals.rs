@@ -49,13 +49,9 @@ pub enum Problem {
         requested: WifiBand,
         available: Vec<WifiBand>,
     },
-    /// There is more than one, and the caller did not say which.
-    Ambiguous,
     /// The profile is saved with the change, and the connection that is active goes on
     /// without it.
     SavedNotApplied,
-    /// The secrets of this profile cannot be read, so it cannot be shared or shown.
-    Unreadable,
 }
 
 /// How an operation ended that did not do what it was begun for.

@@ -490,11 +490,9 @@ impl Why for Problem {
             Self::NoSuchBand { requested, .. } => {
                 return format!("The network is not there on {}.", band(*requested));
             }
-            Self::Ambiguous => "There is more than one. Say which.",
             Self::SavedNotApplied => {
                 "It is saved, and the connection that is active goes on without it."
             }
-            Self::Unreadable => "The password cannot be read.",
         };
         words.to_owned()
     }
