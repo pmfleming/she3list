@@ -13,6 +13,7 @@ const USAGE: &str = "Usage: storage-daemon [daemon|scan]
   scan    has the running daemon measure, and prints what it found";
 
 fn main() -> Result<()> {
+    shelllist_daemon_tokio::take_notify_socket();
     let mut words = std::env::args().skip(1);
     let command = words.next();
     if words.next().is_some() {

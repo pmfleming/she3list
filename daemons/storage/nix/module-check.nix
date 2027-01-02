@@ -40,7 +40,11 @@ assert daemon.partOf == [ "graphical-session.target" ];
 assert daemon.unitConfig.ConditionUser == "owner";
 assert daemon.unitConfig.StartLimitIntervalSec == 0;
 assert daemon.serviceConfig.Restart == "on-failure";
+assert daemon.serviceConfig.RestartSec == 2;
 assert daemon.serviceConfig.RestartSteps == 4;
+assert daemon.serviceConfig.RestartMaxDelaySec == 30;
+# It hears when the daemon has run well for a minute, and waits for 2 seconds again.
+assert daemon.serviceConfig.NotifyAccess == "main";
 assert !(daemon.serviceConfig ? BusName);
 # No switch stops it, perhaps in the middle of a cleanup.
 assert !daemon.restartIfChanged && !daemon.stopIfChanged;

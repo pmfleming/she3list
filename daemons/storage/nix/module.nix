@@ -77,6 +77,9 @@ in
         RestartSec = 2;
         RestartSteps = 4;
         RestartMaxDelaySec = 30;
+        # The daemon says when it has run well for a minute, and the waits begin again at 2
+        # seconds.
+        NotifyAccess = "main";
         # When it is stopped it ends its work. If the session ends, and the owner
         # has switched that on, it then cleans for up to 45 seconds.
         TimeoutStopSec = "60s";

@@ -79,7 +79,8 @@ ends. No answer is a no too. A stop in the middle of a cleanup ends that one and
 
 Nothing takes longer than 40 minutes (the thorough inventory) or 25 (anything else). What does
 not end even then, because the disk does not answer, ends the daemon with an error, and the
-unit starts it again.
+unit starts it again. How long the unit waits before that, and when it begins anew with the
+shortest wait, is [the same for every daemon](../README.md#when-a-daemon-ends-with-an-error).
 
 ## How something is removed
 
@@ -246,6 +247,7 @@ something has to be old. `src/clean/tests/guards.rs` changes the disk at every s
 that is going on; what it mounts is in a mount namespace of its own, and where that is not
 allowed, as in the sandbox of Nix, it says so and leaves that part out. `tests/session.rs` runs
 the real daemon over its socket, with a made-up systemd on a bus of its own (`dbus-daemon`).
+`tests/healthy_minute.rs` is what the daemon says to systemd, and that Git does not get the address.
 `nix/module-check.nix` holds the units to what is said here. `nix/session-end-check.nix` boots a
 virtual machine with the real unit: a person's cleanup of a cold cache goes through whole and
 without an error, also on a full disk, and the real systemd says what is the end of a session and
