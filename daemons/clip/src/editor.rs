@@ -13,18 +13,34 @@ pub struct ImageEditorCommand {
 }
 
 impl ImageEditorCommand {
-    /// One argument on each line, and none that is empty at the end.
+    /// One argument on each line, the program first. No line is empty, as nobody could tell
+    /// whether an argument without a letter is meant. Why it is refused is for whoever set it.
     pub fn from_lines(value: &str) -> Result<Self, String> {
-        Self::new(value.lines().map(str::to_owned).collect())
-    }
-
-    fn new(argv: Vec<String>) -> Result<Self, String> {
-        if argv.first().is_none_or(String::is_empty) {
-            return Err("command must name an executable".into());
+        if value.trim_start().starts_with('[') {
+            return Err("it is one argument a line now, and no list in brackets".into());
+        }
+        let argv: Vec<String> = value.lines().map(str::to_owned).collect();
+        if argv.is_empty() {
+            return Err("it must name a program on its first line".into());
+        }
+        for (argument, line) in argv.iter().zip(1..) {
+            let trimmed = argument.trim();
+            if trimmed.is_empty() {
+                return Err(format!(
+                    "line {line} is empty, and each line is an argument"
+                ));
+            }
+            // Another argument may have them on purpose.
+            let literal = line == 1 || [INPUT_PLACEHOLDER, OUTPUT_PLACEHOLDER].contains(&trimmed);
+            if literal && trimmed != argument {
+                return Err(format!(
+                    "line {line} has blanks before or after {trimmed:?}"
+                ));
+            }
         }
         for required in [INPUT_PLACEHOLDER, OUTPUT_PLACEHOLDER] {
             if !argv.iter().skip(1).any(|argument| argument == required) {
-                return Err(format!("command is missing the {required} argument"));
+                return Err(format!("no line after the first one is {required}"));
             }
         }
         Ok(Self { argv })
@@ -107,6 +123,37 @@ impl Drop for EditorProcessGroup {
 #[cfg(test)]
 mod tests {
     use super::ImageEditorCommand;
+
+    #[test]
+    fn a_setting_that_is_not_an_argument_a_line_is_refused_by_the_line() {
+        for (setting, said) in [
+            ("editor\n\n{input}\n{output}", "line 2 is empty"),
+            ("editor\n{input}\n{output}\n\n", "line 4 is empty"),
+            ("\neditor\n{input}\n{output}", "line 1 is empty"),
+            ("editor\n{input}\n{output}\n \t", "line 4 is empty"),
+            (" \n{input}\n{output}", "line 1 is empty"),
+            ("editor \n{input}\n{output}", "line 1 has blanks"),
+            ("\teditor\n{input}\n{output}", "line 1 has blanks"),
+            ("editor\n{input} \n{output}", "line 2 has blanks"),
+            (
+                r#"["editor", "{input}", "{output}"]"#,
+                "one argument a line now",
+            ),
+            (" [\n\"editor\"\n]", "one argument a line now"),
+            ("editor\n{output}", "{input}"),
+        ] {
+            let refused = ImageEditorCommand::from_lines(setting).unwrap_err();
+            assert!(refused.contains(said), "{setting:?}: {refused}");
+        }
+        // The line that the last one ends with is none of its own, and an argument may be
+        // anything that says something.
+        for setting in [
+            "editor\n{input}\n{output}\n",
+            "editor\n{input}\n{output}\n-t\n, ",
+        ] {
+            ImageEditorCommand::from_lines(setting).unwrap();
+        }
+    }
 
     #[tokio::test]
     async fn editor_requires_placeholders_and_passes_paths_literally_to_the_process() {
