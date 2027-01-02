@@ -1,28 +1,21 @@
 //! Made-up messages for tests.
-use nm_api::{
-    events::{About, Attempt, ConnectEvent, ConnectFailed, Event},
-    model::{ConnectPhase, ConnectTargetIdentity, NetworkEntry, NetworkHealthEvent, WifiStatus},
-    replies::NetworksReply,
-};
-use serde::Serialize;
-use serde_json::Value;
+use nm_api::clock::Revision;
+use nm_api::events::{Attempt, ConnectFailed, ConnectProgress, ConnectStep, HealthNews};
+use nm_api::examples;
+use nm_api::model::{ConnectPhase, NetworkEntry, NetworkHealthEvent, WifiStatus};
+use nm_api::refusals::{Failure, Problem};
+use nm_api::replies::NetworksReply;
+use shelllist_daemon_core::socket::Refused;
 
-use crate::contract::shelllist_contract_fixture;
 use crate::model::{
-    ConnectEnginePath, ConnectResult, ConnectResultExt, ConnectTargetIdentityExt,
-    NetworkSnapshotMetadata, NetworkSnapshotMetadataExt, NetworkSnapshotSource,
-    example_connect_target,
+    ConnectEnginePath, ConnectResult, ConnectResultExt, NetworkSnapshotMetadata,
+    NetworkSnapshotMetadataExt, NetworkSnapshotSource,
 };
-
-/// What a frontend reads.
-pub(crate) fn as_json(value: &impl Serialize) -> Value {
-    serde_json::to_value(value).expect("serializable message")
-}
 
 pub(crate) fn wifi_status(active: bool) -> WifiStatus {
     WifiStatus {
         active,
-        ..shelllist_contract_fixture().status
+        ..examples::status()
     }
 }
 
@@ -33,7 +26,7 @@ pub(crate) fn wifi_status_at(access_point: &str) -> WifiStatus {
 }
 
 pub(crate) fn network(key: &str, strength: u8) -> NetworkEntry {
-    let mut network = shelllist_contract_fixture().network;
+    let mut network = examples::network();
     network.key = key.into();
     network.access_point.strength = strength;
     network
@@ -46,55 +39,48 @@ pub(crate) fn networks(networks: Vec<NetworkEntry>) -> NetworksReply {
     }
 }
 
-fn target() -> ConnectTargetIdentity {
-    ConnectTargetIdentity::from_target(&example_connect_target(false), None)
+pub(crate) fn connect_begun() -> ConnectProgress {
+    ConnectProgress {
+        revision: Revision::FIRST,
+        target: examples::target(),
+        step: ConnectStep::Accepted,
+    }
 }
 
-pub(crate) fn connect_progress(request_id: &str) -> Event {
-    let data = ConnectEvent::Progress {
+pub(crate) fn connect_verifying() -> ConnectStep {
+    ConnectStep::Connecting {
         phase: ConnectPhase::Verifying,
-        target: target(),
-        message: "Verifying Wi-Fi activation".into(),
         candidate: None,
         previous_reason: None,
-    };
-    Event::new(About::Request(request_id.into()), data)
+    }
 }
 
 /// A connect that worked and leads to a sign-in page.
-pub(crate) fn connect_succeeded(request_id: &str) -> Event {
+pub(crate) fn connect_succeeded() -> ConnectStep {
     let mut result =
         ConnectResult::connected("Example", "connected", ConnectEnginePath::Dbus, None);
     result.suggest_open_portal = true;
-    let data = ConnectEvent::Succeeded {
-        phase: ConnectPhase::Connected,
-        target: target(),
-        result: Box::new(result),
-    };
-    Event::new(About::Request(request_id.into()), data)
+    ConnectStep::Connected(Box::new(result))
 }
 
 /// A connect that failed before NetworkManager was asked.
-pub(crate) fn connect_failed(request_id: &str) -> Event {
-    let failure =
-        crate::error::DomainError::validation(crate::error::ErrorOperation::Connect, "bad target");
-    let report = crate::error::ErrorReport::from_error(
-        &failure.into(),
-        crate::error::ErrorOperation::Connect,
-    );
-    let data = ConnectEvent::Failed(Box::new(ConnectFailed {
-        phase: ConnectPhase::Failed,
-        target: target(),
+pub(crate) fn connect_failed() -> ConnectStep {
+    ConnectStep::Failed(Box::new(ConnectFailed {
         reason: None,
-        failure: report.failure(),
+        failure: Failure {
+            why: Refused::Said(Problem::NotFound),
+            reason: None,
+        },
         attempt: Attempt::NotTried {
             recovery_prompt: None,
         },
-    }));
-    Event::new(About::Request(request_id.into()), data)
+    }))
 }
 
 /// A device that lost its connection, which a person is told.
 pub(crate) fn failed_health() -> NetworkHealthEvent {
-    crate::contract::failed_device()
+    match examples::health() {
+        HealthNews::Changed(event) => *event,
+        HealthNews::Listening => unreachable!("the example is a change"),
+    }
 }

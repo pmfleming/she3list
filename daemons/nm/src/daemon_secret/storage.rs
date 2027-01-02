@@ -10,7 +10,11 @@ use anyhow::{Result, ensure};
 use zbus::Proxy;
 use zbus::{OwnedObjectPath, OwnedVariant};
 
-use super::{ConnectionSettings, PendingSecretRequest, SecretPersistenceOutcome, persistence};
+use nm_api::refusals::NotDelivered;
+
+use super::{
+    ConnectionSettings, PendingSecretRequest, SecretPersistenceOutcome, SecretValues, persistence,
+};
 use crate::network_credentials::{self as schema, AGENT_OWNED, NOT_SAVED};
 use crate::variant::owned_value;
 
@@ -51,10 +55,10 @@ impl Policy {
         }
         Ok(policy)
     }
-    pub(super) fn rejection(&self, save: bool) -> Option<&'static str> {
+    pub(super) fn rejection(&self, save: bool) -> Option<NotDelivered> {
         match (save, self.persistent.is_empty(), self.migration_required) {
-            (false, false, _) => Some("temporary-activation-required"),
-            (true, _, true) => Some("networkmanager-migration-required"),
+            (false, false, _) => Some(NotDelivered::SaveRequired),
+            (true, _, true) => Some(NotDelivered::MigrationRequired),
             _ => None,
         }
     }
@@ -166,7 +170,7 @@ fn capture(request: &PendingSecretRequest, supplied: &ConnectionSettings) -> Res
 pub(super) fn prepare(
     request: &Arc<PendingSecretRequest>,
     settings: &ConnectionSettings,
-    mut values: HashMap<String, String>,
+    mut values: SecretValues,
 ) -> persistence::Save {
     values.retain(|key, _| request.policy.persistent.contains(key));
     // Only public properties are queried while NM awaits our callback. Even a
@@ -213,7 +217,7 @@ fn await_activation(
 fn confirm(
     request: &PendingSecretRequest,
     context: &Context,
-    values: &HashMap<String, String>,
+    values: &SecretValues,
     cancelled: &AtomicBool,
 ) -> Result<()> {
     // State was ACTIVATING when captured and is now ACTIVATED: NM has consumed
@@ -257,7 +261,8 @@ fn confirm(
     );
     for (key, value) in values {
         ensure!(
-            schema::text(&stored, &request.setting_name, key).as_deref() == Some(value.as_str()),
+            schema::text(&stored, &request.setting_name, key).as_deref()
+                == Some(value.reveal_secret().as_str()),
             "credential changed or was not retained by NetworkManager"
         );
     }
@@ -319,7 +324,7 @@ mod confirmation_tests;
 
 #[cfg(test)]
 mod tests {
-    use super::Policy;
+    use super::{NotDelivered, Policy};
     use crate::network_credentials::secret_keys_for;
     use crate::variant::{ConnectionSettings, value_map};
     use anyhow::Result;
@@ -375,11 +380,11 @@ mod tests {
                 assert_eq!(policy.migration_required, migration);
                 assert_eq!(
                     policy.rejection(false),
-                    (mixed || pin_persistent).then_some("temporary-activation-required")
+                    (mixed || pin_persistent).then_some(NotDelivered::SaveRequired)
                 );
                 assert_eq!(
                     policy.rejection(true),
-                    migration.then_some("networkmanager-migration-required")
+                    migration.then_some(NotDelivered::MigrationRequired)
                 );
             }
             let wps = ConnectionSettings::from([(

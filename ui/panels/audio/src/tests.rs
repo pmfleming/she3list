@@ -976,9 +976,95 @@ fn escape_gives_the_level_back() {
     desk.keys("escape").wait(200);
     assert_eq!((desk.open_field(), desk.levels()), (None, vec![85]));
     assert_eq!(desk.level(SPEAKER), Some(85));
-    // Tab does the same.
-    desk.keys("alt-t down").wait(200).keys("tab").wait(200);
-    assert_eq!(desk.levels(), [80, 85]);
+}
+
+/// Tab and Shift Tab keep the level, as Enter does, and go on to another field. Only Escape
+/// gives the old one back.
+#[test]
+fn tab_keeps_the_level_and_goes_on() {
+    for key in ["tab", "shift-tab"] {
+        let mut desk = Desk::open();
+        desk.keys("alt-t down").wait(200).keys(key).wait(200);
+        assert_eq!(desk.levels(), [80], "{key}");
+        assert_eq!(desk.level(SPEAKER), Some(80));
+        assert_ne!(desk.look(|it| it.engine().field_id()), Some(LEVEL), "{key}");
+        // What is much louder is asked for, and so is a level that was typed.
+        for (keys, level) in [("home", 0), ("end", 100), ("4 2", 42)] {
+            let mut desk = Desk::open();
+            desk.keys("alt-t").keys(keys).wait(200);
+            desk.levels();
+            desk.keys(key).wait(200);
+            assert_eq!(desk.level(SPEAKER), Some(level), "{keys}, {key}");
+        }
+    }
+    // Nobody has moved it: nothing is asked for.
+    let mut desk = Desk::open();
+    desk.keys("alt-t tab").wait(200);
+    assert_eq!(desk.asked(), []);
+}
+
+/// Tab past a goal or past the programs still does nothing: that would send a program
+/// somewhere, or open the page of one.
+#[test]
+fn tab_past_a_goal_sends_nothing() {
+    let mut desk = Desk::open();
+    desk.choose("Burrow").keys("alt-e down");
+    assert_eq!(desk.open_field(), Some(ROUTE));
+    desk.keys("tab").wait(200);
+    assert_eq!(desk.asked(), []);
+    // A program that the marker is on: Enter would open its page.
+    for key in ["tab", "shift-tab"] {
+        let mut desk = Desk::open();
+        desk.keys("right tab tab enter down down");
+        assert_eq!(desk.open_field(), Some(PLAYS));
+        let (chosen, look) = desk.look(|it| (it.panel().model.chosen, it.panel().model.look));
+        assert!(look.is_some(), "a program is marked");
+        desk.keys(key).wait(200);
+        let now = desk.look(|it| (it.panel().model.chosen, it.panel().model.look));
+        assert_eq!((now, desk.asked()), ((chosen, None), vec![]), "{key}");
+        assert_ne!(desk.open_field(), Some(PLAYS), "{key}");
+    }
+}
+
+/// The pointer still holds a goal, a program or the waves when a key saves what is in the
+/// hand, gives it up, or goes on. What the pointer does then is not for them any more.
+#[test]
+fn a_hand_that_goes_on_after_enter_moves_nothing() {
+    let at = |desk: &mut Desk, field: FieldId, (x, y): (f32, f32)| {
+        let picture = desk.bounds(&format!("track-{}", field.0)).unwrap().origin;
+        (f32::from(picture.x) + x, f32::from(picture.y) + y)
+    };
+    for key in ["enter", "tab", "shift-tab", "escape"] {
+        let mut desk = Desk::open();
+        desk.choose("Tidewater").keys("right");
+        desk.pull(ROUTE, seat(4, 2), seat(4, 2), false);
+        assert!(desk.look(|it| it.panel().model.aim.is_some()));
+        desk.keys(key).wait(1000);
+        let asked = desk.asked();
+        assert_eq!(asked.len(), usize::from(key == "enter"), "{key}");
+        let to = at(&mut desk, ROUTE, seat(4, 1));
+        desk.drags(to);
+        assert!(desk.look(|it| it.panel().model.aim.is_none()), "{key}");
+        desk.drops(to).wait(1000);
+        assert_eq!(desk.asked(), [], "{key}");
+
+        let mut desk = Desk::open();
+        desk.keys("right");
+        let (from, to, more) = (desk.wave(85), desk.wave(60), desk.wave(30));
+        desk.pull(LEVEL, from, to, false)
+            .wait(300)
+            .keys(key)
+            .wait(300);
+        desk.asked();
+        let level = desk.level(SPEAKER);
+        let more = at(&mut desk, LEVEL, more);
+        desk.drags(more).wait(300).drops(more).wait(300);
+        assert_eq!(
+            (desk.asked(), desk.level(SPEAKER)),
+            (vec![], level),
+            "{key}"
+        );
+    }
 }
 
 /// The engine hears of a moved level before the panel draws over what is open. Else it would
@@ -1335,9 +1421,11 @@ fn a_click_far_away_waits_for_another_one() {
     desk.press(LEVEL, to).wait(300);
     assert_eq!((desk.levels(), desk.level(SPEAKER)), (vec![90], Some(90)));
     assert_eq!(desk.open_field(), None);
-    let (mut desk, _) = clicked();
-    desk.keys("enter").wait(300);
-    assert_eq!((desk.levels(), desk.level(SPEAKER)), (vec![90], Some(90)));
+    for key in ["enter", "tab", "shift-tab"] {
+        let (mut desk, _) = clicked();
+        desk.keys(key).wait(300);
+        assert_eq!((desk.levels(), desk.level(SPEAKER)), (vec![90], Some(90)));
+    }
     let (mut desk, _) = clicked();
     desk.keys("escape").wait(300);
     assert_eq!((desk.asked(), desk.open_field()), (vec![], None));

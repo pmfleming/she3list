@@ -2,9 +2,11 @@ use super::{
     ConnectionSettings, profile_ip_settings, profile_secret_spec, profile_secret_values,
     setting_text, update_profile_secrets, validate_profile_update, wifi_settings_need_secret_agent,
 };
+use crate::auth::Credentials;
 use crate::model::{TargetIpAddress, TargetIpSettings, WepKeyTypeExt, WifiProfileUpdate};
 use crate::nm::ip_settings::replace as replace_ip_settings;
 use crate::variant::{owned_value, setting, value_map};
+use shelllist_daemon_core::socket::Secret;
 use std::collections::BTreeMap;
 
 #[test]
@@ -159,7 +161,7 @@ fn profile_secrets_use_the_security_specific_section_key_and_validation() -> any
             "wpa-psk",
             WepKeyType::Key,
             "psk",
-            "secrets.psk",
+            "settings.secrets",
             "WPA-PSK password must be 8-63 characters, or 64 hexadecimal characters",
             vec![
                 ("x".repeat(7), false),
@@ -176,7 +178,7 @@ fn profile_secrets_use_the_security_specific_section_key_and_validation() -> any
             "wep",
             WepKeyType::Key,
             "wep-key0",
-            "secrets",
+            "settings.secrets",
             "WEP key must be 5 or 13 ASCII characters, or 10 or 26 hexadecimal characters",
             vec![
                 ("x".repeat(4), false),
@@ -192,7 +194,7 @@ fn profile_secrets_use_the_security_specific_section_key_and_validation() -> any
             "wep",
             WepKeyType::Phrase,
             "wep-key0",
-            "secrets",
+            "settings.secrets",
             "WEP passphrase must be 8-64 characters",
             vec![
                 ("x".repeat(7), false),
@@ -207,8 +209,11 @@ fn profile_secrets_use_the_security_specific_section_key_and_validation() -> any
             target.key_mgmt = Some(management.into());
             let activation = crate::nm::wifi_settings::hidden_wifi_connection_settings(
                 &target,
-                Some(&password),
-                Some(kind),
+                &Credentials {
+                    password: Some(Secret::new(password.clone())),
+                    wep_key_type: Some(kind),
+                    ..Default::default()
+                },
             )
             .map(|_| ());
             let mut settings = wifi_settings("Example", "802-11-wireless")?;
@@ -230,7 +235,7 @@ fn profile_secrets_use_the_security_specific_section_key_and_validation() -> any
             let edit = update_profile_secrets(
                 &mut settings,
                 &WifiProfileUpdate {
-                    secrets: BTreeMap::from([(key.into(), password)]),
+                    secrets: BTreeMap::from([(key.into(), Secret::new(password))]),
                     ..Default::default()
                 },
             );
@@ -240,11 +245,11 @@ fn profile_secrets_use_the_security_specific_section_key_and_validation() -> any
             ] {
                 assert_eq!(result.is_ok(), valid, "{management} {kind:?} {operation:?}");
                 if let Err(error) = result {
-                    let report = ErrorReport::from_error(&error, ErrorOperation::Unknown);
+                    let report = ErrorReport::from_error(&error, ErrorOperation::Initialize);
                     assert_eq!(report.code, ErrorCode::ValidationError);
                     assert_eq!(report.operation, operation);
                     assert_eq!(report.message, message);
-                    assert_eq!(report.details["field"], field);
+                    assert_eq!(report.field(), Some(field));
                 }
             }
         }
@@ -295,21 +300,28 @@ fn profile_secrets_use_the_security_specific_section_key_and_validation() -> any
             value_map([(key, "old-password".into()), ("pin", "1234".into())])?,
         )]);
         let values = profile_secret_values(&settings, Some(&readable), &spec);
-        assert_eq!(values.get(key).map(String::as_str), Some("old-password"));
+        assert_eq!(
+            values.get(key).map(|it| it.reveal_secret().as_str()),
+            Some("old-password")
+        );
         let mut update = WifiProfileUpdate {
-            password: Some(password.into()),
+            password: Some(Secret::new(password.into())),
             ..Default::default()
         };
         if management == "wpa-eap" {
-            assert_eq!(values.get("pin").map(String::as_str), Some("1234"));
+            assert_eq!(
+                values.get("pin").map(|it| it.reveal_secret().as_str()),
+                Some("1234")
+            );
             assert!(wifi_settings_need_secret_agent(
                 &settings,
                 Some(&readable),
                 None
             ));
-            update
-                .secrets
-                .insert("private-key-password".into(), "private-secret".into());
+            update.secrets.insert(
+                "private-key-password".into(),
+                Secret::new("private-secret".into()),
+            );
         }
         update_profile_secrets(&mut settings, &update)?;
         assert_eq!(
@@ -326,10 +338,10 @@ fn profile_secrets_use_the_security_specific_section_key_and_validation() -> any
                 Some(0)
             );
         }
-        update.secrets = BTreeMap::from([(foreign_key.into(), "1234".into())]);
+        update.secrets = BTreeMap::from([(foreign_key.into(), Secret::new("1234".into()))]);
         assert!(update_profile_secrets(&mut settings, &update).is_err());
         if management == "none" {
-            update.secrets = BTreeMap::from([("wep-key0".into(), "bad".into())]);
+            update.secrets = BTreeMap::from([("wep-key0".into(), Secret::new("bad".into()))]);
             assert!(update_profile_secrets(&mut settings, &update).is_err());
             for (index, expected) in [
                 (u32::MAX, "wep-key3"),

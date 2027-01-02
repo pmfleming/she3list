@@ -1,4 +1,8 @@
 mod merge;
+#[expect(
+    clippy::disallowed_methods,
+    reason = "what is kept between two starts is JSON in files that only this daemon reads, until it is in the store (job 12)"
+)]
 mod storage;
 
 use crate::model::{

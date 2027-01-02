@@ -6,11 +6,7 @@ const DAEMON: &str = env!("CARGO_BIN_EXE_nm-daemon");
 
 #[test]
 fn a_signal_during_startup_is_kept_for_the_usual_clean_up() {
-    held_startup::a_signal_is_kept_until_startup_is_done(
-        DAEMON,
-        "nm-daemon D-Bus service started",
-        info_log,
-    );
+    held_startup::a_signal_is_kept_until_startup_is_done(DAEMON, "nm-daemon started", info_log);
 }
 
 #[test]

@@ -62,7 +62,7 @@ impl Host for Kiosk {
             text: letters(name),
             words: Vec::new(),
             kinds: Vec::new(),
-            quiet: false,
+            away: false,
             helper: false,
             allowed: true,
             leads_to: Some(MAIN),

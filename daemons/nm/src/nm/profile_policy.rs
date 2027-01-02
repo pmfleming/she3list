@@ -4,7 +4,30 @@ use anyhow::Result;
 use zbus::OwnedVariant;
 
 use super::ConnectionSettings;
-use crate::error::{DomainError, ErrorOperation};
+use crate::error::{DomainError, ErrorOperation, FieldName, Rule, field_name};
+
+/// The parameter that a key of `802-1x` comes from: of a connect, or of the update of a profile.
+fn enterprise_field(operation: ErrorOperation, key: &str) -> FieldName {
+    let update = operation == ErrorOperation::ProfileOperation;
+    match key {
+        "phase1-peaplabel" if update => {
+            field_name!("settings.advanced.enterprise.phase1_peaplabel")
+        }
+        "phase1-peaplabel" => field_name!("enterprise.phase1_peaplabel"),
+        "ca-cert" if update => field_name!("settings.advanced.enterprise.ca_cert"),
+        "ca-cert" => field_name!("enterprise.ca_cert"),
+        "client-cert" if update => field_name!("settings.advanced.enterprise.client_cert"),
+        "client-cert" => field_name!("enterprise.client_cert"),
+        "private-key" if update => field_name!("settings.advanced.enterprise.private_key"),
+        "private-key" => field_name!("enterprise.private_key"),
+        "ca-path" if update => field_name!("settings.advanced.enterprise.ca_path"),
+        "ca-path" => field_name!("enterprise.ca_path"),
+        "phase2-ca-path" if update => field_name!("settings.advanced.enterprise.phase2_ca_path"),
+        "phase2-ca-path" => field_name!("enterprise.phase2_ca_path"),
+        _ if update => field_name!("settings.advanced.enterprise"),
+        _ => field_name!("enterprise"),
+    }
+}
 
 /// PEAP label selection is a string enum, not a boolean. In particular "0"
 /// must survive unchanged; omission/empty have separate edit semantics.
@@ -12,11 +35,13 @@ pub(super) fn validate_peaplabel(value: Option<&str>, operation: ErrorOperation)
     if matches!(value, None | Some("" | "0" | "1")) {
         return Ok(());
     }
-    Err(
-        DomainError::validation(operation, "phase1_peaplabel must be empty, 0, or 1")
-            .with_detail("field", "802-1x.phase1-peaplabel")
-            .into(),
+    Err(DomainError::validation(
+        operation,
+        enterprise_field(operation, "phase1-peaplabel"),
+        Rule::Form,
+        "phase1_peaplabel must be empty, 0, or 1",
     )
+    .into())
 }
 
 /// NM's certificate/key properties use `ay`, not D-Bus strings. URI references
@@ -37,9 +62,10 @@ pub(super) fn set_certificate_reference(
     if value.contains('\0') || !(value.starts_with("file://") || value.starts_with("pkcs11:")) {
         return Err(DomainError::validation(
             operation,
+            enterprise_field(operation, key),
+            Rule::Form,
             "certificate references must be a file:// or pkcs11: URI without embedded NULs",
         )
-        .with_detail("field", format!("802-1x.{key}"))
         .into());
     }
     let mut bytes = value.as_bytes().to_vec();
@@ -75,9 +101,16 @@ pub(super) fn validate_private_ca_paths(
             // system-ca-certs only overrides these directories on NM builds
             // whose compiled-in CA store is a directory, not a bundle file.
             // Requiring explicit clears is portable and does not guess trust.
-            return Err(DomainError::validation(operation, format!(
+            // Whether a saved profile is private is no parameter of its update.
+            let rule = match operation {
+                ErrorOperation::ProfileOperation => Rule::Form,
+                _ => Rule::Against {
+                    other: field_name!("target.private"),
+                },
+            };
+            return Err(DomainError::validation(operation, enterprise_field(operation, key), rule, format!(
                 "802-1x.{key} is not supported for private connections; clear the CA directory and use ca-cert/phase2-ca-cert or system-ca-certs instead"
-            )).with_detail("field", format!("802-1x.{key}")).into());
+            )).into());
         }
     }
     Ok(())

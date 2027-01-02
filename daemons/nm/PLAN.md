@@ -1,8 +1,8 @@
-# nm-daemon current state and migration plan
+# nm-daemon: what it is for, and what is open
 
-Goal: `nm-daemon` is a local JSON/JSONL NetworkManager adapter and user D-Bus service for Shelllist and any future GUI/TUI clients. `nm-daemon` is the current project, Rust package, binary, Nix package, and repository name; the JSON envelope protocol remains `nm-api` version 1 for compatibility. Shelllist owns UI, prompting, presentation, and user flows. `nm-daemon` owns NetworkManager behavior and the stable machine protocol.
+Goal: `nm-daemon` does what NetworkManager is needed for, for Shelllist and for any other program of ours, as types over its socket. Shelllist owns UI, prompting, presentation, and user flows. `nm-daemon` owns NetworkManager behavior and the rules for it.
 
-This is scratch-your-own-itch software: the API may grow from Wi-Fi into broader NetworkManager surfaces as needed.
+This is scratch-your-own-itch software: it may grow from Wi-Fi into broader NetworkManager surfaces as needed.
 
 ## Scope boundary
 
@@ -13,7 +13,6 @@ This is scratch-your-own-itch software: the API may grow from Wi-Fi into broader
 - Saved-profile listing and mutation.
 - Connectivity/portal state.
 - Runtime caches under `$XDG_RUNTIME_DIR/nm-daemon` and bounded connection history under `$XDG_STATE_HOME/nm-daemon`.
-- Structured JSON/JSONL protocol responses.
 - Typed validation and operation errors from every external boundary.
 - Debug/parity probes against `nmcli` where useful.
 
@@ -23,163 +22,37 @@ Shelllist owns interface behavior:
 - List/detail rendering.
 - Keyboard/mouse flow.
 - Captive-portal browser UX.
-- Deciding which API action to run from user intent.
+- Deciding which method to call from user intent.
+- The words: a refusal is a type, and the shell writes the sentence.
 
-## Protocol direction
+## Where the messages are
 
-Stable frontend-facing output is JSON-only. Stream output remains JSON Lines. Human TSV/plain output is removed from the supported surface.
+The types of `api/nm` are the messages, and the only list of them: methods, streams, parameters, results, states and refusals. [What the daemon does on its socket](docs/socket.md) says what comes of each, and the [commands](docs/socket.md#commands) what a person can do in a terminal. The commands print text for people; no program reads it.
 
-Every stable response uses the v1 envelope:
+Not coming back:
 
-```json
-{
-  "protocol": "nm-api",
-  "version": 1,
-  "ok": true,
-  "data": {}
-}
-```
+- lines of JSON, an interface on the session bus, and `--json`;
+- a password as an argument;
+- output of a command as an interface for programs.
 
-Failures use the same envelope shape with typed errors:
+## What is the same everywhere
 
-```json
-{
-  "protocol": "nm-api",
-  "version": 1,
-  "ok": false,
-  "error": {
-    "code": "validation-error",
-    "message": "...",
-    "details": {}
-  },
-  "data": {}
-}
-```
-
-Shelllist must check `protocol == "nm-api"` and `version == 1` before relying on fields.
-
-## Stable v1 surfaces during migration
-
-The user D-Bus service is the canonical transport for the methods it exposes. The CLI remains a compatibility and recovery adapter; compatible status, connectivity, networks, disconnect, and profile commands try D-Bus first and fall back to the same in-process application services. Stable CLI operations remain grouped by API surface:
-
-```bash
-nm-daemon wifi networks [--cached] [--refresh-cache] [--refresh-timeout <seconds>]
-nm-daemon wifi scan [--cache] [--quiet] [--strict] [--timeout <seconds>] [--ifname <iface>] [--ssid <ssid>...]
-nm-daemon wifi connect <ssid> [--password-stdin] [--bssid <bssid>] [--hidden] [--key-mgmt <hint>] [--wep-key-type key|phrase]
-nm-daemon wifi connect-target [--wep-key-type key|phrase] < request.json
-nm-daemon wifi saved
-nm-daemon wifi profile delete <path>
-nm-daemon wifi profile autoconnect <path> true|false
-nm-daemon wifi profile mac-randomization <path> true|false
-nm-daemon wifi profile share <path>
-nm-daemon wifi profile send-hostname <path> true|false
-nm-daemon wifi status
-nm-daemon wifi disconnect
-nm-daemon network connectivity
-nm-daemon network status
-nm-daemon network devices
-nm-daemon network connections
-nm-daemon network inventory
-nm-daemon network activate --uuid <uuid> | --path <path> [--device <iface-or-path>]
-nm-daemon network deactivate --path <active-path> | --uuid <uuid>
-nm-daemon hotspot capabilities
-nm-daemon hotspot status
-nm-daemon hotspot start [--ssid <ssid>] [--passphrase-stdin] [--security wpa-psk|sae] [--band auto|2.4|5|6] [--channel <n>] [--hidden] [--device <iface-or-path>]
-nm-daemon hotspot stop
-nm-daemon vpn list
-nm-daemon vpn status
-nm-daemon vpn connect --uuid <uuid> | --path <path> [--timeout <seconds>]
-nm-daemon vpn disconnect [--uuid <uuid>] [--path <path>]
-```
-
-Debug and unstable surfaces:
-
-- `debug diagnose`, `debug contract-fixture`, and `debug contract-fixtures` are unstable/debug surfaces.
-- `debug diagnose --json` remains available for local parity inspection.
-
-Removed from the supported frontend API:
-
-- TSV/plain output.
-- `active` printing only the SSID.
-- `--password <secret>` argv transport.
-- Human-oriented command behavior.
-
-## Stable Shelllist fields
-
-These fields are considered frontend contract fields once emitted in v1 fixtures:
-
-- Network/AP identity: opaque network `key`, `ssid`, `ssid_bytes`, `ssid_hex`, `path`, `bssid`.
-- Device identity: `device_path`, `device_iface`.
-- Grouping: `access_points`.
-- Saved profiles: `primary_profile`, `profiles`, profile `path`, `id`, `autoconnect`, `privacy`.
-- Capabilities: `can_connect`, `can_connect_now`, `can_connect_with_password`, `needs_password`, `can_connect_with_credentials`, `needs_credentials`, `supported_auth`, `unsupported_reason`.
-- Auth descriptors: `auth.kind`, `auth.key_management`, `auth.required_fields`, `auth.optional_fields`, `auth.note`.
-- Status: `active`, `access_point`, `network`, `profile`, `connectivity`, `ip4` (including active DHCP lease metadata), `wireless`, `metered`, `active_since_ms`.
-- Results: `result.status`, `result.message`, typed failure `reason`, connect engine `path`, `connectivity`, `suggest_open_portal`.
-
-## Typed frontend error codes
-
-Use these codes at the Shelllist boundary:
-
-- `validation-error`
-- `networkmanager-unavailable`
-- `conflict`
-- `authorization-required`
-- `not-found`
-- `timeout`
-- `cancelled`
-- `secret-required`
-- `wrong-password`
-- `password-unavailable`
-- `unsupported-auth`
-- `dhcp-failed`
-- `activation-failed`
-- `subprocess-failed`
-- `internal-error`
-- `unknown` only for genuinely unclassified failures
-
-Each error's `details` object also carries `operation` and `source`. Connect result payloads use the narrower typed `reason` set and do not invent separate envelope codes for credentials or disconnect failures.
-
-## Fixture/schema status
-
-The combined contract fixture is enveloped as `data.fixture` from:
-
-```bash
-nm-daemon debug contract-fixture
-```
-
-Per-method fixture payloads are emitted as `data.fixtures` from:
-
-```bash
-nm-daemon debug contract-fixtures
-```
-
-The fixture map covers every registered method family and every declared operation-event name, including:
-
-- saved/password/enterprise network readiness;
-- active/inactive status and full connectivity;
-- connect success/failure plus all connect stream events;
-- all scan stream events;
-- disconnect;
-- profile details/update/reveal-secret/forget/share;
-- SecretAgent capabilities/provide plus requested/cancelled/persistence events.
-
-Fixtures are built through production constructors, serialized through the real compatibility boundary, schema-checked, and compared with [`test_support/contract-v1.json`](./test_support/contract-v1.json). Shelllist checks should validate envelopes and contract fields before runtime.
-
-## Architecture now in place
+- A network is its exact SSID bytes, class of security and interface; its `key` is opaque.
+- What a connect needs is one of `Ready`, `NeedsPassword`, `NeedsEnterpriseCredentials` and `Unsupported`, and never a set of booleans that can contradict each other.
+- Connect results use the narrower typed reasons and do not invent others for credentials or disconnect failures.
 
 The implemented dependency direction is:
 
 ```text
-CLI / D-Bus adapters -> typed Application services -> NetworkManager, cache, command gateway
-D-Bus service        -> shared daemon runtime      -> bounded tasks and event streams
+Commands / socket handlers -> typed Application services -> NetworkManager, cache, command gateway
+Socket                     -> shared daemon runtime      -> bounded tasks and watches
 ```
 
-Connection activation is an explicit NetworkManager D-Bus state machine rather than adapter-owned branching. Protocol names and subscription behavior come from one method/stream registry. Storage mechanics, cache-domain merging, subprocess execution/parsing, and SecretAgent request tracking each have a narrow owner. See [docs/architecture.md](./docs/architecture.md) for the detailed invariants.
+Connection activation is an explicit NetworkManager D-Bus state machine rather than branching in the doors. Storage mechanics, cache-domain merging, subprocess execution/parsing, and SecretAgent request tracking each have a narrow owner. See [docs/architecture.md](./docs/architecture.md) for the detailed invariants.
 
-## Current repository status
+## How it came to be
 
-Implemented in this repository:
+This is history. Where a step speaks of the D-Bus service, `nm-daemon client`, envelopes, fixtures or the keyring, that was true then; the last step says what took their place.
 
 1. Renamed the Rust package/binary and repository target to `nm-daemon` while preserving the `nm-api` v1 JSON protocol envelope.
 2. Moved runtime/state/log paths to `$XDG_RUNTIME_DIR/nm-daemon` and `$XDG_STATE_HOME/nm-daemon`, with `NM_DAEMON_*` log env vars; the temporary `NM_API_*` fallbacks have since been removed.
@@ -242,9 +115,10 @@ Implemented in this repository:
 
 50. Added a per-saved-network casting toggle through `wifi.profile.operation` and the CLI. It defaults off and persists NetworkManager's `connection.mdns` policy, using resolve-only mode when enabled so Cast discovery does not also register the local hostname, and reports the state in saved profiles, visible-network profile matches, profile details, and capability flags.
 
+51. Moved everything onto the binary socket of the framework with the types of `api/nm`, and took away the D-Bus service, its activation, `nm-daemon client`, the lines of JSON, the registry, the fixtures and the JSON of the commands. Commands print text for people.
+
 ## Remaining open items
 
-1. Optionally add desktop UI integration for Secret Service prompts. The daemon now dismisses create/delete/unlock prompts and reports `prompt_unsupported` instead of claiming success.
-2. Run real Wi-Fi connect/cancel/SecretAgent/keyring integration tests on target machines, including OpenConnect multi-stage login and WireGuard key prompts.
-3. Optionally import OpenVPN and WireGuard configuration files; profiles are currently created with NetworkManager's own tooling.
-4. Continue reviewing complexity and test hotspots as new NetworkManager surfaces are added.
+1. Run real Wi-Fi connect/cancel/SecretAgent integration tests on target machines, including OpenConnect multi-stage login and WireGuard key prompts.
+2. Optionally import OpenVPN and WireGuard configuration files; profiles are currently created with NetworkManager's own tooling.
+3. Continue reviewing complexity and test hotspots as new NetworkManager surfaces are added.

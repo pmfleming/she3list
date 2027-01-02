@@ -1,6 +1,6 @@
 use anyhow::Result;
 
-use crate::error::{DomainError, ErrorOperation};
+use crate::error::{DomainError, ErrorOperation, Rule, field_name};
 use crate::model::{TargetProfileSettings, WifiConnectTarget};
 use crate::nm::ip_settings;
 use crate::nm::{ConnectionSettings, owned_value};
@@ -93,9 +93,10 @@ fn private_permissions(private: bool, user: Option<&str>) -> Result<Option<Vec<S
         .ok_or_else(|| {
             DomainError::validation(
                 ErrorOperation::Connect,
+                field_name!("target.private"),
+                Rule::Form,
                 "cannot create a private connection without a valid current user name",
             )
-            .with_detail("field", "private")
         })?;
     Ok(Some(vec![format!("user:{user}:")]))
 }
@@ -107,9 +108,10 @@ fn metered_code(value: &str) -> Result<u32> {
         "no" | "off" | "false" => Ok(2),
         _ => Err(DomainError::validation(
             ErrorOperation::Connect,
+            field_name!("target.profile.metered"),
+            Rule::Form,
             "profile.metered must be auto, yes, or no",
         )
-        .with_detail("field", "profile.metered")
         .with_detail("value", value)
         .into()),
     }

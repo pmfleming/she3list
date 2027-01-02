@@ -151,9 +151,10 @@ thirty words and numbers. That was the owner's wish for this panel.
 
 ### Moving the time
 
-Alt T opens the picture from anywhere, and so does taking hold of it. Enter keeps the
-moved time, and then all of the page shows that moment, on both tabs and for every
-city. Escape and Alt N give now back. It can be moved from the next minute on to 24
+Alt T opens the picture from anywhere, and so does taking hold of it. Enter, Tab and
+Shift Tab keep the moved time, and then all of the page shows that moment, on both tabs and
+for every city. Digits that are no time are not kept: the picture stays open and the line says
+why. Escape and Alt N give now back. It can be moved from the next minute on to 24
 hours ahead, but never past a change of the city's clock.
 
 | Key | On the Time tab | On the Weather tab |
@@ -318,7 +319,7 @@ are tested in `src/wave.rs`, `src/land.rs` and `ui/kit/src/chart`, without a win
 | `time.clock.sure` | No time is shown for a city after its clock has changed. | P |
 | `time.date.right` | The date and the weekday are right, on every day of four hundred years. | P |
 | `time.move.range` | The moved time lies after now, at most 24 hours ahead, and before the chosen city's clock changes. | P |
-| `time.move.enter` | Only Enter keeps a moved time. Escape and letting go bring back what was there before. | P |
+| `time.move.enter` | Only Enter, Tab and Shift Tab keep a moved time. Escape and letting go bring back what was there before. | P |
 | `time.move.same` | The moved time is one moment, whatever city or tab is shown. | P |
 | `time.move.passes` | When now reaches the moved time, the panel shows now. | P |
 | `time.move.typed` | Digits lead to the next time that it is so late in the city, or the panel says why not. | P |

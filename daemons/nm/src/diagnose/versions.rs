@@ -1,9 +1,7 @@
 use anyhow::Result;
-use serde::Serialize;
 
 use super::{ParityCheck, compare_optional};
 
-#[derive(Serialize)]
 pub(super) struct Versions {
     pub(super) running_networkmanager: Option<String>,
     pub(super) installed_nmcli: Option<String>,

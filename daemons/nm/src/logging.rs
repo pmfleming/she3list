@@ -20,10 +20,11 @@ use tracing_subscriber::filter::EnvFilter;
 use tracing_subscriber::layer::{Context, SubscriberExt};
 use tracing_subscriber::util::SubscriberInitExt;
 
-use nm_api::params::LogsParams;
-use nm_api::replies::LogPage;
+use nm_api::params::{LogLevel, LogsParams};
+use nm_api::refusals::NoLogs;
+use nm_api::replies::{LogField, LogPage, LogRecord, LogValue};
+use shelllist_daemon_tokio::frames::say;
 
-use crate::error::{DomainError, ErrorCode, ErrorOperation, ErrorSource};
 use crate::log_store::{LogStore, Query, Reading, Record};
 
 /// Records waiting for the writer. Logging never blocks the daemon: beyond this
@@ -122,17 +123,11 @@ pub(crate) fn no_logs(file: Option<&Path>) -> anyhow::Error {
         Some(file) => format!("This daemon writes its log to {}", file.display()),
         None => "This daemon keeps no log".to_owned(),
     };
-    let error = DomainError::new(
-        ErrorCode::NotFound,
-        ErrorOperation::Logs,
-        ErrorSource::Internal,
-        message,
-    );
-    match file {
-        Some(file) => error.with_detail("file", file.display().to_string()),
-        None => error,
-    }
-    .into()
+    let why = match file {
+        Some(file) => NoLogs::InFile(file.display().to_string()),
+        None => NoLogs::NotKept,
+    };
+    say(why, message)
 }
 
 pub(crate) struct StoreLayer {
@@ -301,7 +296,8 @@ fn write_records(
                 level: level_number(Level::WARN),
                 target: module_path!().to_owned(),
                 message: "log queue was full; records were dropped".to_owned(),
-                fields: serde_json::json!({ "count": lost }).to_string(),
+                fields: Value::from(Map::from_iter([("count".to_owned(), lost.into())]))
+                    .to_string(),
             });
         }
         if !batch.is_empty() {
@@ -440,24 +436,48 @@ fn level_number(level: Level) -> i64 {
 }
 
 /// One text line, in the format of the plain log file.
-pub(crate) fn format_record(record: &Record) -> String {
-    let level = match record.level {
-        1 => "ERROR",
-        2 => "WARN",
-        3 => "INFO",
-        4 => "DEBUG",
-        _ => "TRACE",
+fn format_record(record: &Record) -> String {
+    format_line(
+        record.timestamp_ms,
+        crate::log_store::level(record.level),
+        &record.target,
+        &record.message,
+        &crate::log_store::fields(&record.fields),
+    )
+}
+
+/// One text line of a record that the daemon gave.
+pub(crate) fn format_log(record: &LogRecord) -> String {
+    format_line(
+        record.timestamp_ms,
+        record.level,
+        &record.target,
+        &record.message,
+        &record.fields,
+    )
+}
+
+fn format_line(
+    timestamp_ms: i64,
+    level: LogLevel,
+    target: &str,
+    message: &str,
+    fields: &[LogField],
+) -> String {
+    let level = match level {
+        LogLevel::Error => "ERROR",
+        LogLevel::Warn => "WARN",
+        LogLevel::Info => "INFO",
+        LogLevel::Debug => "DEBUG",
+        LogLevel::Trace => "TRACE",
     };
-    let mut line = format!(
-        "{} {level:>5} {}: {}",
-        format_timestamp(record.timestamp_ms),
-        record.target,
-        record.message
-    );
-    if let Ok(Value::Object(fields)) = serde_json::from_str(&record.fields) {
-        for (name, value) in fields {
-            let _ = write!(line, " {name}={value}");
-        }
+    let time = format_timestamp(timestamp_ms);
+    let mut line = format!("{time} {level:>5} {target}: {message}");
+    for LogField { name, value } in fields {
+        let _ = match value {
+            LogValue::Text(text) => write!(line, " {name}={text:?}"),
+            LogValue::Other(value) => write!(line, " {name}={value}"),
+        };
     }
     // One record, one line, whatever a network calls itself.
     line.replace(['\n', '\r'], " ")
@@ -497,7 +517,7 @@ mod tests {
     use crate::log_store::{LogStore, MAX_ROWS, Record};
     use futures::executor::block_on;
     use nm_api::params::{LogLevel, LogsParams};
-    use nm_api::replies::LogRecord;
+    use nm_api::replies::{LogField, LogRecord, LogValue};
     use std::sync::mpsc::sync_channel;
     use std::time::{Duration, Instant};
     use tracing_subscriber::layer::SubscriberExt;
@@ -658,10 +678,16 @@ mod tests {
         assert_eq!(first.message, "slow link");
         assert_eq!(first.level, LogLevel::Warn);
         assert_eq!(first.target, module_path!());
-        assert_eq!(
-            first.fields.to_string(),
-            r#"{"elapsed_ms":12,"full":false,"ssid":"Cafe"}"#
-        );
+        let field = |name: &str, value| LogField {
+            name: name.into(),
+            value,
+        };
+        let fields = [
+            field("elapsed_ms", LogValue::Other("12".into())),
+            field("full", LogValue::Other("false".into())),
+            field("ssid", LogValue::Text("Cafe".into())),
+        ];
+        assert_eq!(first.fields, fields);
         assert!(!directory.0.join("fallback.log").exists());
     }
 

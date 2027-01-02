@@ -1,6 +1,6 @@
 //! What the owner wants: why it cannot be done now, or what is asked for it.
 
-use crate::aim::{AimKey, moved};
+use crate::aim::{Aim, AimKey, moved};
 use crate::model::{
     ANSWER_MS, Doing, Errand, Fate, Model, Next, Part, Player, READ_MS, Raised, Reading,
 };
@@ -12,6 +12,16 @@ use crate::time::{from_seconds, least, seconds};
 
 /// The least and the highest number of seconds a short sound may have.
 pub const SHORT_S: (u32, u32) = (1, 60);
+
+/// What a jump to a chosen place starts from.
+struct Leap {
+    /// Where the player is, in seconds, if that is known.
+    now: Option<u64>,
+    /// It is there already, or nobody has moved the aim.
+    stays: bool,
+    /// It is on its way to a place.
+    goes: bool,
+}
 
 impl Model {
     /// The panel opens: a new order, and the first row is chosen.
@@ -159,14 +169,7 @@ impl Model {
             Wish::Aim | Wish::Hop(_) | Wish::Jump if !p.can.seek => Some(Why::NoSeek(id)),
             Wish::Aim if p.length.is_none() => Some(Why::NoLength),
             Wish::Hop(by) => self.why_not_hop(p, by),
-            // What has been chosen waits for its turn.
-            Wish::Jump => {
-                if self.aim.is_some() {
-                    None
-                } else {
-                    Some(Why::NoAim)
-                }
-            }
+            Wish::Jump => self.why_not_jump(),
             _ => self.busy(),
         }
     }
@@ -481,11 +484,21 @@ impl Model {
         self.errand(Some(id), Doing::Stepping(all), Want::Step(by), turn);
     }
 
-    /// Enter while a place is chosen.
-    fn jump(&mut self, turn: &mut Turn) {
-        let Some(aim) = self.aim.take() else {
-            return;
+    /// Why the chosen place cannot be asked for. It waits for its turn behind what is under
+    /// way, but a pause that waits already is more important.
+    fn why_not_jump(&self) -> Option<Why> {
+        let Some(aim) = &self.aim else {
+            return Some(Why::NoAim);
         };
+        let from = self.leap(aim);
+        if !from.stays && !from.goes && matches!(self.next, Some(Next::Pause(_))) {
+            return self.busy();
+        }
+        None
+    }
+
+    /// What a jump to this place starts from.
+    fn leap(&self, aim: &Aim) -> Leap {
         let mut now = None;
         let mut known = false;
         let mut goes = false;
@@ -500,18 +513,26 @@ impl Model {
             Some(now) => known && !goes && now == aim.to,
             None => false,
         };
-        if same || !aim.moved {
-            turn.say(Some(Word::Stays(now)));
+        Leap {
+            now,
+            stays: same || !aim.moved,
+            goes,
+        }
+    }
+
+    /// Enter or Tab while a place is chosen.
+    fn jump(&mut self, turn: &mut Turn) {
+        let Some(aim) = self.aim.take() else {
+            return;
+        };
+        let from = self.leap(&aim);
+        if from.stays {
+            turn.say(Some(Word::Stays(from.now)));
             return;
         }
         let to = from_seconds(aim.to);
         // On its way to another place it goes to this one instead.
-        if self.errand.is_some() && !goes {
-            // A pause that waits is more important.
-            if matches!(self.next, Some(Next::Pause(_))) {
-                turn.say(self.busy_word());
-                return;
-            }
+        if self.errand.is_some() && !from.goes {
             self.next = Some(Next::Go {
                 player: aim.player,
                 piece: aim.piece,
@@ -520,14 +541,6 @@ impl Model {
             return;
         }
         self.go(aim.player, to, turn);
-    }
-
-    /// Says what is under way.
-    fn busy_word(&self) -> Option<Word> {
-        match self.busy() {
-            Some(why) => Some(Word::Why(why)),
-            None => None,
-        }
     }
 
     /// Asks a player to go to a place, in milliseconds.

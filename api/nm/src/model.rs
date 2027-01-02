@@ -3,7 +3,10 @@
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 
-use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use serde::{Deserialize, Serialize};
+use shelllist_daemon_core::socket::Secret;
+
+use crate::words::{closed, words};
 
 mod discovery;
 mod health;
@@ -13,7 +16,6 @@ mod outcomes;
 pub mod prompts;
 pub mod reason;
 mod states;
-mod wire_v1;
 
 pub use discovery::*;
 pub use health::*;
@@ -24,56 +26,52 @@ pub use prompts::HiddenPrompt;
 pub use reason::{ReasonCategory, TypedReason};
 pub use states::*;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum ConnectFailureReason {
-    SecretRequired,
-    WrongPassword,
-    PasswordUnavailable,
-    AuthorizationRequired,
-    UnsupportedAuth,
-    ValidationError,
-    NotFound,
-    Timeout,
-    DhcpFailed,
-    ActivationFailed,
-    Unknown,
+words! {
+    ConnectFailureReason {
+        SecretRequired = "secret-required",
+        WrongPassword = "wrong-password",
+        PasswordUnavailable = "password-unavailable",
+        AuthorizationRequired = "authorization-required",
+        UnsupportedAuth = "unsupported-auth",
+        ValidationError = "validation-error",
+        NotFound = "not-found",
+        Timeout = "timeout",
+        DhcpFailed = "dhcp-failed",
+        ActivationFailed = "activation-failed",
+        Unknown = "unknown",
+    }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum ConnectEnginePath {
-    AlreadyActive,
-    Dbus,
+words! {
+    ConnectEnginePath {
+        AlreadyActive = "already-active",
+        Dbus = "dbus",
+    }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum ConnectPhase {
-    Starting,
-    TryingAccessPoint,
-    CheckingActive,
-    ActivatingSavedProfile,
-    CreatingProfile,
-    Rescanning,
-    Verifying,
-    RetryingAlternative,
-    Connected,
-    Failed,
-    Cancelled,
+words! {
+    ConnectPhase {
+        Starting = "starting",
+        TryingAccessPoint = "trying-access-point",
+        CheckingActive = "checking-active",
+        ActivatingSavedProfile = "activating-saved-profile",
+        CreatingProfile = "creating-profile",
+        Rescanning = "rescanning",
+        Verifying = "verifying",
+        RetryingAlternative = "retrying-alternative",
+        Connected = "connected",
+        Failed = "failed",
+        Cancelled = "cancelled",
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
 pub struct ConnectCandidateInfo {
     pub attempt: usize,
     pub total: usize,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub bssid: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub band: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub channel: Option<u32>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub strength: Option<u8>,
 }
 
@@ -81,13 +79,9 @@ pub struct ConnectCandidateInfo {
 pub struct ConnectAttemptSummary {
     pub attempt: usize,
     pub status: AttemptStatus,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub reason: Option<ConnectFailureReason>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub bssid: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub band: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub channel: Option<u32>,
     pub duration_ms: u64,
     pub message: String,
@@ -95,27 +89,22 @@ pub struct ConnectAttemptSummary {
 
 #[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
 pub struct ConnectTargetIdentity {
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub network_key: Option<String>,
     pub ssid: String,
     pub ssid_bytes: Vec<u8>,
     pub ssid_hex: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub device_iface: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub device_path: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub access_point_path: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub bssid: Option<String>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum NetworkSnapshotSource {
-    Cache,
-    NetworkManager,
-    Scan,
+words! {
+    NetworkSnapshotSource {
+        Cache = "cache",
+        NetworkManager = "network-manager",
+        Scan = "scan",
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
@@ -130,24 +119,18 @@ pub struct NetworkSnapshotMetadata {
 
 #[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
 pub struct ConnectResult {
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub recovery_prompt: Option<NetworkConnectPrompt>,
     pub status: ConnectStatus,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub reason: Option<ConnectFailureReason>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub path: Option<ConnectEnginePath>,
     pub ssid: String,
     pub message: String,
     pub connectivity: Option<ConnectivityStatus>,
     /// The activation this success proved. NetworkManager usually probes for a
     /// portal after the link is up, so a later verdict is matched against this.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub active_connection: Option<Box<PrimaryConnectionIdentity>>,
     pub suggest_open_portal: bool,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub attempts: Vec<ConnectAttemptSummary>,
-    #[serde(default)]
     pub fallback_used: bool,
 }
 
@@ -219,7 +202,6 @@ pub struct LinkStateStatus {
 #[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
 pub struct ConnectionDetails {
     pub ip4: Option<IpStatus>,
-    #[serde(default)]
     pub ip6: Option<IpStatus>,
     pub wireless: Option<WirelessStatus>,
     pub metered: Option<MeteredStatus>,
@@ -235,15 +217,11 @@ pub struct IpStatus {
     pub address: Option<String>,
     /// Prefix length of `address`.
     pub prefix: Option<u32>,
-    #[serde(default)]
     pub addresses: Vec<IpAddressEntry>,
     pub gateway: Option<String>,
     pub dns: Vec<String>,
-    #[serde(default)]
     pub domains: Vec<String>,
-    #[serde(default)]
     pub searches: Vec<String>,
-    #[serde(default)]
     pub routes: Vec<IpRouteEntry>,
     pub dhcp_lease: Option<DhcpLeaseStatus>,
 }
@@ -289,15 +267,16 @@ pub struct MeteredStatus {
     pub guessed: bool,
 }
 
-#[derive(PartialEq, Eq, Debug, Clone, Copy, Deserialize, Serialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum WepKeyType {
-    Key,
-    Phrase,
+words! {
+    WepKeyType {
+        Key = "key",
+        Phrase = "phrase",
+    }
 }
 
-#[derive(Clone, PartialEq, Deserialize, Serialize)]
-#[serde(remote = "Self")]
+/// A saved network to show to somebody else. The code, its picture and the password are
+/// **secrets**.
+#[derive(Debug, Deserialize, Serialize)]
 pub struct WifiSharePayload {
     pub status: ShareStatus,
     pub shareable: bool,
@@ -306,9 +285,9 @@ pub struct WifiSharePayload {
     pub id: String,
     pub ssid: String,
     pub auth_type: Option<String>,
-    pub qr_payload: Option<String>,
-    pub qr_svg: Option<String>,
-    pub password: Option<String>,
+    pub qr_payload: Option<Secret<String>>,
+    pub qr_svg: Option<Secret<String>>,
+    pub password: Option<Secret<String>>,
     pub version: Option<String>,
 }
 
@@ -321,15 +300,12 @@ pub struct SavedWifiConnection {
     /// Exact SSID bytes used for identity/matching.
     pub ssid_bytes: Vec<u8>,
     /// Native retention state; absent when the backend cannot verify it.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub remember: Option<bool>,
     pub autoconnect: bool,
     /// Whether this profile explicitly permits mDNS discovery used by casting devices.
     /// Inherited policy is reported as disabled, matching the required host mdns=0
     /// default. This is saved policy, not proof of live resolver/firewall/application state.
-    #[serde(default)]
     pub casting_enabled: bool,
-    #[serde(default)]
     pub privacy: ProfilePrivacy,
 }
 
@@ -352,13 +328,9 @@ impl Default for ProfilePrivacy {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize)]
 pub enum WifiBand {
-    #[serde(rename = "auto")]
     Auto,
-    #[serde(rename = "2.4")]
     Ghz2_4,
-    #[serde(rename = "5")]
     Ghz5,
-    #[serde(rename = "6")]
     Ghz6,
 }
 
@@ -439,7 +411,6 @@ pub struct ProfileEnterpriseSettings {
     pub altsubject_matches: Vec<String>,
     pub ca_cert: Option<String>,
     pub ca_path: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub phase2_ca_path: Option<String>,
     pub system_ca_certs: bool,
     pub client_cert: Option<String>,
@@ -466,7 +437,6 @@ pub struct ProfileEnterpriseSettings {
 }
 
 #[derive(Debug, Clone, PartialEq, Default, Deserialize, Serialize)]
-#[serde(default)]
 pub struct ProfileIpSettings {
     pub method: String,
     pub addresses: Vec<TargetIpAddress>,
@@ -489,26 +459,27 @@ pub struct ProfileIpSettings {
     pub ip6_privacy: Option<i32>,
 }
 
-#[derive(Clone, PartialEq, Deserialize, Serialize)]
-#[serde(remote = "Self")]
+/// The saved secrets of a profile.
+#[derive(Debug, Deserialize, Serialize)]
 pub struct WifiProfileSecret {
     pub path: String,
     pub available: bool,
     pub kind: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub setting_name: Option<String>,
     pub secret_keys: Vec<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub primary_secret_key: Option<String>,
-    /// Named secret values for multi-field WEP and 802.1X profile editors.
-    pub values: BTreeMap<String, String>,
-    /// Compatibility alias for the primary secret value.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub password: Option<String>,
+    /// The values by their keys. A WEP or 802.1X profile has more than one.
+    pub values: BTreeMap<String, Secret<String>>,
 }
 
-#[derive(Clone, PartialEq, Default, Deserialize, Serialize)]
-#[serde(remote = "Self", default, deny_unknown_fields)]
+impl WifiProfileSecret {
+    /// The value that a person calls the password.
+    pub fn primary(&self) -> Option<&Secret<String>> {
+        self.values.get(self.primary_secret_key.as_deref()?)
+    }
+}
+
+#[derive(Default, Deserialize, Serialize)]
 pub struct WifiProfileUpdate {
     pub autoconnect: bool,
     pub metered: String,
@@ -517,10 +488,10 @@ pub struct WifiProfileUpdate {
     pub send_hostname: bool,
     pub ipv4: TargetIpSettings,
     pub ipv6: TargetIpSettings,
-    /// Compatibility input for replacing the profile's primary secret.
-    pub password: Option<String>,
-    /// Named replacements for supported security-setting secrets.
-    pub secrets: BTreeMap<String, String>,
+    /// Replaces the primary secret of the profile, whatever its key is.
+    pub password: Option<Secret<String>>,
+    /// Replacements by their keys.
+    pub secrets: BTreeMap<String, Secret<String>>,
     /// Rejects the update when the profile changed since this token was read.
     pub expected_version: Option<String>,
     pub advanced: WifiProfileAdvancedUpdate,
@@ -530,7 +501,6 @@ pub struct WifiProfileUpdate {
 /// value untouched, and an explicit `Some(None)`-style clear uses an empty
 /// string or zero as documented per field.
 #[derive(Clone, PartialEq, Default, Deserialize, Serialize)]
-#[serde(remote = "Self", default, deny_unknown_fields)]
 pub struct WifiProfileAdvancedUpdate {
     pub autoconnect_priority: Option<i32>,
     /// Empty string clears the restriction.
@@ -571,7 +541,6 @@ pub struct WifiProfileAdvancedUpdate {
 /// 802.1X fields a frontend can round-trip. Secret values move through the
 /// existing `secrets` map, never through this structure.
 #[derive(Clone, PartialEq, Default, Deserialize, Serialize)]
-#[serde(remote = "Self", default, deny_unknown_fields)]
 pub struct ProfileEnterpriseUpdate {
     pub eap: Option<Vec<String>>,
     pub identity: Option<String>,
@@ -607,7 +576,7 @@ pub struct ProfileEnterpriseUpdate {
     pub pin_flags: Option<u32>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 pub enum Security {
     Open,
     Owe,
@@ -646,46 +615,18 @@ impl std::fmt::Display for Security {
     }
 }
 
-impl Serialize for Security {
-    fn serialize<S>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error>
-    where
-        S: Serializer,
-    {
-        serializer.serialize_str(self.as_str())
+words! {
+    SecurityClass {
+        Open = "open",
+        EnhancedOpen = "enhanced-open",
+        Legacy = "legacy",
+        Personal = "personal",
+        Enterprise = "enterprise",
+        Unknown = "unknown",
     }
 }
 
-impl<'de> Deserialize<'de> for Security {
-    fn deserialize<D>(deserializer: D) -> std::result::Result<Self, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        let value = String::deserialize(deserializer)?;
-        Ok(match value.as_str() {
-            "--" | "open" | "none" => Self::Open,
-            "OWE" | "owe" => Self::Owe,
-            "OWE-TM" | "owe-tm" => Self::OweTransition,
-            "WPA" => Self::Wpa,
-            "WPA2/3" => Self::Wpa2Or3,
-            "WEP" | "wep" => Self::Wep,
-            "Enterprise" => Self::Enterprise,
-            _ => Self::Other(value),
-        })
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum SecurityClass {
-    Open,
-    EnhancedOpen,
-    Legacy,
-    Personal,
-    Enterprise,
-    Unknown,
-}
-
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
 pub struct WifiConnectTarget {
     pub ssid: Ssid,
     pub ap_path: Option<NmObjectPath>,
@@ -706,7 +647,7 @@ pub struct WifiConnectTarget {
     pub profile: TargetProfileSettings,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 pub enum ConnectionReadiness {
     Ready,
     NeedsPassword,
@@ -714,45 +655,21 @@ pub enum ConnectionReadiness {
     Unsupported { reason: Option<String> },
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 pub struct NetworkCapabilities {
     pub readiness: ConnectionReadiness,
     pub has_profile: bool,
     pub can_share_qr: bool,
 }
 
-impl NetworkCapabilities {
-    fn v1_readiness(&self) -> (bool, bool, bool, bool, bool, bool, bool, Option<&str>) {
-        match &self.readiness {
-            ConnectionReadiness::Ready => (true, true, false, false, false, false, true, None),
-            ConnectionReadiness::NeedsPassword => {
-                (true, false, true, true, false, false, true, None)
-            }
-            ConnectionReadiness::NeedsEnterpriseCredentials => {
-                (true, false, false, false, true, true, true, None)
-            }
-            ConnectionReadiness::Unsupported { reason } => (
-                false,
-                false,
-                false,
-                false,
-                false,
-                false,
-                false,
-                reason.as_deref(),
-            ),
-        }
-    }
-}
-
+/// The login of an enterprise network, without its secrets: those are in
+/// [`ConnectTargetParams`](crate::params::ConnectTargetParams).
 #[derive(Clone, PartialEq, Default, Deserialize, Serialize)]
-#[serde(remote = "Self", default)]
 pub struct EnterpriseAuth {
     /// NetworkManager 802.1X EAP methods, e.g. ["peap"], ["ttls"], ["tls"], ["pwd"].
     pub eap: Vec<String>,
     pub identity: Option<String>,
     pub anonymous_identity: Option<String>,
-    pub password: Option<String>,
     pub phase2_auth: Option<String>,
     pub ca_cert: Option<String>,
     pub ca_path: Option<String>,
@@ -765,8 +682,6 @@ pub struct EnterpriseAuth {
     pub phase1_fast_provisioning: Option<String>,
     pub client_cert: Option<String>,
     pub private_key: Option<String>,
-    pub private_key_password: Option<String>,
-    pub pin: Option<String>,
     pub pac_file: Option<String>,
     /// Optional override for unusual hidden-network cases. Visible APs derive this from AP flags.
     pub key_mgmt: Option<String>,
@@ -777,10 +692,8 @@ pub struct EnterpriseAuth {
 }
 
 #[derive(Debug, Clone, PartialEq, Default, Deserialize, Serialize)]
-#[serde(default)]
 pub struct TargetProfileSettings {
     /// False creates a volatile profile without changing any saved profile.
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub remember: Option<bool>,
     pub autoconnect: Option<bool>,
     pub autoconnect_priority: Option<i32>,
@@ -792,7 +705,6 @@ pub struct TargetProfileSettings {
 }
 
 #[derive(Debug, Clone, PartialEq, Default, Deserialize, Serialize)]
-#[serde(default)]
 pub struct TargetIpSettings {
     pub method: Option<String>,
     pub addresses: Vec<TargetIpAddress>,
@@ -805,14 +717,12 @@ pub struct TargetIpSettings {
 }
 
 #[derive(Debug, Clone, PartialEq, Default, Deserialize, Serialize)]
-#[serde(default)]
 pub struct TargetIpAddress {
     pub address: String,
     pub prefix: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Default, Deserialize, Serialize)]
-#[serde(default)]
 pub struct TargetIpRoute {
     pub dest: String,
     pub prefix: u32,
@@ -821,19 +731,19 @@ pub struct TargetIpRoute {
     pub table: Option<u32>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum AuthKind {
-    SavedProfile,
-    Open,
-    Owe,
-    WpaPersonal,
-    Wep,
-    WpaEnterprise,
-    Unsupported,
+words! {
+    AuthKind {
+        SavedProfile = "saved-profile",
+        Open = "open",
+        Owe = "owe",
+        WpaPersonal = "wpa-personal",
+        Wep = "wep",
+        WpaEnterprise = "wpa-enterprise",
+        Unsupported = "unsupported",
+    }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 pub struct NetworkAuth {
     pub kind: AuthKind,
     pub key_management: Vec<String>,
@@ -864,13 +774,13 @@ impl NetworkAuth {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum PromptKind {
-    None,
-    Password,
-    Enterprise,
-    Unsupported,
+words! {
+    PromptKind {
+        None = "none",
+        Password = "password",
+        Enterprise = "enterprise",
+        Unsupported = "unsupported",
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
@@ -879,7 +789,6 @@ pub struct NetworkConnectPrompt {
     pub required_fields: Vec<String>,
     pub optional_fields: Vec<String>,
     pub message: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub enterprise_defaults: Option<EnterpriseAuth>,
 }
 
@@ -887,11 +796,9 @@ pub struct NetworkConnectPrompt {
 pub struct NetworkShareHint {
     pub shareable: bool,
     pub reason: Option<String>,
-    #[serde(default)]
     pub requires_profile_secret_check: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub profile_path: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// Only of a network without a password, so there is no secret in it.
     pub qr_payload: Option<String>,
 }
 
@@ -903,13 +810,11 @@ pub struct NetworkPortalHint {
 
 #[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
 pub struct NetworkEntry {
-    #[serde(flatten)]
     pub access_point: AccessPoint,
     pub security_class: SecurityClass,
     /// Stable frontend selection key.
     pub key: String,
     /// Exact APs in this group; `access_point` is the preferred AP.
-    #[serde(default)]
     pub access_points: Vec<AccessPoint>,
     pub primary_profile: Option<SavedWifiConnection>,
     pub profiles: Vec<SavedWifiConnection>,
@@ -918,7 +823,6 @@ pub struct NetworkEntry {
     pub connect_prompt: NetworkConnectPrompt,
     pub share: NetworkShareHint,
     pub portal_hint: NetworkPortalHint,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_connection: Option<ConnectionDetails>,
 }
 
@@ -926,44 +830,28 @@ pub struct NetworkEntry {
 pub struct AccessPoint {
     /// Human-readable display form of the SSID. This may be lossy for non-UTF-8 SSIDs.
     pub ssid: String,
-    /// Exact SSID bytes used for identity/matching. Empty only for legacy cache records.
-    #[serde(default)]
+    /// Exact SSID bytes used for identity/matching.
     pub ssid_bytes: Vec<u8>,
     pub active: bool,
     pub security: Security,
     pub strength: u8,
     pub frequency: u32,
-    #[serde(default)]
     pub channel: u32,
-    #[serde(default)]
     pub band: String,
-    #[serde(default)]
     pub mode: String,
-    #[serde(default)]
     pub max_bitrate_mbps: u32,
-    #[serde(default)]
     pub bandwidth_mhz: u32,
-    #[serde(default)]
     pub ssid_hex: String,
-    #[serde(default)]
     pub wpa_flags_label: String,
-    #[serde(default)]
     pub rsn_flags_label: String,
     pub bssid: String,
     pub last_seen: i32,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_seen_age_ms: Option<u64>,
-    #[serde(default)]
     pub path: String,
-    #[serde(default)]
     pub device_path: String,
-    #[serde(default)]
     pub device_iface: String,
-    #[serde(default)]
     pub flags: u32,
-    #[serde(default)]
     pub wpa_flags: u32,
-    #[serde(default)]
     pub rsn_flags: u32,
 }
 
@@ -981,15 +869,5 @@ fn ssid_bytes_or_display<'a>(ssid_bytes: &'a [u8], display_ssid: &'a str) -> Cow
     }
 }
 
-crate::quiet::quiet! {
-    EnterpriseAuth {}
-    ProfileEnterpriseUpdate {}
-    WifiProfileAdvancedUpdate {
-        "autoconnect_priority", "bssid", "mtu", "mode", "band", "channel", "casting_enabled",
-        "firewall_zone", "secondaries", "ipv4_dad_timeout", "ipv4_never_default", "ipv6_never_default",
-        "ipv4_ignore_auto_routes", "ipv6_ignore_auto_routes", "ipv4_may_fail", "ipv6_may_fail", "ipv6_privacy",
-    }
-    WifiProfileSecret {}
-    WifiProfileUpdate { "autoconnect", "metered", "hidden", "mac_address_policy", "send_hostname", "ipv4", "ipv6", "expected_version", "advanced" }
-    WifiSharePayload {}
-}
+// These name who somebody is and which machine it is, and a log may end in a report of a bug.
+closed!(EnterpriseAuth ProfileEnterpriseUpdate WifiProfileAdvancedUpdate WifiProfileUpdate);

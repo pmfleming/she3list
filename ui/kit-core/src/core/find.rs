@@ -19,8 +19,8 @@ pub struct Row {
     pub words: Vec<Text>,
     /// The kinds it belongs to.
     pub kinds: Vec<KindId>,
-    /// It comes after all others in a ranking.
-    pub quiet: bool,
+    /// It is out of reach, and comes after all others in a ranking.
+    pub away: bool,
     /// It does something (add, save) and is no thing: found, never counted.
     pub helper: bool,
     /// The panel's settings let it be seen.
@@ -138,7 +138,7 @@ pub fn show_all(rows: &mut [Row]) {
           ∃ n rows', core.find.sift rows a = ok (n, rows') ∧
             rows'.val.length = rows.val.length ∧
             (∀ (k : Nat) (r : core.find.Row), rows.val[k]? = some r → ∃ b, core.find.is_shown r a = ok b ∧
-              rows'.val[k]? = some (core.find.Row.mk r.id r.«name» r.text r.words r.kinds r.quiet r.helper
+              rows'.val[k]? = some (core.find.Row.mk r.id r.«name» r.text r.words r.kinds r.away r.helper
                 r.allowed r.leads_to r.enter r.heading r.place (!b))) ∧
             n.val = rows'.val.countP (fun r => !r.hidden)
     "#,
@@ -187,7 +187,7 @@ pub fn score(name: &[Letter], whole: &[Letter], word: &[Letter]) -> u32 {
 /// The rank of a row; lower comes first.
 fn rank_of(row: &Row, whole: &[Letter], word: &[Letter]) -> u32 {
     let base = score(&row.name, whole, word);
-    if row.quiet {
+    if row.away {
         base.saturating_add(9)
     } else {
         base
