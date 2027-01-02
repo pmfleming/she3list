@@ -1317,6 +1317,33 @@ fn an_edit_that_was_saved_does_not_come_back() {
     assert_eq!(in_the_hand(&e), (Some(text(66)), Some((text(66), false))));
 }
 
+/// Before it answers, the panel puts the marker on another field, draws this one with
+/// another value, and opens it again. What was typed is gone from it, so nothing of its
+/// edit comes back. If it is drawn with what was typed, the edit goes on as it was.
+#[test]
+fn an_edit_does_not_come_back_over_a_value_that_was_replaced() {
+    let draw = |_| three(true);
+    for opens in [true, false] {
+        for (letter, now) in [(67, (67, 67, false)), (66, (66, 65, true))] {
+            let mut e = start(panel(false, false), &draw);
+            type_b(&mut e, 1, &draw);
+            let acts = vec![
+                Act::Edit(NEXT, opens),
+                drawn_over(letter),
+                Act::Edit(FIELD, true),
+            ];
+            turn_doing(&mut e, 2, key(Key::Enter), acts, &draw);
+            let (shows, before, typed) = now;
+            assert_eq!(
+                in_the_hand(&e),
+                (Some(text(shows)), Some((text(before), typed)))
+            );
+            turn(&mut e, 3, key(Key::Escape), &draw);
+            assert_eq!(in_the_hand(&e), (Some(text(before)), None));
+        }
+    }
+}
+
 /// The hand still holds a panel's own picture when Enter saves it, or Tab goes on to the
 /// next field. Then it holds nothing any more: what it does is not for the saved field.
 #[test]

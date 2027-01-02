@@ -130,6 +130,14 @@ impl Engine {
         }
     }
 
+    /// The panel draws this field anew while the marker is elsewhere. If it gets another
+    /// value, nothing of an edit that the panel was told to save is in it any more.
+    pub(super) fn forget_replaced(&mut self, place: usize, new: &Field) {
+        if new.mixed || !self.holds(place, &new.control.value()) {
+            self.forget_sent(place);
+        }
+    }
+
     /// Opens a field again that is open. What was typed stays typed, and Escape
     /// gives what the field holds, as before. Only the next digit begins a new
     /// number, as in any field that was just opened.
