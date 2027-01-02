@@ -225,19 +225,36 @@ fn read_state(ledger: &Ledger) -> UpdateState {
         available: true,
         ..state
     };
-    let Ok((jobs, error)) = jobs::read(ledger) else {
+    // Root has its time for each of them, and a caller waits for all three. It has few places for
+    // everybody, so a look takes two of them and not three.
+    let (jobs, (background, builds)) = std::thread::scope(|scope| {
+        let build = scope.spawn(|| (public::background(ledger), public::builds(ledger)));
+        let jobs = jobs::read(ledger);
+        let build = build.join();
+        (
+            jobs,
+            build.unwrap_or_else(|panic| std::panic::resume_unwind(panic)),
+        )
+    });
+    let Ok((jobs, error)) = jobs else {
         return UpdateState {
             awaits_restart: true,
             ..state
         };
     };
-    let background = public::background(ledger).unwrap_or_else(|error| {
+    let background = background.unwrap_or_else(|error| {
         tracing::warn!(error = %format_args!("{error:#}"), "The build by itself cannot be read");
         None
+    });
+    // Until somebody has chosen both are off.
+    let builds = builds.map(Option::unwrap_or_default);
+    let builds = builds.map_err(|error| {
+        tracing::warn!(error = %format_args!("{error:#}"), "When the computer builds cannot be read");
     });
     UpdateState {
         jobs,
         error,
+        builds: builds.ok(),
         background,
         ..state
     }

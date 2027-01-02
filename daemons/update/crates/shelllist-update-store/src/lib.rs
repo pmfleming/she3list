@@ -206,6 +206,10 @@ impl Store {
     /// Opens it. While another process opens it for the first time or closes it last, the files
     /// beside it come and go, and it can look as if nobody had begun it. So such a failure
     /// counts only when it is still there a moment later, and every other one at once.
+    ///
+    /// Within one process a database that is open is shared. So a writer that opens it while a
+    /// reader of the same process has it open gets one that is read-only, and cannot write. In
+    /// each of our programs one comes after the other.
     pub fn open(path: &Path, write: bool, public: bool) -> Result<Self> {
         let mode = if public { 0o644 } else { 0o600 };
         let owner = trusted_directory(path, write)?;

@@ -225,6 +225,7 @@ async fn one_thing_is_said(peer: &mut Peer, run: String) -> Result<()> {
 fn only_the_restart(state: &UpdateState) {
     assert!(state.awaits_restart && state.available, "{state:?}");
     assert!(state.jobs.is_empty() && state.background.is_none());
+    assert_eq!(state.builds, None);
     assert_eq!(state.error, None);
 }
 

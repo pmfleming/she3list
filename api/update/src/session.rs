@@ -86,8 +86,10 @@ shelllist_daemon_core::declare_api! {
             example: examples::policy_change(),
             result_example: examples::package_policy(),
         }
-        /// When the computer builds by itself. What it is now is in the report of the
-        /// [`Overview`]. Root checks who asks.
+        /// When the computer builds by itself. What it is now is in the [`UpdateState`], with the
+        /// build that goes on, and there it is said when to ask this again without a press.
+        /// Root checks who asks.
+        ///
         /// Turning it off while such a build runs needs a word more: see
         /// [`BuildRuns`](NotSaved::BuildRuns).
         SetBuilds {
