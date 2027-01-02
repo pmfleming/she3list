@@ -17,7 +17,8 @@ use crate::{
 };
 
 const SESSION_TTL: Duration = Duration::from_secs(300);
-const ACTIVE_TARGET_TIMEOUT: Duration = Duration::from_millis(200);
+/// The window of the picker waits for it. Without an answer nothing is pasted by itself.
+const ACTIVE_TARGET_TIMEOUT: Duration = Duration::from_secs(1);
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(3);
 const SESSION_TTL_MS: u64 = 300_000;
 

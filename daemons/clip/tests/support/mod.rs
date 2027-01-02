@@ -141,6 +141,11 @@ impl Screen {
 
 impl Session {
     pub async fn start() -> Result<Self> {
+        Self::start_with(|_, _| ()).await
+    }
+
+    /// The same, with other surroundings. They are given the folder of the test.
+    pub async fn start_with(change: impl FnOnce(&Path, &mut Command)) -> Result<Self> {
         // Keep the paths of the sockets short, also in a deeply nested build folder.
         let root = tempfile::Builder::new()
             .prefix("clip-test-")
@@ -149,6 +154,7 @@ impl Session {
         let screen = Screen(Some(Listening::on(root.path().join("wayland"))));
         let mut command = program(root.path());
         command.arg("daemon").stdout(Stdio::null());
+        change(root.path(), &mut command);
         let daemon = command.spawn()?;
         let session = Self {
             root,
@@ -355,12 +361,16 @@ fn prepare(root: &Path) -> Result<()> {
         root,
         "hyprctl",
         r#"case "$*" in
-"-j activewindow") echo '{"address":"0x123","class":"made-up"}' ;;
+"-j activewindow")
+  [ ! -e "$HOME/hyprland-is-slow" ] || SLEEP 0.6
+  echo '{"address":"0x123","class":"made-up"}' ;;
 *send_shortcut*) echo paste >> "$HOME/effects"; echo ok ;;
 *focus*) echo ok ;;
 *) exit 64 ;;
 esac
-"#,
+"#
+        .replace("SLEEP", &sleep.to_string())
+        .as_str(),
     )?;
     // Waits for the person, as the real one does.
     script(
@@ -389,6 +399,12 @@ exec {copy} "$HOME/one.png" "$last"
         root,
         "editor",
         &format!("echo edit >> \"$HOME/effects\"\nexec {copy} \"$1\" \"$2\"\n"),
+    )?;
+    // With the options that the daemon gives it.
+    script(
+        root,
+        "satty",
+        &format!("echo satty >> \"$HOME/effects\"\nexec {copy} \"$2\" \"$4\"\n"),
     )?;
     script(root, "xdg-open", "echo \"open $1\" >> \"$HOME/effects\"\n")?;
     script(root, "notify-send", "exit 0\n")
