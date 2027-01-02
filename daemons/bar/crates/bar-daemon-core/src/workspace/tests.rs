@@ -815,7 +815,12 @@ async fn the_end_waits_for_what_becomes_of_a_close() {
         json!([{"address":"0x123","pid":42,"workspace":{"id":1},"mapped":true}]);
     let admitted = fixture.service.close(close("close-1", 1)).await.unwrap();
     assert_eq!(admitted.status, CloseStatus::Waiting);
-    fixture.state.lock().await["windows"] = json!([]);
+    // The window takes its time, and the service looks more than once.
+    let state = Arc::clone(&fixture.state);
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        state.lock().await["windows"] = json!([]);
+    });
     fixture.service.work.finish(Duration::from_secs(60)).await;
     let result = fixture.service.operation(&lookup("close-1")).await;
     let Recorded::Close(result) = result.unwrap() else {
