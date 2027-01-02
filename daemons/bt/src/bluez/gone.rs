@@ -23,7 +23,7 @@ use bt_api::model::Keyring;
 use tokio::sync::Notify;
 
 use super::{BluezBackend, snapshot::objects};
-use crate::identity::KeyNote;
+use crate::identity::{KeyNote, Missing};
 
 /// An adapter that is pulled out takes its devices along, and they go first.
 const SETTLE: Duration = Duration::from_secs(1);
@@ -45,8 +45,7 @@ struct When {
 /// What BlueZ did not have at one moment.
 struct Look {
     when: When,
-    /// Those that the daemon remembers and BlueZ does not have, although it has their adapter.
-    missing: BTreeSet<String>,
+    missing: Missing,
 }
 
 impl Look {
@@ -62,7 +61,7 @@ impl Look {
     }
 
     fn has_missed(&self, device_key: &str, when: &When) -> bool {
-        self.when == *when && self.missing.contains(device_key)
+        self.when == *when && self.missing.devices.contains(device_key)
     }
 }
 
@@ -81,13 +80,23 @@ pub(super) struct Goings {
 struct Heard {
     /// The one that is listened to, by its name on the bus.
     bluez: String,
-    /// The devices that this one had paired at any time since. That another one goes says
-    /// nothing: BlueZ makes an object of everything that a search finds, and takes it away again,
-    /// also of a device whose pairing it has lost.
+    /// The devices that this one had paired at any time since, and that it has still. That another
+    /// one goes says nothing: BlueZ makes an object of everything that a search finds, and takes it
+    /// away again, also of a device whose pairing it has lost.
     paired: BTreeSet<String>,
     /// The devices that are gone by its word.
     gone: BTreeMap<String, Gone>,
     words: u64,
+    /// Those that this daemon has removed now.
+    here: BTreeSet<String>,
+}
+
+pub(super) struct RemovedHere<'a>(&'a Goings, &'a str);
+
+impl Drop for RemovedHere<'_> {
+    fn drop(&mut self) {
+        self.0.heard().here.remove(self.1);
+    }
 }
 
 #[derive(Clone)]
@@ -101,9 +110,11 @@ impl Goings {
     /// From now on nothing is missed that `bluez` says. What was said before is forgotten.
     pub(super) fn begin(&self, bluez: String, paired: BTreeSet<String>) {
         self.an_adapter_changed();
-        *self.heard() = Heard {
+        let mut heard = self.heard();
+        *heard = Heard {
             bluez,
             paired,
+            here: std::mem::take(&mut heard.here),
             ..Heard::default()
         };
     }
@@ -122,7 +133,8 @@ impl Goings {
     /// BlueZ has said so, and does not have it any more.
     pub(super) fn heard_gone(&self, device_key: &str) {
         let mut heard = self.heard();
-        if !heard.paired.contains(device_key) {
+        // If a search finds it after that, it is not paired, and that it goes again says nothing.
+        if !heard.paired.remove(device_key) {
             return;
         }
         heard.words += 1;
@@ -137,9 +149,14 @@ impl Goings {
         self.announced.notify_one();
     }
 
-    /// Whether the daemon is still finding out if the device was removed.
-    pub(super) fn is_uncertain(&self, device_key: &str) -> bool {
-        self.heard().gone.contains_key(device_key)
+    /// For as long as what this gives lives, the daemon itself has BlueZ remove the device.
+    pub(super) fn is_removed_here<'a>(&'a self, device_key: &'a str) -> RemovedHere<'a> {
+        self.heard().here.insert(device_key.into());
+        RemovedHere(self, device_key)
+    }
+
+    pub(super) fn is_being_removed(&self, device_key: &str) -> bool {
+        self.heard().here.contains(device_key)
     }
 
     fn heard(&self) -> MutexGuard<'_, Heard> {
@@ -220,8 +237,14 @@ async fn forget(backend: &BluezBackend, device_key: &str, open: bool) -> bool {
     let _exclusive = gate.lock().await;
     // It may have come again since, and if it is paired it was not removed.
     match Look::at(backend).await {
-        Ok(now) if now.missing.contains(device_key) => {}
-        Ok(_) => return false,
+        Ok(now) if now.missing.devices.contains(device_key) => {}
+        // Its adapter was pulled out since. It says nothing until that returns.
+        Ok(now) if now.missing.with_their_adapter.contains(device_key) => return false,
+        Ok(_) => {
+            // If BlueZ does not have it later, that is for another reason.
+            backend.identities.is_not_removed(device_key);
+            return true;
+        }
         Err(error) => {
             tracing::debug!(error = %format!("{error:#}"), "BlueZ was not asked whether a device is still gone");
             return false;
@@ -248,15 +271,23 @@ async fn forget(backend: &BluezBackend, device_key: &str, open: bool) -> bool {
 }
 
 /// Whether BlueZ does not have this device any more, by two looks. One is enough to see that it
-/// has it. For a person who wants it removed, and so nobody has to have said anything.
+/// has it. For a person who wants it removed, and so nobody has to have said anything, and its
+/// adapter may be gone too.
 pub(super) async fn is_left_over(backend: &BluezBackend, device_key: &str) -> Result<bool> {
+    let is_missing = |look: &Look| {
+        let Missing {
+            devices,
+            with_their_adapter,
+        } = &look.missing;
+        devices.contains(device_key) || with_their_adapter.contains(device_key)
+    };
     let before = Look::at(backend).await?;
-    if !before.missing.contains(device_key) {
+    if !is_missing(&before) {
         return Ok(false);
     }
     tokio::time::sleep(BETWEEN).await;
     let now = Look::at(backend).await?;
-    Ok(now.has_missed(device_key, &before.when))
+    Ok(now.when == before.when && is_missing(&now))
 }
 
 #[cfg(test)]

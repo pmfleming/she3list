@@ -318,7 +318,7 @@ impl Keyring {
             }
         };
         if let Found::Open(keys) = &found {
-            self.identities.note_keys(keys.keys().cloned().collect());
+            self.identities.note_keys(&keys.keys().cloned().collect());
         }
         self.found(found);
     }

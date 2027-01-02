@@ -61,6 +61,12 @@ impl Rig {
         }
     }
 
+    /// Of another one nothing is noted. Gives its opaque key.
+    fn remembers_a_device(&self) -> String {
+        let address = "02:00:00:00:00:01".parse().unwrap();
+        self.identities.promote_device("hci0", address)
+    }
+
     async fn serve(&self) -> zbus::Connection {
         self.store.serve(self.bus.builder()).await
     }
@@ -308,13 +314,14 @@ async fn a_keyring_comes_and_goes() {
 #[tokio::test]
 async fn only_a_device_with_a_key_waits_for_the_keyring_to_go() {
     let mut rig = Rig::new();
-    rig.store.put(&[SCHEMA, ("device", "lantern")], &bytes(1));
+    let lantern = rig.remembers_a_device();
+    rig.store.put(&[SCHEMA, ("device", &lantern)], &bytes(1));
     let service = rig.serve().await;
     rig.watch().await;
     rig.is(Seen::Open).await;
     service.close().await.unwrap();
     rig.is(Seen::Away).await;
-    let away = rig.keyring.forget("lantern").await;
+    let away = rig.keyring.forget(&lantern).await;
     assert_eq!(said(away), Trouble::KeyringAway);
     rig.keyring.forget("keyboard").await.unwrap();
 
@@ -323,25 +330,25 @@ async fn only_a_device_with_a_key_waits_for_the_keyring_to_go() {
     rig.store.kept().blind = true;
     let _service = rig.serve().await;
     rig.is(Seen::Locked).await;
-    let locked = rig.keyring.forget("lantern").await;
+    let locked = rig.keyring.forget(&lantern).await;
     assert_eq!(said(locked), Trouble::KeyringLocked);
     rig.keyring.forget("keyboard").await.unwrap();
 
     // A daemon that never saw it open finds it all the same.
-    rig.identities.note_key("lantern", KeyNote::HasNone);
+    rig.identities.note_key(&lantern, KeyNote::HasNone);
     rig.store.kept().blind = false;
-    let locked = rig.keyring.forget("lantern").await;
+    let locked = rig.keyring.forget(&lantern).await;
     assert_eq!(said(locked), Trouble::KeyringLocked);
     rig.keyring.forget("keyboard").await.unwrap();
-    assert_eq!(rig.kept_for("lantern"), [bytes(1)]);
+    assert_eq!(rig.kept_for(&lantern), [bytes(1)]);
     rig.nobody_was_asked();
 
     // What the keyring has lost holds up nobody.
-    rig.identities.note_key("lantern", KeyNote::HasOne);
+    rig.identities.note_key(&lantern, KeyNote::HasOne);
     rig.store.kept().items.clear();
     rig.store.kept().locked = false;
     rig.keyring.look(false).await;
-    assert_eq!(rig.identities.key_note("lantern"), KeyNote::HasNone);
+    assert_eq!(rig.identities.key_note(&lantern), KeyNote::HasNone);
 }
 
 /// Where it would open a window, it is as good as locked. The window does not come.
@@ -519,24 +526,25 @@ async fn several_keys_or_a_locked_one_are_no_key() {
 #[tokio::test]
 async fn a_keyring_that_is_too_slow_is_away() {
     let mut rig = Rig::new();
-    rig.store.put(&[SCHEMA, ("device", "lantern")], &bytes(1));
+    let lantern = rig.remembers_a_device();
+    rig.store.put(&[SCHEMA, ("device", &lantern)], &bytes(1));
     let _service = rig.serve().await;
     rig.watch().await;
     rig.is(Seen::Open).await;
     rig.store.kept().slow = LIMIT + Duration::from_secs(1);
     let (forgotten, saved) = tokio::join!(
-        rig.keyring.forget("lantern"),
+        rig.keyring.forget(&lantern),
         rig.keyring.save("speaker", key(2))
     );
     assert_eq!(said(forgotten), Trouble::KeyringAway);
     assert_eq!(said(saved), Trouble::KeyringAway);
     assert_eq!(rig.keyring.seen(), Seen::Away);
-    assert_eq!(rig.kept_for("lantern"), [bytes(1)]);
+    assert_eq!(rig.kept_for(&lantern), [bytes(1)]);
 
     rig.store.kept().slow = Duration::ZERO;
     rig.is(Seen::Open).await;
-    rig.keyring.forget("lantern").await.unwrap();
-    assert!(rig.kept_for("lantern").is_empty());
+    rig.keyring.forget(&lantern).await.unwrap();
+    assert!(rig.kept_for(&lantern).is_empty());
 }
 
 /// That a device is to have a key is noted before the keyring has it. If the keyring does not

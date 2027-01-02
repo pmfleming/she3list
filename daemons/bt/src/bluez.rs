@@ -831,6 +831,8 @@ impl BluetoothBackend for BluezBackend {
             return Ok(after(self.nothing_is_left_of(device_key).await));
         }
         let (adapter, device) = self.find_device(device_key).await?;
+        let _told_as_removed = matches!(operation, DeviceOperation::Remove)
+            .then(|| self.goings.is_removed_here(device_key));
         let policy = self.management.device_policy(device_key);
         // Sony noise control is a separate vendor channel, not a Fast Pair control.
         if !(matches!(operation, DeviceOperation::SetNoiseControl(_))

@@ -38,13 +38,14 @@ pub struct Snapshot {
     pub management: ManagementPolicy,
     pub adapters: Vec<Adapter>,
     pub devices: Vec<Device>,
-    /// Devices that were paired once and that BlueZ does not have any more, although it has their
-    /// adapter. They are in no other list.
+    /// Devices that were paired once and that BlueZ does not have any more. They are in no other
+    /// list.
     pub left_over: Vec<LeftOver>,
 }
 
 /// What the daemon still has of a device that BlueZ does not have any more: it was removed while
-/// the daemon did not run, or BlueZ has lost its list, or the keyring did not let the key go yet.
+/// the daemon did not run, or BlueZ has lost its list, or its adapter is not there, or it was just
+/// removed, and the daemon is still making sure or waits for the keyring to let the key go.
 /// The daemon keeps it until the device is paired again, or until somebody removes it with
 /// [`Remove`](crate::params::DeviceOperation::Remove), which deletes the key too. Until then the
 /// daemon deletes nothing of it by itself, unless BlueZ said that the device was removed.
@@ -54,6 +55,7 @@ pub struct Snapshot {
 pub struct LeftOver {
     /// As [`Device::key`], for `Remove`. Nothing else can be done with it.
     pub key: String,
+    /// As [`Adapter::key`]. If its adapter is not there, none in [`Snapshot::adapters`] has it.
     pub adapter_key: String,
     pub address: String,
     pub icon: Option<String>,

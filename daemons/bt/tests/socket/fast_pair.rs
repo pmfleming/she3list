@@ -609,11 +609,11 @@ async fn an_adapter_that_is_pulled_out_takes_no_key_along() {
     story.until_state(|it| it.adapters.len() == 1).await;
     tokio::time::sleep(LONG).await;
     assert_eq!(store.secrets("device", &lantern).len(), 1);
-    assert!(story.state().await.left_over.is_empty());
-    // It may come again with its adapter, and so it is not removed here either.
-    let gone = ends(&mut story.caller, &lantern, DeviceOperation::Remove).await;
-    assert_eq!(gone.stage, Stage::Failed(Fault::Said(Trouble::NotThere)));
-    assert_eq!(store.secrets("device", &lantern).len(), 1);
+    // Who it belongs to is not in the state now.
+    let now = story.state().await;
+    let mut left = now.left_over.iter();
+    let left = left.find(|it| it.key == lantern).unwrap();
+    assert!(now.adapters.iter().all(|it| it.key != left.adapter_key));
     // The adapter comes again without it. What was said before that is forgotten.
     bluez::study_comes(&story.bluez, &story.radio).await;
     story.until_state(|it| is_left_over(it, &lantern)).await;

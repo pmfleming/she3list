@@ -107,22 +107,30 @@ not in the database. In memory there is a copy for as long as the keyring is ope
   only if the device is still missing in two looks five seconds apart, with the same BlueZ and no
   adapter that came or went since. Otherwise the word is forgotten, and not kept for later. If the
   keyring cannot let the key go at that moment, the daemon remembers that the device was removed
-  until the keyring opens, and looks once more before it deletes: a device that was paired again
-  meanwhile keeps its key. That is remembered in memory only, and is gone with the daemon
-  (`src/bluez/gone.rs`).
+  until the keyring opens, and looks once more before it deletes: a device that BlueZ has again by
+  then keeps its key, and that it was removed is forgotten. That is remembered in memory only, and
+  is gone with the daemon (`src/bluez/gone.rs`).
+* **The word of BlueZ is that of BlueZ.** Everybody on the system bus can send the daemon a signal
+  that looks like one of BlueZ. So all signals of BlueZ come in at one place, which takes only
+  those of the one that has its name on the bus (`src/bluez/signals.rs`). And no signal alone has
+  anything written down or deleted: that a device is paired, and that it is gone, is asked of
+  BlueZ first.
 * **A list that is shorter deletes nothing.** What the daemon remembers and BlueZ does not list is
   never a reason to delete a key, not at the start, not after BlueZ came back, and not after the
   keyring opened: BlueZ may have lost its list. So after `/var/lib/bluetooth` was cleared, on a new
   installation with the same home, and with two systems on one home and one adapter, everything
   stays. The price is that a device which was removed while the daemon did not run keeps its key.
 * **What is left over is told,** in `Snapshot::left_over`: every device that the daemon remembers
-  and BlueZ does not have, although it has the adapter, and whether it has a key or may have one.
-  Also one without a key: the daemon still has its address and its policy. A device that was just
-  removed is not there as long as the daemon is finding out what that means. `Remove` deletes the
-  key of such a device and all that is remembered of it. It looks twice as well, so it takes five
-  seconds, it does not ask BlueZ to remove anything, and it is refused in the same way while the
-  key cannot be deleted. The daemon writes down no names, so the state has none for it, only the
-  kind of device, its icon and its address.
+  and BlueZ does not have, and whether it has a key or may have one. Also one without a key: the
+  daemon still has its address and its policy. Also one whose adapter is not there: that may have
+  been pulled out for a moment, and then the device is in the list for that time, or it may never
+  return. And also one that was just removed, while the daemon is finding out what that means. So
+  at no time does the daemon have something of a device that no list speaks of. `Remove` deletes
+  the key of such a device and all that is remembered of it. It looks twice as well, so it takes
+  five seconds, it does not ask BlueZ to remove anything, and it is refused in the same way while
+  the key cannot be deleted. If BlueZ has the device again at one of the looks, it is removed like
+  any other. The daemon writes down no names, so the state has none for it, only the kind of
+  device, its icon and its address.
 * **Only a device that is known to have no key can go without the keyring.** In
   `known-devices.json` the daemon notes beside the opaque key of a device *that* it has an
   account key, or that it has none, and never the key itself. That it has none is known when the
@@ -162,6 +170,20 @@ learns from BlueZ which are paired, and `device-identities.json`, `device-policy
 `fast-pair-account-keys.json` stay where they are, unread and unchanged, with the devices, their
 policies and their keys in them. A key that an old daemon put into the keyring stays there
 untouched too, and a device from then has to be paired again to be given a new one.
+
+**Those old keys can be removed by hand only.** This daemon cannot tell whose they are, so it
+names them nowhere. Each is an item of the keyring with the attributes `xdg:schema`, which is
+`org.laufan.BluetoothDaemon.FastPairAccountKey`, and `device`, the opaque key that the old daemon
+had for the device (the right side of `devices` in `device-identities.json`). An application for
+passwords and keys such as Seahorse shows them and deletes them. In a terminal, for one device:
+
+```sh
+secret-tool clear xdg:schema org.laufan.BluetoothDaemon.FastPairAccountKey device <opaque key>
+```
+
+Without `device` and what follows it, that deletes every such key, those of this daemon too, and
+`secret-tool search` prints the keys themselves.
+
 The settings of the daemon as a whole and which adapters were on (`management-policy.json`,
 `runtime-state.json`) are not about remembered devices, and are read as before.
 

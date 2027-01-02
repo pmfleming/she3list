@@ -67,9 +67,9 @@ pub(super) async fn build(backend: &BluezBackend) -> Result<Snapshot> {
             device.identity.name.to_lowercase(),
         )
     });
-    // Not one of which the daemon is still finding out what has become of it.
     snapshot.left_over = backend.identities.left_over(&there);
-    (snapshot.left_over).retain(|it| !backend.goings.is_uncertain(&it.key));
+    // Nothing will be left of one that this daemon removes now.
+    (snapshot.left_over).retain(|it| !backend.goings.is_being_removed(&it.key));
     let left_over = |key: &str| snapshot.left_over.iter().any(|it| it.key == key);
     // It was there a moment ago, and is told once.
     (snapshot.devices).retain(|it| !left_over(&it.key));

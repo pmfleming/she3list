@@ -214,12 +214,17 @@ impl DeviceIdentityRegistry {
         self.persist_if(changed, &state);
     }
 
-    /// The remembered devices that are not `there`, although their adapter is: for the address of
-    /// each adapter, its devices.
-    pub(crate) fn missing(&self, there: &HashMap<String, HashSet<Address>>) -> BTreeSet<String> {
-        let state = self.state();
-        let missing = state.missing(there).map(|it| it.key.to_owned());
-        missing.collect()
+    /// The remembered devices that are not `there`: for the address of each adapter, its devices.
+    pub(crate) fn missing(&self, there: &HashMap<String, HashSet<Address>>) -> Missing {
+        let mut missing = Missing::default();
+        for it in self.state().missing(there) {
+            if it.adapter_is_there {
+                missing.devices.insert(it.key.into());
+            } else {
+                missing.with_their_adapter.insert(it.key.into());
+            }
+        }
+        missing
     }
 
     /// The same, with what is known of them.
@@ -254,6 +259,11 @@ impl DeviceIdentityRegistry {
         }
     }
 
+    /// Whatever BlueZ has said of it, it is there again.
+    pub(crate) fn is_not_removed(&self, device_key: &str) {
+        self.state().removed.remove(device_key);
+    }
+
     pub(crate) fn removed(&self) -> BTreeSet<String> {
         self.state().removed.clone()
     }
@@ -284,13 +294,14 @@ impl DeviceIdentityRegistry {
         self.persist_if(changed, &state);
     }
 
-    /// The same for all at once, as an open keyring has them.
-    pub(crate) fn note_keys(&self, devices: BTreeSet<String>) {
+    /// The same for all at once, as an open keyring has them. It may have more: what the daemon
+    /// of the old shell kept there. That is not known here, and so nothing is noted of it.
+    pub(crate) fn note_keys(&self, keys: &BTreeSet<String>) {
         let mut state = self.state();
-        let known = state.devices.values();
-        let without = known.filter(|it| !devices.contains(*it)).cloned().collect();
-        let changed = state.with_account_key != devices || state.without_account_key != without;
-        state.with_account_key = devices;
+        let known = state.devices.values().cloned();
+        let (with, without) = known.partition(|it| keys.contains(it));
+        let changed = state.with_account_key != with || state.without_account_key != without;
+        state.with_account_key = with;
         state.without_account_key = without;
         self.persist_if(changed, &state);
     }
@@ -323,9 +334,19 @@ impl DeviceIdentityRegistry {
     }
 }
 
-struct Missing<'a> {
+/// What BlueZ does not have.
+#[derive(Default)]
+pub(crate) struct Missing {
+    /// It has their adapter.
+    pub devices: BTreeSet<String>,
+    /// It does not have their adapter either, and that may have taken them along.
+    pub with_their_adapter: BTreeSet<String>,
+}
+
+struct MissingDevice<'a> {
     /// The address of its adapter.
     adapter: &'a str,
+    adapter_is_there: bool,
     address: Address,
     key: &'a str,
 }
@@ -342,20 +363,23 @@ impl RegistryFile {
         }
     }
 
-    /// The remembered devices that are not `there`, although their adapter is.
+    /// The remembered devices that are not `there`.
     fn missing<'a>(
         &'a self,
-        there: &'a HashMap<String, HashSet<Address>>,
-    ) -> impl Iterator<Item = Missing<'a>> {
+        there: &HashMap<String, HashSet<Address>>,
+    ) -> impl Iterator<Item = MissingDevice<'a>> {
         self.devices.iter().filter_map(|(identity, key)| {
-            there.iter().find_map(|(adapter, devices)| {
-                let address = identity.strip_prefix(adapter.as_str())?.strip_prefix(':')?;
-                let address = address.parse().ok()?;
-                (!devices.contains(&address)).then_some(Missing {
-                    adapter,
-                    address,
-                    key,
-                })
+            const ADDRESS: usize = ":00:00:00:00:00:00".len();
+            let (adapter, address) =
+                identity.split_at_checked(identity.len().checked_sub(ADDRESS)?)?;
+            let address = address.strip_prefix(':')?.parse().ok()?;
+            let devices = there.get(adapter);
+            let is_there = devices.is_some_and(|it| it.contains(&address));
+            (!is_there).then_some(MissingDevice {
+                adapter,
+                adapter_is_there: devices.is_some(),
+                address,
+                key,
             })
         })
     }

@@ -6,7 +6,7 @@ use super::{
         BluezBackend, monitor,
         tests::{alone, bus, made_up, there},
     },
-    Look, When,
+    Look, Missing, When,
 };
 use crate::{backend::BluetoothBackend, keyring::made_up::Store};
 
@@ -19,10 +19,15 @@ fn when(bluez: &str, adapters: u64) -> When {
 fn only_what_is_missing_under_the_same_circumstances_counts() {
     let look = Look {
         when: when(":1.5", 2),
-        missing: ["a".into()].into(),
+        missing: Missing {
+            devices: ["a".into()].into(),
+            with_their_adapter: ["c".into()].into(),
+        },
     };
     assert!(look.has_missed("a", &when(":1.5", 2)));
     assert!(!look.has_missed("b", &when(":1.5", 2)));
+    // It may have gone with its adapter.
+    assert!(!look.has_missed("c", &when(":1.5", 2)));
     // Another BlueZ, and an adapter that came or went.
     assert!(!look.has_missed("a", &when(":1.6", 2)));
     assert!(!look.has_missed("a", &when(":1.5", 3)));
@@ -101,4 +106,15 @@ async fn looks_after_keys(backend: &BluezBackend, story: impl Future<Output = ()
         ended = monitor::run(backend, hearing) => panic!("{ended:?}"),
         () = story => {}
     }
+}
+
+#[test]
+fn a_device_that_is_removed_here_is_known_until_that_is_over() {
+    let goings = super::Goings::default();
+    let removed = goings.is_removed_here("a");
+    // BlueZ may begin anew meanwhile.
+    goings.begin(":1.5".into(), ["a".into()].into());
+    assert!(goings.is_being_removed("a") && !goings.is_being_removed("b"));
+    drop(removed);
+    assert!(!goings.is_being_removed("a"));
 }
