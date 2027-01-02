@@ -93,7 +93,7 @@ pkgs.testers.runNixOSTest {
         code, output = machine.execute("nm-daemon --direct wifi scan --ifname wlan0 --strict --timeout 30 2>&1", timeout=40)
         if code == 0:
             break
-        assert "It took too long." in output, output
+        assert "timed out" in output, output
     else:
         raise AssertionError("strict startup scan never completed: " + output)
     machine.wait_until_succeeds("nmcli -t -f SSID device wifi list ifname wlan0 --rescan no | grep -qx CAFE", timeout=30)
