@@ -80,11 +80,13 @@ pub fn set_bluetooth_soft_blocked(switch: Option<&RadioSwitch>, blocked: bool) -
         .context("write Bluetooth rfkill state")
 }
 
-/// Whether there is a radio, whether one is switched off, and whether all are held off.
+/// Whether there is a radio, whether one is switched off, and whether all are held off: each by
+/// its own switch, or all by one that is of no adapter.
 fn read_bluetooth_state(root: impl AsRef<Path>) -> io::Result<(bool, bool, bool)> {
     let mut present = false;
     let mut soft = false;
-    let mut hard = true;
+    let mut all = false;
+    let mut each = None;
     let entries = match fs::read_dir(root) {
         Ok(entries) => entries,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok((false, false, false)),
@@ -97,20 +99,35 @@ fn read_bluetooth_state(root: impl AsRef<Path>) -> io::Result<(bool, bool, bool)
         }
         present = true;
         soft |= read_flag(&path.join("soft"))?;
-        hard &= read_flag(&path.join("hard"))?;
+        let hard = read_flag(&path.join("hard"))?;
+        if is_of_an_adapter(&path) {
+            each = Some(each.unwrap_or(true) && hard);
+        } else {
+            all |= hard;
+        }
     }
-    Ok((present, soft, present && hard))
+    Ok((present, soft, all || each == Some(true)))
 }
 
-/// Whether a switch on the machine holds this adapter off. One that Linux has no switch for is
-/// not held off.
+/// Whether a switch on the machine holds this adapter off: its own, or one that is of no adapter
+/// and so holds all of them. One that Linux has no switch for is not held off.
 pub fn is_hard_blocked(switch: Option<&RadioSwitch>, adapter_name: &str) -> bool {
     let entries = switch.and_then(|switch| fs::read_dir(&switch.radios).ok());
     entries.into_iter().flatten().flatten().any(|entry| {
         let path = entry.path();
-        fs::read_to_string(path.join("name")).is_ok_and(|name| name.trim() == adapter_name)
-            && read_flag(&path.join("hard")).unwrap_or(false)
+        let reads = |field| fs::read_to_string(path.join(field)).unwrap_or_default();
+        reads("type").trim() == "bluetooth"
+            && (reads("name").trim() == adapter_name || !is_of_an_adapter(&path))
+            && reads("hard").trim() == "1"
     })
+}
+
+/// Linux names the switch of an adapter after it. Other drivers have one for the whole machine,
+/// such as `tpacpi_bluetooth_sw`.
+fn is_of_an_adapter(entry: &Path) -> bool {
+    let name = fs::read_to_string(entry.join("name")).unwrap_or_default();
+    let number = name.trim().strip_prefix("hci");
+    number.is_some_and(|it| !it.is_empty() && it.bytes().all(|it| it.is_ascii_digit()))
 }
 
 fn read_flag(path: &Path) -> io::Result<bool> {
@@ -128,26 +145,31 @@ mod tests {
         let root = tempfile::tempdir()?;
         assert_eq!(read_bluetooth_state(root.path())?, (false, false, false));
         for (name, kind, soft, hard) in [
-            ("a", "bluetooth\n", "1\n", "0\n"),
-            ("b", "bluetooth", "0", "0"),
-            ("wifi", "wlan", "1", "1"),
+            ("hci0", "bluetooth\n", "1\n", "0\n"),
+            ("hci1", "bluetooth", "0", "0"),
+            ("phy0", "wlan", "1", "1"),
         ] {
             let path = root.path().join(name);
             fs::create_dir(&path)?;
-            for (field, value) in [("type", kind), ("soft", soft), ("hard", hard)] {
+            for (field, value) in [
+                ("name", name),
+                ("type", kind),
+                ("soft", soft),
+                ("hard", hard),
+            ] {
                 fs::write(path.join(field), value)?;
             }
         }
-        fs::remove_file(root.path().join("wifi/soft"))?;
+        fs::remove_file(root.path().join("phy0/soft"))?;
         assert_eq!(read_bluetooth_state(root.path())?, (true, true, false));
         // All are held off only when each of them is.
-        fs::write(root.path().join("a/hard"), "1")?;
+        fs::write(root.path().join("hci0/hard"), "1")?;
         assert_eq!(read_bluetooth_state(root.path())?, (true, true, false));
-        fs::write(root.path().join("b/hard"), "1")?;
+        fs::write(root.path().join("hci1/hard"), "1")?;
         assert_eq!(read_bluetooth_state(root.path())?, (true, true, true));
-        fs::remove_file(root.path().join("b/hard"))?;
+        fs::remove_file(root.path().join("hci1/hard"))?;
         assert!(read_bluetooth_state(root.path()).is_err());
-        assert!(read_bluetooth_state(root.path().join("a/type")).is_err());
+        assert!(read_bluetooth_state(root.path().join("hci0/type")).is_err());
         assert_eq!(
             read_bluetooth_state(root.path().join("absent"))?,
             (false, false, false)
@@ -182,5 +204,42 @@ mod tests {
         assert!(!is_hard_blocked(Some(&switch), "hci2") && !is_hard_blocked(None, "hci0"));
         fs::write(root.path().join("rfkill1/hard"), "1").unwrap();
         assert!(radio_state(Some(&switch), 2, false).hard_blocked);
+    }
+
+    /// Some machines have a switch of their own beside that of the adapter. It is not named
+    /// after one, and holds all of them off.
+    #[test]
+    fn a_switch_that_is_of_no_adapter_is_that_of_all() {
+        let root = tempfile::tempdir().unwrap();
+        let switch = RadioSwitch {
+            device: root.path().join("none"),
+            radios: root.path().into(),
+        };
+        let sets = |number: u8, kind: &str, name: &str, hard: &str| {
+            let path = root.path().join(format!("rfkill{number}"));
+            fs::create_dir_all(&path).unwrap();
+            for (field, value) in [
+                ("type", kind),
+                ("name", name),
+                ("soft", "0"),
+                ("hard", hard),
+            ] {
+                fs::write(path.join(field), format!("{value}\n")).unwrap();
+            }
+        };
+        sets(0, "bluetooth", "hci0", "0");
+        sets(1, "bluetooth", "tpacpi_bluetooth_sw", "1");
+        for adapter in ["hci0", "hci1"] {
+            assert!(is_hard_blocked(Some(&switch), adapter), "{adapter}");
+        }
+        let now = radio_state(Some(&switch), 1, true);
+        assert!(now.hard_blocked && !now.operational, "{now:?}");
+        // It lets them go, and holds nobody off any more. That of another radio never did.
+        sets(1, "bluetooth", "tpacpi_bluetooth_sw", "0");
+        sets(2, "wlan", "phy0", "1");
+        assert!(!is_hard_blocked(Some(&switch), "hci0"));
+        assert!(!radio_state(Some(&switch), 1, true).hard_blocked);
+        sets(0, "bluetooth", "hci0", "1");
+        assert!(radio_state(Some(&switch), 1, true).hard_blocked);
     }
 }
