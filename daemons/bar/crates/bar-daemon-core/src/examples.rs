@@ -1,10 +1,7 @@
-//! For the tests: a state of every stream where everything optional is present, and
-//! reading an answer as its callers do.
+//! For the tests: a state of every stream where everything optional is present.
 use std::collections::BTreeMap;
 
-use bar_api::{API, Call, WireError, examples, read_result, replies::ErrorCode};
-use serde::de::DeserializeOwned;
-use serde_json::Value;
+use bar_api::examples;
 
 use crate::{
     display_policy::DisplayPolicyState,
@@ -54,8 +51,8 @@ pub(crate) fn snapshot() -> BarSnapshot {
             profile_bindings: displays.profile_bindings,
         },
         osd_hardware: examples::osd_hardware(),
-        notifications: examples::notifications(),
-        notification_active: examples::notification_active(),
+        notifications: bar_api::notifications::examples::notifications(),
+        notification_active: bar_api::notifications::examples::active(),
         updates: UpdateState {
             available: true,
             ..Default::default()
@@ -85,15 +82,4 @@ pub(crate) async fn publish(state: &StateStore, snapshot: BarSnapshot) {
         .await;
     state.update_updates(snapshot.updates).await;
     state.update_timezone(snapshot.timezone).await;
-}
-
-/// What a daemon answered to the method `C`, or why it refused.
-pub(crate) fn answered<C: Call>(reply: &Value) -> Result<C::Result, ErrorCode>
-where
-    C::Result: DeserializeOwned,
-{
-    read_result::<C>(API, &reply.to_string()).map_err(|error| match error {
-        WireError::Refused(refusal) => ErrorCode::parse(&refusal.code).expect(&refusal.code),
-        other => panic!("{}: {other}", C::NAME),
-    })
 }

@@ -28,6 +28,11 @@ mod storage;
 mod swaync;
 mod timeline;
 
+/// A number of notifications, of which the daemon never has so many.
+pub(crate) fn count(of: usize) -> u32 {
+    u32::try_from(of).unwrap_or(u32::MAX)
+}
+
 /// What the daemon does with the types of `bar-api`.
 pub(crate) mod rules {
     pub(super) use super::sharing::SharingRules;

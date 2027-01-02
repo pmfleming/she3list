@@ -178,15 +178,15 @@ fn subprocess_entry() {
                     writes.set_dnd(true, None);
                     drop(writes);
                     store
-                        .settings(Some(super::settings::Settings {
+                        .set_settings(super::settings::Settings {
                             history_days: 7,
                             ..Default::default()
-                        }))
+                        })
                         .await
                         .unwrap();
                 } else {
                     assert_eq!((last_id, dnd, until), (1, true, None));
-                    assert_eq!(store.settings(None).await.unwrap().history_days, 7);
+                    assert_eq!(store.settings().await.unwrap().history_days, 7);
                     let rows = store.list(None, 10).await.unwrap();
                     assert_eq!(rows.len(), 1, "reboot must reopen, not reset the new store");
                     assert_eq!(rows[0].notification.id, 1);

@@ -6,9 +6,10 @@ All notable changes to bar-daemon are documented here. The project follows Keep 
 
 ### Changed
 
-- Speak typed messages on a binary socket in `power-daemon` and `activity-daemon`, without JSON,
-  and without names of their own on the bus. Old callers of their lines, of
-  `org.laufan.BarPowerDaemon` and of `org.laufan.BarActivityDaemon` get nothing.
+- Speak typed messages on a binary socket in `power-daemon`, `activity-daemon` and
+  `notification-daemon`, without JSON, and without names of their own on the bus. Old callers of
+  their lines, of `org.laufan.BarPowerDaemon`, of `org.laufan.BarActivityDaemon` and of
+  `org.laufan.BarNotificationDaemon` get nothing. `org.freedesktop.Notifications` is as it was.
 
 - Take the types of most messages from the new crate `bar-api`, which callers in Rust
   use too. Nothing on the wire changes.

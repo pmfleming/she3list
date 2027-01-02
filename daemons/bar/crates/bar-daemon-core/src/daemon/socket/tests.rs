@@ -1,11 +1,6 @@
 //! Real listener/D-Bus parity without starting monitors or touching host services.
 use super::*;
-use crate::{
-    activity::notifications::{engine::NotificationEngine, service::NotificationService},
-    api::ApiService,
-    media::MediaService,
-    state::StateStore,
-};
+use crate::{api::ApiService, media::MediaService, state::StateStore};
 use serde_json::{Value, json};
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
@@ -52,7 +47,6 @@ async fn demand(state: &StateStore, expected: usize) {
 async fn fixture_daemon(state: StateStore) -> BarDaemon {
     let api = ApiService::new(
         state.clone(),
-        NotificationService::native(NotificationEngine::new(state.clone()).await),
         MediaService::default(),
         crate::brightness::BrightnessService::new(state.clone()),
     );

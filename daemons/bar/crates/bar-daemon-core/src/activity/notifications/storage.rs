@@ -17,7 +17,7 @@ use turso::params;
 use super::{
     center::{self, Candidate, CenterPage, CenterQuery},
     database::NotificationStore,
-    history::{CatalogRecord, MAX_PAGE, PAGE_BYTES, Position, SCOPE_LIMIT, search_text},
+    history::{CatalogRecord, MAX_PAGE, PAGE_BYTES, Position, SCOPE_LIMIT, search_text, size},
     model::{ActiveNotification, HistoryNotification},
     persistence::Mutation,
     policy::AppPolicy,
@@ -43,7 +43,7 @@ impl NotificationStore {
         self.delete_where(
             "created_unix_ms < ?2 OR (closed_unix_ms IS NOT NULL
              AND history_id < COALESCE((SELECT history_id FROM notifications ORDER BY history_id DESC LIMIT 1 OFFSET ?1), 0))",
-            vec![i64::try_from(SCOPE_LIMIT - 1)?.into(), integer(cutoff)?.into()]).await.context("prune notification history")
+            vec![i64::from(SCOPE_LIMIT - 1).into(), integer(cutoff)?.into()]).await.context("prune notification history")
     }
     pub(super) async fn apply(&mut self, mutation: Mutation) -> Result<()> {
         self.begin().await?;
@@ -111,10 +111,7 @@ impl NotificationStore {
             .await?;
             return Ok(());
         }
-        ensure!(
-            serde_json::to_vec(notification)?.len() <= PAGE_BYTES,
-            "Notification exceeds history page byte limit"
-        );
+        size(notification)?;
         let id = self.save_content(notification).await?;
         self.save_children(id, notification).await
     }
@@ -195,7 +192,7 @@ impl NotificationStore {
         );
         // At most one detail is fetched before the synchronous pure projection.
         // The serialized owner cannot interleave a mutation with either phase.
-        let selected = if query.view == "app" {
+        let selected = if query.view == center::View::App {
             previews.iter().find(|p| {
                 p.matches
                     && query
@@ -228,13 +225,12 @@ impl NotificationStore {
         center::project(previews, query, epoch, revision, |_| {
             detail.context("notification no longer retained")
         })
-        .map_err(anyhow::Error::new)
     }
     pub(super) async fn query(
         &self,
         query: &str,
         before: Option<Position>,
-        limit: usize,
+        limit: u32,
         excluded: &[(u64, u32)],
     ) -> Result<Vec<CatalogRecord>> {
         ensure!(
@@ -249,7 +245,7 @@ impl NotificationStore {
         'pages: for chunk in ids.chunks(8) {
             for record in self.records(chunk).await? {
                 let record = catalog_record(record);
-                bytes += serde_json::to_vec(&record)?.len();
+                bytes += size(&record)?;
                 records.push(record);
                 // Include one overflow row so history::page can produce its cursor.
                 if bytes > PAGE_BYTES {
@@ -262,16 +258,28 @@ impl NotificationStore {
     pub(super) async fn list(
         &self,
         before: Option<i64>,
-        limit: usize,
+        limit: u32,
     ) -> Result<Vec<HistoryNotification>> {
         self.healthy()?;
         let mut rows = self.connection.query("SELECT history_id FROM notifications WHERE history_id < ?1 ORDER BY history_id DESC LIMIT ?2",
-            params![before.unwrap_or(i64::MAX), i64::try_from(limit)?]).await?;
+            params![before.unwrap_or(i64::MAX), i64::from(limit)]).await?;
         let mut ids = Vec::new();
         while let Some(row) = rows.next().await? {
             ids.push(row.get(0)?);
         }
-        self.records(&ids).await
+        // It ends early rather than being longer than an answer can be.
+        let mut records = Vec::new();
+        let mut bytes = 0;
+        for chunk in ids.chunks(8) {
+            for record in self.records(chunk).await? {
+                bytes += size(&record)?;
+                if bytes > PAGE_BYTES && !records.is_empty() {
+                    return Ok(records);
+                }
+                records.push(record);
+            }
+        }
+        Ok(records)
     }
 }
 

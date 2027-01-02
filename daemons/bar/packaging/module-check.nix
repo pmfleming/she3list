@@ -55,7 +55,7 @@ assert builtins.elem "hypr-monitor-auto.service"
   session.systemd.user.services.compositor-daemon.unitConfig.Conflicts;
 assert
   session.systemd.user.services.notification-daemon.serviceConfig.BusName
-  == "org.laufan.BarNotificationDaemon";
+  == "org.freedesktop.Notifications";
 assert
   session.systemd.user.services.compositor-daemon.serviceConfig.BusName
   == "org.laufan.BarCompositorDaemon";
@@ -103,6 +103,10 @@ pkgs.runCommand "bar-daemon-module-contract" { } ''
   test ! -e "$runtime/share/dbus-1/system-services"
   test ! -e "$runtime/share/dbus-1/system.d"
   test ! -e "$runtime/share/polkit-1"
+  test -f "$runtime/share/dbus-1/services/org.freedesktop.Notifications.service"
+  for name in Notification Power Activity; do
+    test ! -e "$runtime/share/dbus-1/services/org.laufan.Bar''${name}Daemon.service"
+  done
   for name in bar-daemon notification-daemon power-daemon compositor-daemon activity-daemon; do
     test -x "$runtime/bin/$name"
     test -f "$runtime/share/systemd/user/$name.service"

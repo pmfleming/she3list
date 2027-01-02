@@ -2,56 +2,67 @@
 //! metadata, not 5,000 bodies, and never changes notification lifecycle state.
 use std::collections::BTreeMap;
 
-use bar_api::notifications::center::{AppSummary, Preview, PreviewHints, view};
-pub(crate) use bar_api::notifications::center::{CenterPage, CenterQuery};
+use anyhow::{Context as _, Result};
+use bar_api::notifications::center::{AppPage, AppSummary, AppsPage, Preview, PreviewHints};
+pub(crate) use bar_api::notifications::center::{CenterPage, CenterQuery, View};
+use shelllist_daemon_core::{field_name, socket::Rule};
 
 use super::{
-    history::{CatalogRecord, HistoryError, PAGE_BYTES, invalid, normalize_search},
+    count,
+    history::{CatalogRecord, changed, check_position, normalize_search, size},
     model::ActiveNotification,
     rules::*,
 };
+use crate::activity::refusal::check;
 
 pub(crate) const INDEX_SIZE: usize = 5;
 pub(crate) const APP_PAGE_SIZE: usize = 50;
+pub(super) const PERIODS: [&str; 4] = ["today", "week", "month", "older"];
 
 pub(crate) trait CenterRules {
-    fn normalize(&mut self) -> Result<(), HistoryError>;
-    fn validate_revision(&self, epoch: &str, revision: u64) -> Result<(), HistoryError>;
+    fn normalize(&mut self) -> Result<()>;
+    fn validate_revision(&self, epoch: &str, revision: u64) -> Result<()>;
 }
 
 impl CenterRules for CenterQuery {
-    fn normalize(&mut self) -> Result<(), HistoryError> {
-        if ![view::APPS, view::APP, view::TIMELINE].contains(&self.view.as_str())
-            || self.offset > 5200
-            || self.date.as_ref().is_some_and(|s| s.len() > 10)
-            || self.period_day.as_ref().is_some_and(|s| s.len() > 10)
-            || (self.period_groups
-                && self
-                    .date
-                    .as_ref()
-                    .is_some_and(|s| !["today", "week", "month", "older"].contains(&s.as_str())))
-            || self.timeline_anchor.as_ref().is_some_and(|s| s.len() > 64)
-            || self.page == 0
-            || self.page > 1040
-            || [&self.app_key, &self.app_anchor, &self.group_key]
-                .into_iter()
-                .flatten()
-                .any(|s| s.len() > 4096)
-            || self.selected.is_some_and(|p| p.id == 0 || p.created == 0)
-        {
-            return Err(HistoryError::Invalid);
+    fn normalize(&mut self) -> Result<()> {
+        for (number, field, least, most) in [
+            (self.offset, field_name!("offset"), 0, 5200),
+            (self.page, field_name!("page"), 1, 1040),
+        ] {
+            let rule = Rule::Range { least, most };
+            let right = (least..=most).contains(&number.into());
+            check(right, field, rule, "there is no such page")?;
         }
-        if self.page_anchor.is_some_and(invalid) {
-            return Err(HistoryError::Invalid);
+        for (key, field, most) in [
+            (&self.app_key, field_name!("app_key"), 4096),
+            (&self.app_anchor, field_name!("app_anchor"), 4096),
+            (&self.group_key, field_name!("group_key"), 4096),
+            (&self.timeline_anchor, field_name!("timeline_anchor"), 64),
+        ] {
+            let right = key.as_ref().is_none_or(|it| it.len() <= most);
+            let most = most as u32;
+            let rule = Rule::Length { least: 0, most };
+            check(right, field, rule, "the key is too long")?;
         }
+        let day = |it: &String| it.len() <= 10;
+        let date = |it: &String| match self.period_groups {
+            true => PERIODS.contains(&it.as_str()),
+            false => day(it),
+        };
+        let (right, field) = (self.date.as_ref().is_none_or(date), field_name!("date"));
+        check(right, field, Rule::Form, "no such date or period")?;
+        let right = self.period_day.as_ref().is_none_or(day);
+        let field = field_name!("period_day");
+        check(right, field, Rule::Form, "no such date")?;
+        check_position(self.selected, field_name!("selected"))?;
+        check_position(self.page_anchor, field_name!("page_anchor"))?;
         normalize_search(&mut self.query)
     }
-    fn validate_revision(&self, epoch: &str, revision: u64) -> Result<(), HistoryError> {
-        if self.offset > 0
-            && (self.epoch.as_deref() != Some(epoch)
-                || self.revision.as_deref() != Some(revision.to_string().as_str()))
-        {
-            return Err(HistoryError::Stale);
+    fn validate_revision(&self, epoch: &str, revision: u64) -> Result<()> {
+        let same = self.epoch.as_deref() == Some(epoch) && self.revision == Some(revision);
+        if self.offset > 0 && !same {
+            return Err(changed());
         }
         Ok(())
     }
@@ -146,7 +157,7 @@ pub(crate) fn project(
     epoch: &str,
     revision: u64,
     lookup: impl FnOnce(&Candidate) -> anyhow::Result<CatalogRecord>,
-) -> Result<CenterPage, HistoryError> {
+) -> Result<CenterPage> {
     project_at(
         rows,
         query,
@@ -164,10 +175,10 @@ pub(crate) fn project_at(
     revision: u64,
     today: chrono::NaiveDate,
     lookup: impl FnOnce(&Candidate) -> anyhow::Result<CatalogRecord>,
-) -> Result<CenterPage, HistoryError> {
+) -> Result<CenterPage> {
     query.validate_revision(epoch, revision)?;
     rows.sort_by_key(|p| std::cmp::Reverse(p.position()));
-    if query.view == view::APPS {
+    if query.view == View::Apps {
         return project_apps(rows, query, epoch, revision);
     }
     let key = query
@@ -187,34 +198,32 @@ pub(crate) fn project_at(
     rows.retain(|p| p.app_key == key);
     let total_count = rows.len();
     rows.retain(|p| p.matches);
-    if query.view == view::TIMELINE {
+    if query.view == View::Timeline {
         return checked(CenterPage::Timeline(super::timeline::project_at(
             rows, query, epoch, revision, today,
         )?));
     }
-    let count = rows.len();
-    let pages = count.div_ceil(INDEX_SIZE).max(1);
+    let matching = rows.len();
+    let pages = matching.div_ceil(INDEX_SIZE).max(1);
     let page = query
         .page_anchor
         .and_then(|a| rows.iter().position(|p| p.position() == (a.created, a.id)))
-        .map_or(query.page, |index| index / INDEX_SIZE + 1)
+        .map_or(query.page as usize, |index| index / INDEX_SIZE + 1)
         .min(pages);
     let selected = query
         .selected
         .and_then(|s| rows.iter().find(|p| p.position() == (s.created, s.id)))
         .map(lookup)
-        .transpose()
-        .map_err(HistoryError::Unavailable)?
-        .map(Box::new);
-    checked(CenterPage::App {
+        .transpose()?;
+    checked(CenterPage::App(Box::new(AppPage {
         epoch: epoch.into(),
-        revision: revision.to_string(),
+        revision,
         query: query.query.clone(),
         app_key: key,
-        count,
-        total_count,
-        page,
-        pages,
+        count: count(matching),
+        total_count: count(total_count),
+        page: count(page),
+        pages: count(pages),
         overview: rows.iter().take(3).map(|row| row.preview.clone()).collect(),
         entries: rows
             .into_iter()
@@ -223,14 +232,14 @@ pub(crate) fn project_at(
             .map(|row| row.preview)
             .collect(),
         selected,
-    })
+    })))
 }
 fn project_apps(
     rows: Vec<Candidate>,
     query: &CenterQuery,
     epoch: &str,
     revision: u64,
-) -> Result<CenterPage, HistoryError> {
+) -> Result<CenterPage> {
     let mut groups = BTreeMap::<String, AppGroup>::new();
     for row in rows {
         let group = groups.entry(row.app_key.clone()).or_default();
@@ -245,44 +254,36 @@ fn project_apps(
         .filter_map(|(key, group)| {
             Some(AppSummary {
                 key,
-                count: group.count,
-                total_count: group.total_count,
+                count: count(group.count),
+                total_count: count(group.total_count),
                 latest: group.latest?.preview,
             })
         })
         .collect();
     apps.sort_by_key(|app| std::cmp::Reverse((app.latest.created_unix_ms, app.latest.id)));
     let total_apps = apps.len();
-    let end = (query.offset + APP_PAGE_SIZE).min(total_apps);
+    let end = (query.offset as usize + APP_PAGE_SIZE).min(total_apps);
     let anchor_reached = query.app_anchor.as_ref().is_none_or(|key| {
         apps.iter()
             .position(|app| &app.key == key)
             .is_none_or(|index| index < end)
     });
-    checked(CenterPage::Apps {
+    checked(CenterPage::Apps(AppsPage {
         epoch: epoch.into(),
-        revision: revision.to_string(),
+        revision,
         query: query.query.clone(),
         apps: apps
             .into_iter()
-            .skip(query.offset)
+            .skip(query.offset as usize)
             .take(APP_PAGE_SIZE)
             .collect(),
-        total_apps,
+        total_apps: count(total_apps),
         offset: query.offset,
-        next_offset: (end < total_apps).then_some(end),
+        next_offset: (end < total_apps).then_some(count(end)),
         anchor_reached,
-    })
+    }))
 }
-fn checked(page: CenterPage) -> Result<CenterPage, HistoryError> {
-    if serde_json::to_vec(&page)
-        .map_err(|e| HistoryError::Unavailable(e.into()))?
-        .len()
-        > PAGE_BYTES
-    {
-        return Err(HistoryError::Unavailable(anyhow::anyhow!(
-            "Notification center page exceeds byte limit"
-        )));
-    }
+fn checked(page: CenterPage) -> Result<CenterPage> {
+    size(&page).context("Notification center page exceeds byte limit")?;
     Ok(page)
 }

@@ -25,18 +25,10 @@ let
     name: unit: pkgs.writeText "${name}.service" ((import ./packaging/render-unit.nix pkgs.lib) unit)
   ) standaloneServices;
   activationFiles = pkgs.lib.listToAttrs (
-    pkgs.lib.concatMap (
-      name:
-      map
-        (bus: {
-          name = "${bus}.service";
-          value = pkgs.writeText "${bus}.service" "[D-BUS Service]\nName=${bus}\nExec=@out@/bin/${name} daemon\nSystemdService=${name}.service\n";
-        })
-        (
-          pkgs.lib.optional (serviceSpecs.${name} ? bus) serviceSpecs.${name}.bus
-          ++ serviceSpecs.${name}.aliases
-        )
-    ) (builtins.attrNames serviceSpecs)
+    pkgs.lib.mapAttrsToList (name: { bus, ... }: {
+      name = "${bus}.service";
+      value = pkgs.writeText "${bus}.service" "[D-BUS Service]\nName=${bus}\nExec=@out@/bin/${name} daemon\nSystemdService=${name}.service\n";
+    }) (pkgs.lib.filterAttrs (_: spec: spec ? bus) serviceSpecs)
   );
   sessionUnits = pkgs.runCommand "bar-session-unit-templates" { } ''
     ${pkgs.lib.concatStringsSep "\n" (

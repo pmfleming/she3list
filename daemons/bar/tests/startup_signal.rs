@@ -21,7 +21,7 @@ fn a_signal_during_startup_is_kept_for_the_usual_clean_up() {
             ),
             (
                 env!("CARGO_BIN_EXE_notification-daemon"),
-                "bar-daemon started",
+                "notification-daemon started",
             ),
             (env!("CARGO_BIN_EXE_bar-daemon"), "bar-daemon started"),
         ] {

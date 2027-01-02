@@ -7,6 +7,7 @@ use std::{
 };
 
 use super::schema::{SCHEMA, VERSION};
+use crate::activity::refusal::Cause;
 use anyhow::{Context, Result, ensure};
 use turso::Connection;
 
@@ -258,7 +259,8 @@ impl NotificationStore {
                 Ok(_) => Ok(value),
                 Err(error) => {
                     self.blocked = true;
-                    Err(error)
+                    let sentence = format!("it is not known whether this was saved: {error}");
+                    Err(Cause::Unconfirmed.after(error, sentence))
                 }
             },
             Err(error) => Err(error),

@@ -10,6 +10,7 @@ use super::{
     history::{CatalogRecord, Position},
     model::{ActiveNotification, HistoryNotification},
 };
+use crate::activity::refusal::Cause;
 
 const QUEUE_CAPACITY: usize = 1024;
 
@@ -74,13 +75,13 @@ enum PersistenceCommand {
     Query {
         query: String,
         before: Option<Position>,
-        limit: usize,
+        limit: u32,
         excluded: Vec<(u64, u32)>,
         response: oneshot::Sender<Result<Vec<CatalogRecord>>>,
     },
     List {
         before_history_id: Option<i64>,
-        limit: usize,
+        limit: u32,
         response: oneshot::Sender<Result<Vec<HistoryNotification>>>,
     },
     Shutdown {
@@ -157,15 +158,21 @@ impl NotificationPersistence {
             mutations: Vec::new(),
         })
     }
-    pub(crate) async fn settings(
-        &self,
-        value: Option<super::settings::Settings>,
-    ) -> Result<super::settings::Settings> {
-        self.request(|response| PersistenceCommand::Settings { value, response })
+    pub(crate) async fn settings(&self) -> Result<super::settings::Settings> {
+        self.request(|response| PersistenceCommand::Settings {
+            value: None,
+            response,
+        })
+        .await
+    }
+    pub(crate) async fn set_settings(&self, settings: super::settings::Settings) -> Result<()> {
+        let value = Some(settings);
+        self.write(|response| PersistenceCommand::Settings { value, response })
             .await
+            .map(drop)
     }
     pub(crate) async fn prune(&self) -> Result<usize> {
-        self.request(|response| PersistenceCommand::Prune { response })
+        self.write(|response| PersistenceCommand::Prune { response })
             .await
     }
     pub(crate) async fn save_once(
@@ -173,7 +180,7 @@ impl NotificationPersistence {
         key: String,
         notification: ActiveNotification,
     ) -> Result<bool> {
-        self.request(|response| PersistenceCommand::Once {
+        self.write(|response| PersistenceCommand::Once {
             key,
             notification: Box::new(notification),
             response,
@@ -193,7 +200,7 @@ impl NotificationPersistence {
         .await
     }
     pub(crate) async fn delete(&self, positions: Vec<Position>) -> Result<()> {
-        self.request(|response| PersistenceCommand::Delete {
+        self.write(|response| PersistenceCommand::Delete {
             positions,
             response,
         })
@@ -204,7 +211,7 @@ impl NotificationPersistence {
         key: String,
         policy: super::policy::AppPolicy,
     ) -> Result<()> {
-        self.request(|response| PersistenceCommand::Policy {
+        self.write(|response| PersistenceCommand::Policy {
             key,
             policy,
             response,
@@ -237,7 +244,7 @@ impl NotificationPersistence {
         &self,
         query: String,
         before: Option<Position>,
-        limit: usize,
+        limit: u32,
         excluded: Vec<(u64, u32)>,
     ) -> Result<Vec<CatalogRecord>> {
         self.request(|response| PersistenceCommand::Query {
@@ -252,7 +259,7 @@ impl NotificationPersistence {
     pub(crate) async fn list(
         &self,
         before_history_id: Option<i64>,
-        limit: usize,
+        limit: u32,
     ) -> Result<Vec<HistoryNotification>> {
         self.request(|response| PersistenceCommand::List {
             before_history_id,
@@ -275,14 +282,30 @@ impl NotificationPersistence {
         &self,
         command: impl FnOnce(oneshot::Sender<Result<T>>) -> PersistenceCommand,
     ) -> Result<T> {
+        self.ask(command)
+            .await?
+            .context("notification persistence worker stopped")?
+    }
+    /// When the worker takes it and then stops, nobody knows whether it was written.
+    async fn write<T>(
+        &self,
+        command: impl FnOnce(oneshot::Sender<Result<T>>) -> PersistenceCommand,
+    ) -> Result<T> {
+        let sentence = "notification persistence worker stopped while it wrote";
+        self.ask(command)
+            .await?
+            .map_err(|error| Cause::Unconfirmed.after(error, sentence))?
+    }
+    async fn ask<T>(
+        &self,
+        command: impl FnOnce(oneshot::Sender<Result<T>>) -> PersistenceCommand,
+    ) -> Result<Result<Result<T>, oneshot::error::RecvError>> {
         let (response, receiver) = oneshot::channel();
         self.commands
             .send(command(response))
             .await
             .context("notification persistence worker stopped")?;
-        receiver
-            .await
-            .context("notification persistence worker stopped")?
+        Ok(receiver.await)
     }
 }
 

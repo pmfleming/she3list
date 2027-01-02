@@ -10,7 +10,7 @@
 
 ## Runtime
 
-The daemon exports one session D-Bus object and starts one monitor per domain. Monitors normalize upstream changes into `BarSnapshot`. `StateStore` compares complete domain values, suppresses duplicates, and broadcasts only changed domains. Subscribers receive an initial domain value followed by ordered changes.
+Each daemon has one socket, or still one session D-Bus object, and starts one monitor per domain. Monitors normalize upstream changes into `BarSnapshot`. `StateStore` compares complete domain values, suppresses duplicates, and broadcasts only changed domains. Subscribers receive an initial domain value followed by ordered changes.
 
 Unavailable integrations produce a typed domain state rather than terminating the daemon. Monitors reconnect with bounded delays or periodic recovery checks.
 
@@ -113,6 +113,6 @@ audio. It requires the `pipewire` executable (included in the dev shell). The Ni
 
 ## Transport
 
-`power-daemon` and `activity-daemon` are on the [binary socket](../README.md#the-sockets). Of the others, the same versioned envelopes go over the socket, over D-Bus and through the `bar-daemon client` JSONL bridge. Subscription signals are directed to their calling D-Bus owner, and owner loss terminates and removes the subscription. The JSONL client reports service-owner replacement as a transport failure so its supervisor reconnects and restores subscriptions. The messages are types in `api/bar`, which the daemons and the shell share, so a changed field does not compile on the other side. Tests ask each daemon over a socket and read its answers with these types.
+`power-daemon`, `activity-daemon` and `notification-daemon` are on the [binary socket](../README.md#the-sockets). Of the other two, the same versioned envelopes go over the socket, over D-Bus and through the `bar-daemon client` JSONL bridge. Subscription signals are directed to their calling D-Bus owner, and owner loss terminates and removes the subscription. The JSONL client reports service-owner replacement as a transport failure so its supervisor reconnects and restores subscriptions. The messages are types in `api/bar`, which the daemons and the shell share, so a changed field does not compile on the other side. Tests ask each daemon over a socket and read its answers with these types.
 
 ThinkPad threshold writes cross a separate system-bus boundary. The root helper accepts only `BAT` followed by digits, validates that the target is a battery with both threshold attributes, authorizes the caller with polkit, writes in a firmware-safe order, verifies readback, and rolls back a partial write. The session daemon never writes sysfs directly. See [`battery.md`](battery.md) for the complete policy and recovery model.

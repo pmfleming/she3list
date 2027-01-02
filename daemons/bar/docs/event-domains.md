@@ -8,9 +8,9 @@ same snapshot lock used by commits, before receiving initial state. Duplicate
 stream names are deduplicated. Owner cancellation drops the forwarding JoinSet
 and all its domain receivers (including the work-area demand token).
 
-* Battery, power-sleep, active notifications and hardware OSD retain bounded
-  128-entry broadcasts: operation phases, notification lifecycle and hardware
-  edges can matter. A lag signal names only that receiver's stream.
+* Battery, power-sleep and hardware OSD retain bounded 128-entry broadcasts:
+  operation phases and hardware edges can matter. A lag signal names only that
+  receiver's stream.
 * The other streams are complete, replaceable state on watch channels. Slow
   readers receive the latest state; skipped intermediate snapshots are measured
   as **coalescing**, not an operation-history gap.
@@ -66,8 +66,7 @@ Counters describe in-process publication/delivery, not total D-Bus wire overhead
 
 The deterministic paused-receiver baseline publishes 1,024 audio values: the old
 capacity-128 shared ring reports 896 lost events; the watch reader coalesces 1,023
-values to the latest, while battery/notification receivers receive neither audio
-nor gaps. A separate 256-event battery burst reports 128 lost transitions only
+values to the latest, while battery receivers receive neither audio nor gaps. A separate 256-event battery burst reports 128 lost transitions only
 on battery. This is a saturation experiment, **not** a claim that ordinary audio
 or workspace use overflows a channel. Real peer-D-Bus signal tests exercise the
 production domain forwarder; the tests of the older QML shell exercised generation loss,
@@ -82,7 +81,7 @@ zero shared backpressure or bounded notification payload bytes.
 
 Notifications, power, compositor integration and activity run in separate session
 processes. Media/audio/brightness, hardware OSD, theme, updates and search remain
-in bar-daemon. Each process has a distinct bus name, socket, service lifetime,
+in bar-daemon. Each process has a distinct socket, service lifetime,
 monitor set, publication clocks and subscription registry. See the executable and
 bus-name table in README.md. Owner assembly crates select their service, dispatch
 and monitor constructors. Policy remains in the native-free
@@ -94,8 +93,9 @@ neither library. Tests inspect the resulting executables' ELF dependencies.
 Power keeps battery and sleep policy together. Display and activity use read-only
 logind observers with clock-based resume fallback. Notifications keep their own
 read-only compositor routing feed; session loss does not stop the notification
-server. Update delivery uses a private D-Bus call that retains native durable
-idempotency keys; external servers keep summary-only semantics. Battery alerts
+server. Update delivery calls `notifications.notifyUpdate` on its socket, which
+keeps the name of each one on the disk; external servers keep summary-only
+semantics. Battery alerts
 use the standard notification interface.
 
 The privileged battery helper and location authority are independent Cargo

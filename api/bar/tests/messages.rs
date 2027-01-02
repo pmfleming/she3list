@@ -10,7 +10,7 @@ use bar_api::{
     API, Call, CallError, ClientMessage, ClientRequest, Component, Publication, Snapshot, State,
     WireError, check_params, displays,
     events::{Data, Event},
-    examples, method_example, method_sockets, methods, notifications,
+    examples, method_example, method_sockets, methods,
     publication::project,
     read_body, read_result,
     replies::{ErrorCode, attach_snapshot, error, read_snapshot, success},
@@ -132,9 +132,7 @@ fn an_empty_state_arrives_as_it_was_sent() -> Result<(), WireError> {
     check::<status::media::MediaState>()?;
     check::<status::osd_hardware::OsdHardwareState>()?;
     check::<status::theme::ThemeRoles>()?;
-    check::<displays::DisplayPolicyState>()?;
-    check::<notifications::active::NotificationActiveState>()?;
-    check::<notifications::settings::NotificationState>()
+    check::<displays::DisplayPolicyState>()
 }
 
 #[test]
@@ -241,10 +239,8 @@ fn every_answer_arrives_as_it_was_sent() {
     let states = examples::snapshot();
     let media = examples::media();
     let displays = examples::display_policy();
-    let notifications = examples::notifications();
     let audio = examples::audio();
     let brightness = examples::brightness();
-    use notifications::Operation as Done;
     let names = answers! {
         snapshot::ReadSnapshot => [states, Snapshot {
             others: BTreeMap::from([("updates".into(), json!({"available": true}))]),
@@ -278,34 +274,6 @@ fn every_answer_arrives_as_it_was_sent() {
         displays::PreviewLayout => [displays.clone()];
         displays::ConfirmLayout => [displays.clone()];
         displays::RevertLayout => [displays];
-        notifications::TogglePanel => [Done::TogglePanel];
-        notifications::ToggleDnd => [Done::ToggleDnd { enabled: true }];
-        notifications::SetDnd => [notifications.clone()];
-        notifications::SetAppPolicy => [notifications.clone()];
-        notifications::PrepareDelete => [notifications::DeleteConfirmation {
-            token: "token".into(),
-            count: 3,
-            app_key: Some("com.example.Chat".into()),
-            selected: Some(examples::position()),
-            expires_unix_ms: 1_766_400_060_000,
-        }];
-        notifications::Delete => [
-            notifications::Deletion::Cancelled { cancelled: true },
-            notifications::Deletion::Deleted { deleted: 3 },
-        ];
-        notifications::List => [vec![examples::notification_entry()]];
-        notifications::QueryCenter => examples::center_pages();
-        notifications::QueryHistory => [examples::history_page()];
-        notifications::Dismiss => [Done::Dismiss { id: 42 }];
-        notifications::SnoozeSharing => [notifications.clone()];
-        notifications::ContextAction => [true];
-        notifications::SetSettings => [notifications];
-        notifications::SetReading => [true, false];
-        notifications::Clear => [Done::Clear { closed: 2 }];
-        notifications::ClearGroup => [Done::ClearGroup { group_key: "group".into(), closed: 2 }];
-        notifications::Snooze => [Done::Snooze { id: 42, until_unix_ms: 1_766_400_060_000 }];
-        notifications::InvokeAction => [Done::InvokeAction { id: 42, action_key: "default".into() }];
-        notifications::SendReply => [Done::Reply { id: 42 }];
     };
     let answered: BTreeSet<_> = names.into_iter().collect();
     assert_eq!(answered, methods().collect(), "an answer of every method");
@@ -346,10 +314,9 @@ fn a_call_is_read_as_it_was_written() {
         let example = method_example(C::NAME).expect(C::NAME);
         assert_eq!(called::<C>(&example), example, "{}", C::NAME);
     }
-    // One of each kind: nothing, a few fields, a list, a tagged choice, and a form.
-    example::<notifications::TogglePanel>();
+    // One of each kind: a few fields, a list, a tagged choice, and a form.
     example::<status::MediaOperation>();
-    example::<notifications::SetSettings>();
+    example::<snapshot::ReadSnapshot>();
     example::<displays::EditProfiles>();
     example::<displays::PreviewLayout>();
     for change in [
@@ -365,11 +332,6 @@ fn a_call_is_read_as_it_was_written() {
 
 #[test]
 fn a_caller_may_leave_out_what_is_usual() {
-    use notifications::{center::CenterQuery, history::HistoryQuery};
-    let query: CenterQuery = serde_json::from_value(json!({"view": "timeline"})).unwrap();
-    assert_eq!((query.page, query.group_similar), (1, true));
-    let query: HistoryQuery = serde_json::from_value(json!({})).unwrap();
-    assert_eq!(query.limit, 50);
     for everything in [json!({}), Value::Null] {
         let params: snapshot::SnapshotParams = serde_json::from_value(everything).unwrap();
         assert_eq!(params.streams, None);

@@ -26,12 +26,13 @@ impl Handler for ActivityDaemon {
 
     async fn create_todo(&self, new: CreateTodoRequest, _: Asker) -> Answer<TodoItem, NotChanged> {
         let activity = Arc::clone(&self.activity);
-        self.change(async move {
-            activity
-                .create_todo(new.title, new.due_unix_ms, new.due_date, new.priority)
-                .await
-        })
-        .await
+        self.work
+            .change(async move {
+                activity
+                    .create_todo(new.title, new.due_unix_ms, new.due_date, new.priority)
+                    .await
+            })
+            .await
     }
 
     async fn complete_todo(
@@ -40,13 +41,15 @@ impl Handler for ActivityDaemon {
         _: Asker,
     ) -> Answer<TodoItem, NotChanged> {
         let activity = Arc::clone(&self.activity);
-        self.change(async move { activity.complete_todo(&request.id, request.completed).await })
+        self.work
+            .change(async move { activity.complete_todo(&request.id, request.completed).await })
             .await
     }
 
     async fn delete_todo(&self, request: TodoRequest, _: Asker) -> Answer<(), NotChanged> {
         let activity = Arc::clone(&self.activity);
-        self.change(async move { activity.delete_todo(&request.id).await })
+        self.work
+            .change(async move { activity.delete_todo(&request.id).await })
             .await
     }
 }

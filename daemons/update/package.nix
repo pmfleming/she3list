@@ -75,8 +75,13 @@ let
       "testSupport"
     ];
     src = workspace.source {
-      members = [ "daemons/update" ];
+      members = [
+        # The notifications that the session sends.
+        "api/bar"
+        "daemons/update"
+      ];
       files = lib.fileset.unions [
+        ../../api/bar
         ./Cargo.toml
         ./build.rs
         ./crates

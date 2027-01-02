@@ -10,6 +10,10 @@ use bar_api::{
         ActivityChanged, ActivityState,
         location::{TimezoneChanged, TimezoneState},
     },
+    notifications::{
+        active::{NotificationActiveChanged, NotificationActiveState},
+        settings::{NotificationState, NotificationsChanged},
+    },
     power::{
         battery::{BatteryChanged, BatteryState},
         profile::{PowerProfileChanged, PowerProfileState},
@@ -58,6 +62,8 @@ macro_rules! stated {
 stated! {
     ActivityChanged is ActivityState: newest, |s| s.activity.clone();
     TimezoneChanged is TimezoneState: newest, |s| s.timezone.clone();
+    NotificationsChanged is NotificationState: newest, |s| s.notifications.clone();
+    NotificationActiveChanged is NotificationActiveState: newest, |s| s.notification_active.clone();
     BatteryChanged is BatteryState: every, |s| s.battery.clone();
     PowerProfileChanged is PowerProfileState: newest, |s| s.power_profile.clone();
     PowerSleepChanged is PowerSleepState: every, |s| s.power_sleep.clone();

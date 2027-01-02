@@ -1,4 +1,6 @@
+use super::super::center::View;
 use super::*;
+use bar_api::notifications::center::AppsPage;
 use futures::executor::block_on;
 
 fn notification(id: u32) -> ActiveNotification {
@@ -7,9 +9,6 @@ fn notification(id: u32) -> ActiveNotification {
         super::super::model::incoming("Chat", "ÉCLAIR 100%_", "body"),
         crate::time::unix_ms(),
     )
-}
-fn query(value: serde_json::Value) -> CenterQuery {
-    serde_json::from_value(value).unwrap()
 }
 
 #[test]
@@ -93,13 +92,7 @@ fn byte_bounded_pages_progress_without_duplicates() {
             let before = query.position("epoch", 1, now).unwrap();
             let records = db.query("", before, 100, &[]).await.unwrap();
             let page = history::page(records, vec![], &query, before, "epoch", 1, now).unwrap();
-            assert!(
-                page.records
-                    .iter()
-                    .map(|r| serde_json::to_vec(r).unwrap().len())
-                    .sum::<usize>()
-                    <= PAGE_BYTES
-            );
+            assert!(page.records.iter().map(|r| size(r).unwrap()).sum::<u32>() <= PAGE_BYTES);
             assert!(!page.records.is_empty());
             for record in page.records {
                 assert!(!seen.contains(&record.notification.id));
@@ -146,20 +139,14 @@ fn center_does_not_hydrate_unselected_content_and_search_is_literal() {
         db.connection
             .execute(
                 "UPDATE notifications SET body=?1",
-                ["x".repeat(PAGE_BYTES + 1)],
+                ["x".repeat(PAGE_BYTES as usize + 1)],
             )
             .await
             .unwrap();
-        let page = db
-            .center(
-                &query(serde_json::json!({"view":"apps", "query":"éclair 100%_"})),
-                &[],
-                "epoch",
-                1,
-            )
-            .await
-            .unwrap();
-        let CenterPage::Apps { apps, .. } = page else {
+        let mut named = CenterQuery::new(View::Apps);
+        named.query = "éclair 100%_".into();
+        let page = db.center(&named, &[], "epoch", 1).await.unwrap();
+        let CenterPage::Apps(AppsPage { apps, .. }) = page else {
             panic!()
         };
         assert_eq!(
@@ -168,9 +155,11 @@ fn center_does_not_hydrate_unselected_content_and_search_is_literal() {
                 .collect::<Vec<_>>(),
             [(4, 2, 2), (1, 1, 2)]
         );
-        let selected = query(
-            serde_json::json!({"view":"app", "selected":{"id":1,"created":n.created_unix_ms}}),
-        );
+        let mut selected = CenterQuery::new(View::App);
+        selected.selected = Some(Position {
+            created: n.created_unix_ms,
+            id: 1,
+        });
         assert!(
             db.center(&selected, &[], "epoch", 1).await.is_err(),
             "only selected detail reads full payload"
@@ -191,7 +180,7 @@ fn complete_window_retention_targets_and_bounded_refresh() {
         // One fixture transaction excludes fsync latency from refresh timing.
         let now = crate::time::unix_ms();
         for id in 1..=SCOPE_LIMIT + 5 {
-            let mut n = notification(u32::try_from(id).unwrap());
+            let mut n = notification(id);
             n.created_unix_ms = now;
             n.body = "x".repeat(16 * 1024);
             if id == 1 {
@@ -215,14 +204,14 @@ fn complete_window_retention_targets_and_bounded_refresh() {
         assert!(
             page[..page.len() - 1]
                 .iter()
-                .map(|record| serde_json::to_vec(record).unwrap().len())
-                .sum::<usize>()
+                .map(|record| size(record).unwrap())
+                .sum::<u32>()
                 <= PAGE_BYTES
         );
         eprintln!("notification SQL history page: {:?}", start.elapsed());
         let start = std::time::Instant::now();
-        let CenterPage::Apps { apps, .. } = db
-            .center(&query(serde_json::json!({"view":"apps"})), &[], "epoch", 1)
+        let CenterPage::Apps(AppsPage { apps, .. }) = db
+            .center(&CenterQuery::new(View::Apps), &[], "epoch", 1)
             .await
             .unwrap()
         else {
@@ -239,7 +228,7 @@ fn complete_window_retention_targets_and_bounded_refresh() {
             .unwrap();
         assert_eq!(
             targets.len(),
-            SCOPE_LIMIT + 5,
+            SCOPE_LIMIT as usize + 5,
             "deletion includes rows outside the search window"
         );
         assert_eq!(
@@ -255,7 +244,10 @@ fn complete_window_retention_targets_and_bounded_refresh() {
             .await
             .unwrap();
         assert_eq!(db.prune().await.unwrap(), 4);
-        assert_eq!(db.targets(None, None).await.unwrap().len(), SCOPE_LIMIT + 1);
+        assert_eq!(
+            db.targets(None, None).await.unwrap().len(),
+            SCOPE_LIMIT as usize + 1
+        );
         assert_eq!(db.last_id().await.unwrap(), 100_000);
         db.checkpoint().await.unwrap();
         drop(db);

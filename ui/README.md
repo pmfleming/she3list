@@ -197,8 +197,8 @@ line.ask::<clip_api::methods::HistoryRevision>(&params, wait, |_| None);
 // error[E0277]: `BarDaemon` does not answer the method `clip_api::methods::HistoryRevision`
 ```
 
-The daemons of `bar` that still speak lines share one protocol and are four types:
-`bar_api::BarDaemon`, `NotificationDaemon` and so on. Streams are names, not types: the daemon refuses one of another
+The daemons of `bar` that still speak lines share one protocol and are two types:
+`bar_api::BarDaemon` and `CompositorDaemon`. Streams are names, not types: the daemon refuses one of another
 daemon while the program runs (`Update::Refused`).
 
 **A subscription** says everything a panel has to know, in this order:

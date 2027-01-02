@@ -8,15 +8,21 @@ use app_api::{
     params::{ApplicationAction, ExecuteParams},
 };
 pub(super) use bar_api::notifications::active::ContextAction;
+use bar_api::notifications::active::NotHandled;
 use regex::Regex;
 use serde_json::{Value, json};
 use shelllist_daemon_core::{BlockingCaller, api::Daemon as _, socket::Event};
+use shelllist_daemon_tokio::frames::say;
 use std::{
     ops::ControlFlow,
     path::{Path, PathBuf},
     sync::LazyLock,
     time::Duration,
 };
+
+use crate::activity::refusal::Cause;
+
+const UNKNOWN: &str = "Notification action outcome unknown; do not automatically retry";
 
 pub(super) enum Target {
     Code(String),
@@ -151,7 +157,7 @@ async fn daemon_call(
         Ok(value["data"].take())
     })
     .await
-    .context("Notification action outcome unknown; do not automatically retry")?
+    .unwrap_or_else(|late| Err(Cause::Unconfirmed.after(late, UNKNOWN)))
 }
 
 pub(super) async fn execute(target: Target, seconds: u16) -> Result<bool> {
@@ -175,10 +181,9 @@ pub(super) async fn execute(target: Target, seconds: u16) -> Result<bool> {
                 json!({"text": text, "expiry_seconds": seconds}),
             )
             .await?;
-            ensure!(
-                value["operation"]["status"] == "completed",
-                "Clipboard ownership not confirmed"
-            );
+            if value["operation"]["status"] != "completed" {
+                return Err(Cause::Unconfirmed.because("Clipboard ownership not confirmed"));
+            }
             Ok(true)
         }
         Target::Link(url) | Target::Join(url) => {
@@ -198,20 +203,20 @@ pub(super) async fn execute(target: Target, seconds: u16) -> Result<bool> {
                 proxy.call("OpenURI", &("", url, options)),
             )
             .await
-            .context("Link handoff timed out")??;
+            .map_err(|late| Cause::Unconfirmed.after(late, "Link handoff timed out"))??;
             Ok(false)
         }
     }
 }
 
 async fn focus(desktop: &str) -> Result<()> {
-    ensure!(
-        !desktop.is_empty()
-            && desktop.len() <= 1024
-            && !desktop.contains(['/', '\\'])
-            && !desktop.chars().any(char::is_control),
-        "No trusted application identity"
-    );
+    let trusted = !desktop.is_empty()
+        && desktop.len() <= 1024
+        && !desktop.contains(['/', '\\'])
+        && !desktop.chars().any(char::is_control);
+    if !trusted {
+        return Err(say(NotHandled::NoAction, "No trusted application identity"));
+    }
     let target = format!("{}.desktop", desktop.trim_end_matches(".desktop"));
     let runtime = std::env::var_os("XDG_RUNTIME_DIR").context("XDG_RUNTIME_DIR is required")?;
     let socket = Path::new(&runtime).join(format!("{}.sock", AppDaemon::SOCKET));
@@ -243,12 +248,13 @@ fn follow(socket: &Path, target: &str, begun: tokio::sync::oneshot::Sender<Resul
     let rest = match app.call_then::<Execute>(&params, PATIENCE) {
         Ok((_, rest)) => rest,
         Err(why) => {
-            let may_be = if why.nothing_happened() {
-                "Application was not opened"
+            let nothing_happened = why.nothing_happened();
+            let why = anyhow::Error::new(why);
+            let _ = begun.send(Err(if nothing_happened {
+                why.context("Application was not opened")
             } else {
-                "Notification action outcome unknown; do not automatically retry"
-            };
-            let _ = begun.send(Err(anyhow::Error::new(why).context(may_be)));
+                Cause::Unconfirmed.after(why, UNKNOWN)
+            }));
             return;
         }
     };

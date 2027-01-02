@@ -1,7 +1,10 @@
 //! What a daemon has begun and waits for when it goes away.
 use std::time::Duration;
 
+use shelllist_daemon_core::socket::{Answer, NotDone, Refused};
 use tokio::sync::watch;
+
+use crate::activity::refusal::{Cause, Words, refused};
 
 #[derive(Debug, Clone, Copy, Default)]
 struct Now {
@@ -37,6 +40,25 @@ impl Work {
             !now.closed
         });
         begun.then(|| Going(self.0.clone()))
+    }
+
+    /// Makes a change, and tells the state after it, whether its caller waits for that or not.
+    /// The end of the daemon waits for it too.
+    pub(super) async fn change<T: Send + 'static, E: Words>(
+        &self,
+        change: impl Future<Output = anyhow::Result<T>> + Send + 'static,
+    ) -> Answer<T, E> {
+        let Some(going) = self.begin() else {
+            return Err(Refused::NotDone(NotDone::Stopping));
+        };
+        let changed = tokio::spawn(async move {
+            let _going = going;
+            change.await
+        });
+        let changed = changed
+            .await
+            .unwrap_or_else(|error| Err(Cause::Unconfirmed.after(error, "the change broke off")));
+        changed.map_err(refused)
     }
 
     /// Nothing begins any more.

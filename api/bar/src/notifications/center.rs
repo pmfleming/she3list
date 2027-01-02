@@ -1,56 +1,59 @@
 //! What the notification center shows: the apps, one app, or one app by date.
 use serde::{Deserialize, Serialize};
 
-use super::history::{CatalogRecord, Position};
+use super::{
+    READ, examples,
+    history::{CatalogRecord, NotRead, Position},
+};
 
-/// The values of [`CenterQuery::view`].
-pub mod view {
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum View {
     /// A page of apps, each with its newest notification.
-    pub const APPS: &str = "apps";
+    Apps,
     /// One app, five notifications to a page.
-    pub const APP: &str = "app";
+    App,
     /// One app, the notifications of a day or period.
-    pub const TIMELINE: &str = "timeline";
+    Timeline,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+/// Pages that go together have the same `epoch` and `revision`. From the second one on the
+/// question has those of the first.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CenterQuery {
-    pub view: String,
-    #[serde(default)]
+    pub view: View,
+    /// At most 1024 bytes.
     pub query: String,
-    #[serde(default)]
-    pub offset: usize,
+    pub offset: u32,
     pub epoch: Option<String>,
-    pub revision: Option<String>,
+    pub revision: Option<u64>,
     pub app_anchor: Option<String>,
     pub app_key: Option<String>,
-    #[serde(default = "first_page")]
-    pub page: usize,
+    /// From 1.
+    pub page: u32,
     pub page_anchor: Option<Position>,
     pub selected: Option<Position>,
     pub group_key: Option<String>,
+    /// `YYYY-MM-DD`, or with `period_groups` one of `today`, `week`, `month` and `older`.
     pub date: Option<String>,
-    #[serde(default)]
     pub period_groups: bool,
+    /// [`Timeline::period_day`] of the first page.
     pub period_day: Option<String>,
     pub timeline_anchor: Option<String>,
-    #[serde(default = "default_grouping")]
     pub group_similar: bool,
 }
 
 impl CenterQuery {
     /// The first page of a view, of everything.
-    pub fn new(view: impl Into<String>) -> Self {
+    pub fn new(view: View) -> Self {
         Self {
-            view: view.into(),
+            view,
             query: String::new(),
             offset: 0,
             epoch: None,
             revision: None,
             app_anchor: None,
             app_key: None,
-            page: first_page(),
+            page: 1,
             page_anchor: None,
             selected: None,
             group_key: None,
@@ -58,56 +61,51 @@ impl CenterQuery {
             period_groups: false,
             period_day: None,
             timeline_anchor: None,
-            group_similar: default_grouping(),
+            group_similar: true,
         }
     }
 }
 
-const fn first_page() -> usize {
-    1
-}
-
-const fn default_grouping() -> bool {
-    true
+/// The view that was asked for.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum CenterPage {
+    Apps(AppsPage),
+    App(Box<AppPage>),
+    Timeline(Timeline),
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "view")]
-pub enum CenterPage {
-    #[serde(rename = "timeline")]
-    Timeline(Timeline),
-    #[serde(rename = "apps")]
-    Apps {
-        epoch: String,
-        revision: String,
-        query: String,
-        apps: Vec<AppSummary>,
-        total_apps: usize,
-        offset: usize,
-        next_offset: Option<usize>,
-        anchor_reached: bool,
-    },
-    #[serde(rename = "app")]
-    App {
-        epoch: String,
-        revision: String,
-        query: String,
-        app_key: String,
-        count: usize,
-        total_count: usize,
-        page: usize,
-        pages: usize,
-        overview: Vec<Preview>,
-        entries: Vec<Preview>,
-        selected: Option<Box<CatalogRecord>>,
-    },
+pub struct AppsPage {
+    pub epoch: String,
+    pub revision: u64,
+    pub query: String,
+    pub apps: Vec<AppSummary>,
+    pub total_apps: u32,
+    pub offset: u32,
+    pub next_offset: Option<u32>,
+    pub anchor_reached: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AppPage {
+    pub epoch: String,
+    pub revision: u64,
+    pub query: String,
+    pub app_key: String,
+    pub count: u32,
+    pub total_count: u32,
+    pub page: u32,
+    pub pages: u32,
+    pub overview: Vec<Preview>,
+    pub entries: Vec<Preview>,
+    pub selected: Option<CatalogRecord>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AppSummary {
     pub key: String,
-    pub count: usize,
-    pub total_count: usize,
+    pub count: u32,
+    pub total_count: u32,
     pub latest: Preview,
 }
 
@@ -136,19 +134,19 @@ pub struct PreviewHints {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Timeline {
     pub epoch: String,
-    pub revision: String,
+    pub revision: u64,
     pub query: String,
     pub app_key: String,
     pub dates: Vec<DateBucket>,
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub period_day: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// The day from which the periods are counted, `None` without them.
+    pub period_day: Option<String>,
+    /// The newest three, `None` without periods.
     pub recent: Option<Vec<Preview>>,
     pub date: String,
-    pub count: usize,
-    pub total_rows: usize,
-    pub offset: usize,
-    pub next_offset: Option<usize>,
+    pub count: u32,
+    pub total_rows: u32,
+    pub offset: u32,
+    pub next_offset: Option<u32>,
     pub anchor_reached: bool,
     pub entries: Vec<TimelineEntry>,
 }
@@ -156,7 +154,7 @@ pub struct Timeline {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DateBucket {
     pub key: String,
-    pub count: usize,
+    pub count: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -164,4 +162,18 @@ pub struct TimelineEntry {
     pub key: String,
     pub preview: Preview,
     pub members: Vec<Position>,
+}
+
+shelllist_daemon_core::declare_api! {
+    on: socket;
+    daemons: [super::NotificationDaemon];
+    table: 13;
+    methods {
+        QueryCenter {
+            name: "notifications.queryCenter", params: CenterQuery, result: CenterPage,
+            refuses: NotRead, handler: query_center, policy: READ,
+            example: CenterQuery::new(View::Apps),
+            result_example: CenterPage::Apps(examples::apps_page()),
+        }
+    }
 }

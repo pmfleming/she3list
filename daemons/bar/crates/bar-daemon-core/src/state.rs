@@ -5,6 +5,7 @@ use std::sync::{
 
 use bar_api::{
     activity::{ActivityChanged, location::TimezoneChanged},
+    notifications::{active::NotificationActiveChanged, settings::NotificationsChanged},
     power::{
         battery::BatteryChanged,
         profile::PowerProfileChanged,
@@ -239,6 +240,17 @@ impl StateStore {
         bar_api::activity::ActivitySnapshot {
             activity: self.published_in::<ActivityChanged>(&snapshot),
             timezone: self.published_in::<TimezoneChanged>(&snapshot),
+        }
+    }
+
+    /// What `notification-daemon` has, all at one moment.
+    pub(crate) async fn notification_snapshot(
+        &self,
+    ) -> bar_api::notifications::NotificationSnapshot {
+        let snapshot = self.snapshot.read().await;
+        bar_api::notifications::NotificationSnapshot {
+            notifications: self.published_in::<NotificationsChanged>(&snapshot),
+            active: self.published_in::<NotificationActiveChanged>(&snapshot),
         }
     }
 

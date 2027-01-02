@@ -18,10 +18,6 @@ pub const BRIGHTNESS: &str = "brightness.changed";
 pub const DISPLAY_POLICY: &str = "display-policy.changed";
 /// Keyboard LED, keyboard backlight, or privacy hardware state changed.
 pub const OSD_HARDWARE: &str = "osd-hardware.changed";
-/// Notification summary changed.
-pub const NOTIFICATIONS: &str = "notifications.changed";
-/// Active notification collection changed.
-pub const NOTIFICATION_ACTIVE: &str = "notifications.active.changed";
 /// Update readiness changed.
 pub const UPDATES: &str = "updates.changed";
 
@@ -52,9 +48,9 @@ const fn ordered(stream: Stream) -> Stream {
     }
 }
 
-static ALL: [Stream; 12] = TABLE;
-const TABLE: [Stream; 12] = {
-    use Component::{Bar, Compositor, Notifications};
+static ALL: [Stream; 10] = TABLE;
+const TABLE: [Stream; 10] = {
+    use Component::{Bar, Compositor};
     [
         state(THEME, "theme", Bar),
         state(WORKSPACES, "workspaces", Compositor),
@@ -65,12 +61,6 @@ const TABLE: [Stream; 12] = {
         state(BRIGHTNESS, "brightness", Bar),
         state(DISPLAY_POLICY, "display_policy", Compositor),
         ordered(state(OSD_HARDWARE, "osd_hardware", Bar)),
-        state(NOTIFICATIONS, "notifications", Notifications),
-        ordered(state(
-            NOTIFICATION_ACTIVE,
-            "notification_active",
-            Notifications,
-        )),
         state(UPDATES, "updates", Bar),
     ]
 };

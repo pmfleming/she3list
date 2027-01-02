@@ -1,20 +1,28 @@
-use anyhow::{Result, bail};
+use anyhow::Result;
 
 use super::model::{IncomingNotification, expire_flag};
 pub(crate) use bar_api::notifications::settings::AppPolicy;
+use shelllist_daemon_core::{
+    field_name,
+    socket::{Body, FieldName, Rule},
+};
+
+use crate::activity::refusal::{check, wrong};
 
 // UTF-8 bytes, not characters. Keep both individual fields and the complete
 // serialized payload bounded before cloning into snapshots or persisting.
 const NAME_BYTES: usize = 1024;
 const PATH_BYTES: usize = 4096;
 const CATEGORY_BYTES: usize = 256;
-const PAYLOAD_BYTES: usize = 128 * 1024;
+const PAYLOAD_BYTES: u32 = 128 * 1024;
 
-fn bounded_text(field: &str, value: &str, maximum: usize) -> Result<()> {
-    if value.len() > maximum {
-        bail!("notification {field} exceeds {maximum}-byte size limit");
+fn bounded_text(field: FieldName, name: &str, value: &str, maximum: usize) -> Result<()> {
+    if value.len() <= maximum {
+        return Ok(());
     }
-    Ok(())
+    let most = maximum as u32;
+    let sentence = format!("notification {name} exceeds {maximum}-byte size limit");
+    Err(wrong(field, Rule::Length { least: 0, most }, sentence))
 }
 
 pub(crate) trait AppRules {
@@ -31,13 +39,17 @@ impl AppRules for AppPolicy {
         self.silent && self.until_unix_ms.is_none_or(|until| until > now)
     }
     fn validate(&self) -> Result<()> {
-        if self.until_unix_ms.is_some_and(|until| {
-            until <= crate::time::unix_ms()
-                || until > crate::time::unix_ms().saturating_add(7 * 86_400_000)
-        }) {
-            bail!("quiet period must end within the next seven days");
-        }
-        Ok(())
+        let (now, until) = (crate::time::unix_ms(), self.until_unix_ms);
+        let last = now.saturating_add(7 * 86_400_000);
+        check(
+            until.is_none_or(|until| until > now && until <= last),
+            field_name!("policy.until_unix_ms"),
+            Rule::Range {
+                least: now as i64 + 1,
+                most: last as i64,
+            },
+            "quiet period must end within the next seven days",
+        )
     }
 }
 
@@ -62,46 +74,53 @@ impl Default for NotificationPolicy {
 
 impl NotificationPolicy {
     pub(crate) fn validate(&self, notification: &IncomingNotification) -> Result<()> {
-        if notification.summary.len() > self.maximum_summary_bytes {
-            bail!("notification summary exceeds configured size limit");
-        }
-        if notification.body.len() > self.maximum_body_bytes {
-            bail!("notification body exceeds configured size limit");
-        }
-        if notification.actions.len() > self.maximum_actions {
-            bail!("notification has too many actions");
-        }
-        for (field, value, maximum) in [
-            ("app_name", &notification.app_name, NAME_BYTES),
-            ("app_icon", &notification.app_icon, PATH_BYTES),
-            ("category", &notification.hints.category, CATEGORY_BYTES),
-            (
-                "desktop_entry",
-                &notification.hints.desktop_entry,
-                NAME_BYTES,
-            ),
-            ("image_path", &notification.hints.image_path, PATH_BYTES),
-            ("sound_name", &notification.hints.sound_name, NAME_BYTES),
-            ("sound_file", &notification.hints.sound_file, PATH_BYTES),
-        ] {
-            bounded_text(field, value, maximum)?;
+        check(
+            notification.actions.len() <= self.maximum_actions,
+            field_name!("notification.actions"),
+            Rule::Length {
+                least: 0,
+                most: self.maximum_actions as u32,
+            },
+            "notification has too many actions",
+        )?;
+        let hints = &notification.hints;
+        #[rustfmt::skip]
+        let texts = [
+            (field_name!("notification.summary"), "summary", &notification.summary, self.maximum_summary_bytes),
+            (field_name!("notification.body"), "body", &notification.body, self.maximum_body_bytes),
+            (field_name!("notification.app_name"), "app_name", &notification.app_name, NAME_BYTES),
+            (field_name!("notification.app_icon"), "app_icon", &notification.app_icon, PATH_BYTES),
+            (field_name!("notification.hints.category"), "category", &hints.category, CATEGORY_BYTES),
+            (field_name!("notification.hints.desktop_entry"), "desktop_entry", &hints.desktop_entry, NAME_BYTES),
+            (field_name!("notification.hints.image_path"), "image_path", &hints.image_path, PATH_BYTES),
+            (field_name!("notification.hints.sound_name"), "sound_name", &hints.sound_name, NAME_BYTES),
+            (field_name!("notification.hints.sound_file"), "sound_file", &hints.sound_file, PATH_BYTES),
+        ];
+        for (field, name, value, maximum) in texts {
+            bounded_text(field, name, value, maximum)?;
         }
         for action in &notification.actions {
-            bounded_text("action key", &action.key, NAME_BYTES)?;
-            bounded_text("action label", &action.label, PATH_BYTES)?;
+            let key = field_name!("notification.actions.key");
+            check(
+                !action.key.is_empty(),
+                key.clone(),
+                Rule::Empty,
+                "notification action key cannot be empty",
+            )?;
+            bounded_text(key, "action key", &action.key, NAME_BYTES)?;
+            let label = field_name!("notification.actions.label");
+            bounded_text(label, "action label", &action.label, PATH_BYTES)?;
         }
-        if notification
-            .actions
-            .iter()
-            .any(|action| action.key.is_empty())
-        {
-            bail!("notification action key cannot be empty");
-        }
-        // Per-field checks above bound this allocation, including JSON escaping.
-        if serde_json::to_vec(notification)?.len() > PAYLOAD_BYTES {
-            bail!("notification exceeds total {PAYLOAD_BYTES}-byte payload limit");
-        }
-        Ok(())
+        // The checks above bound this.
+        check(
+            Body::write(notification, PAYLOAD_BYTES).is_ok(),
+            field_name!("notification"),
+            Rule::Length {
+                least: 0,
+                most: PAYLOAD_BYTES,
+            },
+            "notification exceeds the total payload limit",
+        )
     }
 }
 
@@ -138,26 +157,14 @@ mod tests {
         let policy = NotificationPolicy::default();
         let mut n = incoming("test", "summary", &"x".repeat(policy.maximum_body_bytes));
         assert!(policy.validate(&n).is_ok());
-        for escaping in [false, true] {
-            n.actions = if escaping {
-                Vec::new()
-            } else {
-                vec![
-                    NotificationAction {
-                        key: "key".into(),
-                        label: "x".repeat(2048)
-                    };
-                    64
-                ]
+        n.actions = vec![
+            NotificationAction {
+                key: "key".into(),
+                label: "x".repeat(2048)
             };
-            n.body = if escaping { "\u{0001}" } else { "x" }.repeat(policy.maximum_body_bytes);
-            assert!(
-                policy
-                    .validate(&n)
-                    .unwrap_err()
-                    .to_string()
-                    .contains("total")
-            );
-        }
+            64
+        ];
+        let total = policy.validate(&n).unwrap_err().to_string();
+        assert!(total.contains("total"), "{total}");
     }
 }

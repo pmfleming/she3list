@@ -4,16 +4,17 @@ The messages of the five session daemons of `daemons/bar`, as types. Each has a 
 own, and they are built and changed together. So this is one crate with a module for each
 daemon, and what they share is beside the modules.
 
-`power-daemon` and `activity-daemon` are on the binary socket, as [`app`](../app) is: their modules
-have one table for each subject, and nothing of them is JSON. The other three still share one protocol, `bar-api`
-version 2, one list of methods and one kind of event, and move one after the other.
+`power-daemon`, `activity-daemon` and `notification-daemon` are on the binary socket, as
+[`app`](../app) is: their modules have one table for each subject, and nothing of them is JSON.
+The other two still share one protocol, `bar-api` version 2, one list of methods and one kind of
+event, and move one after the other.
 
 The general pattern is in [`../README.md`](../README.md). This file has what is
 particular to `bar`: the plan, how far it is, and what does not fit.
 
 ## The plan
 
-101 methods and 19 streams. Each row moves as a whole: types, declaration, and the daemon
+103 methods and 19 streams. Each row moves as a whole: types, declaration, and the daemon
 using both for everything it reads and writes there. "Typed before" says what the daemon
 had before the row moved.
 
@@ -29,13 +30,13 @@ had before the row moved.
 | 6 | Power profile | `power-daemon` | `powerProfile.*` (4) | `power-profile.changed` | | binary socket |
 | 7 | Sleep | `power-daemon` | `powerSleep.*` (8) | `power-sleep.changed`, `sleep-policy.changed` | | binary socket |
 | 8 | Displays | `compositor-daemon` | `displayPolicy.set`, `displayFocus.*` (2), `displayLayout.*` (3), `displayProfiles.set` | `display-policy.changed` | outer types yes; outputs, layouts and focus values are JSON of the compositor | done |
-| 9 | Notifications | `notification-daemon` | `notifications.*` (19) | `notifications.changed`, `notifications.active.changed` | yes; three requests inside functions | done |
+| 9 | Notifications | `notification-daemon` | `notifications.*` (21) | `notifications.changed`, `notifications.active.changed` | | binary socket |
 | 10 | Workspaces | `compositor-daemon` | `workspace.*` (8) | `workspaces.changed`, `workarea.changed`, `compositor.changed` | yes; requests are in `shelllist-daemon-core` | planned |
 | 11 | Theme | `bar-daemon` | `theme.*` (2) | `theme.changed` | yes | done |
 | 12 | Search | `bar-daemon` | `search.*` (3) | | requests yes, replies with `json!` | planned |
 | 13 | Updates | `bar-daemon` | `updates.refresh`; 8 more that it only passes on | `updates.changed` | state in `shelllist-update-status` | planned |
 
-81 methods and 15 streams are done: all that the panels Media, Time and weather and Displays
+83 methods and 15 streams are done: all that the panels Media, Time and weather and Displays
 read or call, and all that the daemons say about audio, battery, calendar and
 notifications. What a panel needs and no daemon says yet is not in this plan; it would be a
 new message.
@@ -80,10 +81,11 @@ answers with the types from here. What is in them is made up.
 | `displays` | `compositor-daemon` | `output`, `layout`, `profiles`, `focus` |
 | `notifications` | `notification-daemon` | `active`, `history`, `center`, `settings` |
 | `power` | `power-daemon` | `battery`, `operations`, `profile`, `sleep` |
-| `published` | `power-daemon`, `activity-daemon` | the number of a state, and which start of the daemon it belongs to |
-| `snapshot`, `events`, `stream`, `publication`, `replies`, `component` | the other three | what they share |
+| `published` | the three on the binary socket | the number of a state, and which start of the daemon it belongs to |
+| `snapshot`, `events`, `stream`, `publication`, `replies`, `component` | the other two | what they share |
 
-A module has one `declare_api!` for what one part of its daemon answers, so `power` has five and `activity` four.
+A module has one `declare_api!` for what one part of its daemon answers, so `power` and
+`notifications` have five and `activity` four.
 In the daemon, the part implements `Handler`, `api.rs` finds it with `Route` and sends the call
 there with `answer!`, and the codes and texts of refusals are in `protocol.rs` and `protocol/`.
 
@@ -125,9 +127,9 @@ act, such as `displayFocus.reset`.
 * **Parameters from a form.** `displayLayout.preview` takes numbers as text, and what the
   daemon said about the display before. `displays/draft.rs` reads that; what a caller
   writes with `Preview` is plain.
-* **Types that are closed.** The sleep policy, layouts and profiles of displays, and
-  settings of notifications are also parameters or files with `deny_unknown_fields`. They cannot get a
-  field without a new version. A theme can only get colours.
+* **Types that are closed.** The sleep policy, and layouts and profiles of displays, are also
+  files with `deny_unknown_fields`. They cannot get a field without a new version. A theme can
+  only get colours.
 
 ## Library and binary
 

@@ -9,12 +9,26 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail};
+use bar_api::notifications::{
+    active::NotHandled,
+    history::NotDeleted,
+    settings::{NotSet, Pause},
+};
+use shelllist_daemon_core::{
+    field_name,
+    socket::{FieldName, Rule},
+};
+use shelllist_daemon_tokio::frames::say;
 use tokio::sync::{Mutex, Notify, Semaphore, broadcast};
 
-use crate::{state::StateStore, time::unix_ms};
+use crate::{
+    activity::refusal::{Cause, check},
+    state::StateStore,
+    time::unix_ms,
+};
 
 use super::{
-    history::{self, HistoryError, HistoryPage, HistoryQuery},
+    history::{self, HistoryPage, HistoryQuery},
     model::{
         ActiveNotification, HistoryNotification, IncomingNotification, NotificationActiveState,
         NotificationSignal, NotificationState, close_reason, expire_flag,
@@ -25,11 +39,39 @@ use super::{
 };
 
 const CENTER_READ_TIMEOUT: Duration = Duration::from_secs(3);
+/// The last moment of the year 9999. The store has no room for every `u64`.
+const LAST_UNIX_MS: u64 = 253_402_300_799_999;
+
+fn check_until(until: Option<u64>, least: u64) -> Result<()> {
+    let right = until.is_none_or(|until| (least..=LAST_UNIX_MS).contains(&until));
+    let (least, most) = (least as i64, LAST_UNIX_MS as i64);
+    let field = field_name!("until_unix_ms");
+    check(
+        right,
+        field,
+        Rule::Range { least, most },
+        "it cannot end then",
+    )
+}
+
+/// A text that is not empty, and not longer than `most` bytes.
+fn check_text(text: &str, field: FieldName, most: u32) -> Result<()> {
+    check(!text.is_empty(), field.clone(), Rule::Empty, "it is empty")?;
+    let rule = Rule::Length { least: 1, most };
+    check(text.len() <= most as usize, field, rule, "it is too long")
+}
+
+fn gone() -> anyhow::Error {
+    say(
+        NotHandled::NotFound,
+        "the notification is not there any more",
+    )
+}
 
 struct EngineData {
     active: BTreeMap<u32, ActiveNotification>,
     // Internal routes have exactly the same lifetime as their active notification.
-    update_targets: BTreeMap<u32, String>,
+    update_targets: BTreeMap<u32, Option<String>>,
     dnd: bool,
     dnd_until_unix_ms: Option<u64>,
     history_revision: u64,
@@ -40,6 +82,15 @@ struct EngineData {
     next_prune_ms: u64,
     retention_error: Option<String>,
     sharing: super::sharing::Sharing,
+}
+
+fn no_action() -> anyhow::Error {
+    say(NotHandled::NoAction, "the notification has no such action")
+}
+
+fn has_action(notification: &ActiveNotification, key: &str) -> Result<()> {
+    let has = notification.actions.iter().any(|action| action.key == key);
+    has.then_some(()).ok_or_else(no_action)
 }
 
 #[derive(Default)]
@@ -182,9 +233,15 @@ impl NotificationEngine {
         engine
     }
 
+    /// What `hyprland::monitor_routes` would find.
+    #[cfg(test)]
+    pub(crate) async fn know_workspaces(&self, workspaces: crate::model::WorkspaceState) {
+        self.state.update_workspaces(workspaces).await;
+    }
+
     /// Keep the directory guard alive for the entire persistence/restart test.
     #[cfg(test)]
-    pub(super) async fn persistent_fixture() -> (tempfile::TempDir, PathBuf, Arc<Self>) {
+    pub(crate) async fn persistent_fixture() -> (tempfile::TempDir, PathBuf, Arc<Self>) {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("history.db");
         let engine = Self::persistent(StateStore::default(), path.clone())
@@ -267,7 +324,7 @@ impl NotificationEngine {
             policy.expire(unix_ms());
         }
         let settings = if let Some(store) = &persistence {
-            store.settings(None).await?
+            store.settings().await?
         } else {
             Default::default()
         };
@@ -374,20 +431,23 @@ impl NotificationEngine {
     pub(crate) async fn notify_update_once(
         &self,
         key: String,
-        run_id: String,
+        run_id: Option<String>,
         incoming: IncomingNotification,
     ) -> Result<()> {
-        anyhow::ensure!(
-            key.len() <= 1024
-                && (run_id.is_empty() || shelllist_update_status::valid_run_id(&run_id)),
-            "Invalid update notification identity"
-        );
+        check_text(&key, field_name!("key"), 1024)?;
+        check(
+            run_id
+                .as_deref()
+                .is_none_or(shelllist_update_status::valid_run_id),
+            field_name!("run_id"),
+            Rule::Form,
+            "no update has this identity",
+        )?;
         self.policy.validate(&incoming)?;
         let _mutation = self.mutations.lock().await;
-        let store = self
-            .persistence
-            .as_ref()
-            .context("Update notifications require persistent storage")?;
+        let store = self.persistence.as_ref().ok_or_else(|| {
+            Cause::Unavailable.because("Update notifications require persistent storage")
+        })?;
         let mut data = self.data.lock().await;
         let id = self.allocate_id(&data.active)?;
         let now = unix_ms();
@@ -451,87 +511,77 @@ impl NotificationEngine {
     pub(crate) async fn snooze_sharing(
         &self,
         generation: u64,
-        minutes: u16,
+        pause: Pause,
     ) -> Result<NotificationState> {
         let _mutation = self.mutations.lock().await;
         self.data
             .lock()
             .await
             .sharing
-            .snooze(generation, minutes, unix_ms())?;
+            .snooze(generation, pause, unix_ms())?;
         self.expiry_wakeup.notify_one();
         self.publish_summary().await;
         Ok(self.state.read(|s| s.notifications.clone()).await)
     }
 
     pub(crate) async fn set_settings(
-        self: &Arc<Self>,
+        &self,
         patch: super::settings::SettingsPatch,
     ) -> Result<NotificationState> {
-        let engine = Arc::clone(self);
-        tokio::spawn(async move {
-            let _mutation = engine.mutations.lock().await;
-            let settings = engine.data.lock().await.settings.patched(patch)?;
-            if let Some(store) = &engine.persistence {
-                store.settings(Some(settings.clone())).await?;
-            }
-            let mut data = engine.data.lock().await;
-            data.settings = settings;
-            data.history_revision = data.history_revision.wrapping_add(1);
-            drop(data);
-            engine.publish_summary().await;
-            Ok(engine.state.read(|s| s.notifications.clone()).await)
-        })
-        .await
-        .context("join notification settings operation")?
+        let _mutation = self.mutations.lock().await;
+        let settings = self.data.lock().await.settings.patched(patch)?;
+        if let Some(store) = &self.persistence {
+            store.set_settings(settings.clone()).await?;
+        }
+        let mut data = self.data.lock().await;
+        data.settings = settings;
+        data.history_revision = data.history_revision.wrapping_add(1);
+        drop(data);
+        self.publish_summary().await;
+        Ok(self.state.read(|s| s.notifications.clone()).await)
     }
 
     pub(crate) async fn set_app_policy(
-        self: &Arc<Self>,
+        &self,
         key: String,
         policy: super::policy::AppPolicy,
     ) -> Result<NotificationState> {
-        anyhow::ensure!(
-            !key.is_empty()
-                && key.len() <= 1100
-                && ["desktop:", "named:", "unknown:"]
-                    .iter()
-                    .any(|prefix| key.starts_with(prefix)),
-            "invalid notification app key"
-        );
+        check_text(&key, field_name!("app_key"), 1100)?;
+        check(
+            ["desktop:", "named:", "unknown:"]
+                .iter()
+                .any(|prefix| key.starts_with(prefix)),
+            field_name!("app_key"),
+            Rule::Form,
+            "invalid notification app key",
+        )?;
         policy.validate()?;
-        let engine = Arc::clone(self);
-        tokio::spawn(async move {
-            let _mutation = engine.mutations.lock().await;
-            {
-                let data = engine.data.lock().await;
-                anyhow::ensure!(
-                    data.app_policies.contains_key(&key) || data.app_policies.len() < 256,
-                    "Application policy limit reached"
-                );
+        let _mutation = self.mutations.lock().await;
+        {
+            let data = self.data.lock().await;
+            if !data.app_policies.contains_key(&key) && data.app_policies.len() >= 256 {
+                return Err(say(NotSet::TooMany, "Application policy limit reached"));
             }
-            if let Some(store) = &engine.persistence {
-                store.set_policy(key.clone(), policy.clone()).await?;
-            }
-            let mut data = engine.data.lock().await;
-            if policy.silenced(unix_ms()) {
-                for notification in data.active.values_mut() {
-                    if notification.app_key() == key {
-                        // Clearing silence must not replay an old popup.
-                        notification.toast_visible = false;
-                        notification.toast_expires_unix_ms = None;
-                    }
+        }
+        if let Some(store) = &self.persistence {
+            store.set_policy(key.clone(), policy.clone()).await?;
+        }
+        let mut data = self.data.lock().await;
+        if policy.silenced(unix_ms()) {
+            for notification in data.active.values_mut() {
+                if notification.app_key() == key {
+                    // Clearing silence must not replay an old popup.
+                    notification.toast_visible = false;
+                    notification.toast_expires_unix_ms = None;
                 }
             }
-            data.app_policies.insert(key, policy);
-            data.history_revision = data.history_revision.wrapping_add(1);
-            drop(data);
-            engine.expiry_wakeup.notify_one();
-            engine.publish_summary().await;
-            Ok(engine.state.read(|state| state.notifications.clone()).await)
-        })
-        .await
-        .context("join app policy operation")?
+        }
+        data.app_policies.insert(key, policy);
+        data.history_revision = data.history_revision.wrapping_add(1);
+        drop(data);
+        self.expiry_wakeup.notify_one();
+        self.publish_summary().await;
+        Ok(self.state.read(|state| state.notifications.clone()).await)
     }
 
     pub(crate) async fn prepare_delete(
@@ -539,13 +589,10 @@ impl NotificationEngine {
         app_key: Option<String>,
         selected: Option<history::Position>,
     ) -> Result<super::model::DeleteConfirmation> {
-        anyhow::ensure!(
-            app_key
-                .as_ref()
-                .is_none_or(|key| !key.is_empty() && key.len() <= 4096)
-                && selected.is_none_or(|p| p.id > 0 && p.created > 0),
-            "Invalid delete scope"
-        );
+        if let Some(key) = &app_key {
+            check_text(key, field_name!("app_key"), 4096)?;
+        }
+        history::check_position(selected, field_name!("selected"))?;
         let _mutation = self.mutations.lock().await;
         let mut records = if let Some(store) = &self.persistence {
             store.targets(app_key.clone(), selected).await?
@@ -566,17 +613,18 @@ impl NotificationEngine {
         drop(data);
         records.sort_by_key(|p| (p.created, p.id));
         records.dedup_by_key(|p| (p.created, p.id));
-        anyhow::ensure!(!records.is_empty(), "No notifications to delete");
+        if records.is_empty() {
+            return Err(say(NotDeleted::Nothing, "No notifications to delete"));
+        }
         let token = history::new_epoch()?;
         let expires = unix_ms() + 60_000;
-        let count = records.len();
+        let count = super::count(records.len());
         let mut data = self.data.lock().await;
         data.delete_tickets
             .retain(|_, (until, _)| *until > unix_ms());
-        anyhow::ensure!(
-            data.delete_tickets.len() < 8,
-            "Too many pending delete confirmations"
-        );
+        if data.delete_tickets.len() >= 8 {
+            return Err(Cause::Busy.because("Too many pending delete confirmations"));
+        }
         data.delete_tickets
             .insert(token.clone(), (expires, records));
         Ok(super::model::DeleteConfirmation {
@@ -592,49 +640,39 @@ impl NotificationEngine {
         self.data.lock().await.delete_tickets.remove(token);
     }
 
-    pub(crate) async fn delete_confirmed(self: &Arc<Self>, token: String) -> Result<usize> {
-        let engine = Arc::clone(self);
-        // An admitted deletion finishes even if the IPC caller disconnects.
-        tokio::spawn(async move {
-            let _mutation = engine.mutations.lock().await;
-            let (expires, positions) = engine
-                .data
-                .lock()
-                .await
-                .delete_tickets
-                .remove(&token)
-                .context("Delete confirmation expired; request a new confirmation")?;
-            anyhow::ensure!(
-                expires > unix_ms(),
-                "Delete confirmation expired; request a new confirmation"
-            );
-            // Commit persistent removal before publishing/removing active records.
-            // Queue ordering includes every prior accepted notification write.
-            if let Some(store) = &engine.persistence {
-                store.delete(positions.clone()).await?;
+    pub(crate) async fn delete_confirmed(&self, token: &str) -> Result<u32> {
+        let _mutation = self.mutations.lock().await;
+        let ticket = self.data.lock().await.delete_tickets.remove(token);
+        let Some((_, positions)) = ticket.filter(|(expires, _)| *expires > unix_ms()) else {
+            return Err(say(
+                NotDeleted::Expired,
+                "Delete confirmation expired; request a new confirmation",
+            ));
+        };
+        // Commit persistent removal before publishing/removing active records.
+        // Queue ordering includes every prior accepted notification write.
+        if let Some(store) = &self.persistence {
+            store.delete(positions.clone()).await?;
+        }
+        let mut data = self.data.lock().await;
+        for position in &positions {
+            if data
+                .active
+                .get(&position.id)
+                .is_some_and(|n| n.created_unix_ms == position.created)
+            {
+                data.remove(position.id);
+                self.emit(NotificationSignal::Closed {
+                    id: position.id,
+                    reason: close_reason::DISMISSED,
+                });
             }
-            let mut data = engine.data.lock().await;
-            for position in &positions {
-                if data
-                    .active
-                    .get(&position.id)
-                    .is_some_and(|n| n.created_unix_ms == position.created)
-                {
-                    data.remove(position.id);
-                    engine.emit(NotificationSignal::Closed {
-                        id: position.id,
-                        reason: close_reason::DISMISSED,
-                    });
-                }
-            }
-            data.history_revision = data.history_revision.wrapping_add(1);
-            drop(data);
-            engine.expiry_wakeup.notify_one();
-            engine.publish_summary().await;
-            Ok(positions.len())
-        })
-        .await
-        .context("join notification deletion")?
+        }
+        data.history_revision = data.history_revision.wrapping_add(1);
+        drop(data);
+        self.expiry_wakeup.notify_one();
+        self.publish_summary().await;
+        Ok(super::count(positions.len()))
     }
 
     pub(crate) async fn close(&self, id: u32, reason: u32) -> Result<bool> {
@@ -672,11 +710,15 @@ impl NotificationEngine {
         removed
     }
 
-    pub(crate) async fn dismiss(&self, id: u32) -> Result<bool> {
-        self.close(id, close_reason::DISMISSED).await
+    pub(crate) async fn dismiss(&self, id: u32) -> Result<()> {
+        if self.close(id, close_reason::DISMISSED).await? {
+            Ok(())
+        } else {
+            Err(gone())
+        }
     }
 
-    pub(crate) async fn clear(&self) -> Result<usize> {
+    pub(crate) async fn clear(&self) -> Result<u32> {
         let _mutation = self.mutations.lock().await;
         let mut writes = self.reserve_persistence().await?;
         let ids = {
@@ -704,7 +746,7 @@ impl NotificationEngine {
             self.expiry_wakeup.notify_one();
             self.publish_summary().await;
         }
-        Ok(ids.len())
+        Ok(super::count(ids.len()))
     }
 
     pub(crate) async fn set_dnd(
@@ -712,6 +754,7 @@ impl NotificationEngine {
         enabled: bool,
         until_unix_ms: Option<u64>,
     ) -> Result<NotificationState> {
+        check_until(until_unix_ms, 0)?;
         let _mutation = self.mutations.lock().await;
         let mut writes = self.reserve_persistence().await?;
         self.set_dnd_locked(enabled, until_unix_ms, &mut writes)
@@ -750,18 +793,14 @@ impl NotificationEngine {
         Ok(enabled)
     }
 
-    pub(crate) async fn snooze(&self, id: u32, until_unix_ms: u64) -> Result<bool> {
+    pub(crate) async fn snooze(&self, id: u32, until_unix_ms: u64) -> Result<()> {
         let _mutation = self.mutations.lock().await;
         let mut writes = self.reserve_persistence().await?;
         let now = unix_ms();
-        if until_unix_ms <= now {
-            return Ok(false);
-        }
+        check_until(Some(until_unix_ms), now + 1)?;
         let stored = {
             let mut data = self.data.lock().await;
-            let Some(notification) = data.active.get_mut(&id) else {
-                return Ok(false);
-            };
+            let notification = data.active.get_mut(&id).ok_or_else(gone)?;
             notification.snoozed_until_unix_ms = Some(until_unix_ms);
             notification.updated_unix_ms = now;
             notification.toast_visible = true;
@@ -778,10 +817,17 @@ impl NotificationEngine {
         }
         self.expiry_wakeup.notify_one();
         self.publish_summary().await;
-        Ok(true)
+        Ok(())
     }
 
-    pub(crate) async fn clear_group(&self, group_key: &str) -> Result<usize> {
+    pub(crate) async fn clear_group(&self, group_key: &str) -> Result<u32> {
+        let empty = group_key.is_empty();
+        check(
+            !empty,
+            field_name!("group_key"),
+            Rule::Empty,
+            "no group has this key",
+        )?;
         let _mutation = self.mutations.lock().await;
         let mut writes = self.reserve_persistence().await?;
         let ids = {
@@ -799,7 +845,7 @@ impl NotificationEngine {
         if !ids.is_empty() {
             self.publish_summary().await;
         }
-        Ok(ids.len())
+        Ok(super::count(ids.len()))
     }
 
     #[cfg(test)]
@@ -810,8 +856,26 @@ impl NotificationEngine {
     pub(crate) async fn history(
         &self,
         before_history_id: Option<i64>,
-        limit: usize,
+        limit: u32,
     ) -> Result<Vec<HistoryNotification>> {
+        check(
+            (1..=200).contains(&limit),
+            field_name!("limit"),
+            Rule::Range {
+                least: 1,
+                most: 200,
+            },
+            "a page has from 1 to 200 notifications",
+        )?;
+        check(
+            before_history_id.is_none_or(|before| before >= 1),
+            field_name!("before_history_id"),
+            Rule::Range {
+                least: 1,
+                most: i64::MAX,
+            },
+            "nothing is before this",
+        )?;
         // A subscriber can query immediately after publication, before the
         // mutation's reserved write batch is dropped/enqueued. Wait for that
         // boundary so the published revision never leads its history data.
@@ -839,40 +903,33 @@ impl NotificationEngine {
     pub(crate) async fn query_center(
         &self,
         mut query: super::center::CenterQuery,
-    ) -> Result<super::center::CenterPage, HistoryError> {
+    ) -> Result<super::center::CenterPage> {
         query.normalize()?;
         // Brief contention is native-owned recovery, not a frontend retry loop.
         // One deadline covers admission, the mutation boundary and storage read.
-        let deadline = tokio::time::Instant::now() + CENTER_READ_TIMEOUT;
-        let _reader = tokio::time::timeout_at(deadline, self.history_readers.acquire())
+        let read = async {
+            let _reader = self.history_readers.acquire().await?;
+            self.query_center_admitted(query).await
+        };
+        tokio::time::timeout(CENTER_READ_TIMEOUT, read)
             .await
-            .map_err(|_| HistoryError::Busy)?
-            .map_err(|_| HistoryError::Busy)?;
-        tokio::time::timeout_at(deadline, self.query_center_admitted(query))
-            .await
-            .map_err(|_| {
-                HistoryError::Unavailable(anyhow::anyhow!(
-                    "Notification history read timed out; refresh to try again"
-                ))
-            })?
+            .unwrap_or_else(|_| {
+                Err(Cause::Busy
+                    .because("Notification history read timed out; refresh to try again"))
+            })
     }
 
     async fn query_center_admitted(
         &self,
         query: super::center::CenterQuery,
-    ) -> Result<super::center::CenterPage, HistoryError> {
+    ) -> Result<super::center::CenterPage> {
         let _mutation = self.mutations.lock().await;
         let (revision, active) = self.catalog_snapshot().await;
         query.validate_revision(&self.history_epoch, revision)?;
         if let Some(persistence) = &self.persistence {
             return persistence
                 .center(query, active, self.history_epoch.clone(), revision)
-                .await
-                .map_err(|error| {
-                    error
-                        .downcast::<HistoryError>()
-                        .unwrap_or_else(HistoryError::Unavailable)
-                });
+                .await;
         }
         super::center::project(
             active
@@ -893,15 +950,12 @@ impl NotificationEngine {
         )
     }
 
-    pub(crate) async fn query_history(
-        &self,
-        mut query: HistoryQuery,
-    ) -> Result<HistoryPage, HistoryError> {
+    pub(crate) async fn query_history(&self, mut query: HistoryQuery) -> Result<HistoryPage> {
         query.normalize()?;
         let _reader = self
             .history_readers
             .try_acquire()
-            .map_err(|_| HistoryError::Busy)?;
+            .map_err(|_| Cause::Busy.because("Notification history is already being read"))?;
         // The revision, active overlay and persisted rows are one read. This
         // also waits for the preceding mutation's reserved writes to enqueue.
         let _mutation = self.mutations.lock().await;
@@ -919,8 +973,7 @@ impl NotificationEngine {
                         .map(|item| (item.created_unix_ms, item.id))
                         .collect(),
                 )
-                .await
-                .map_err(HistoryError::Unavailable)?
+                .await?
         } else {
             Vec::new()
         };
@@ -935,32 +988,22 @@ impl NotificationEngine {
         )
     }
 
-    pub(crate) async fn reply(&self, id: u32, text: &str) -> bool {
+    pub(crate) async fn reply(&self, id: u32, text: String) -> Result<()> {
+        let field = || field_name!("text");
+        check(
+            !text.trim().is_empty(),
+            field(),
+            Rule::Empty,
+            "the reply is empty",
+        )?;
+        check_text(&text, field(), 4096)?;
         // Serialize capability validation and signal emission with close/action.
         let _mutation = self.mutations.lock().await;
-        if text.trim().is_empty() || text.len() > 4096 {
-            return false;
-        }
-        if !self
-            .data
-            .lock()
-            .await
-            .active
-            .get(&id)
-            .is_some_and(|notification| {
-                notification
-                    .actions
-                    .iter()
-                    .any(|action| action.key == "inline-reply")
-            })
-        {
-            return false;
-        }
-        self.emit(NotificationSignal::Replied {
-            id,
-            text: text.into(),
-        });
-        true
+        let data = self.data.lock().await;
+        let notification = data.active.get(&id).ok_or_else(gone)?;
+        has_action(notification, "inline-reply")?;
+        self.emit(NotificationSignal::Replied { id, text });
+        Ok(())
     }
 
     pub(crate) async fn invoke_action(
@@ -968,21 +1011,13 @@ impl NotificationEngine {
         id: u32,
         action_key: &str,
         token: Option<String>,
-    ) -> Result<bool> {
+    ) -> Result<()> {
         let _mutation = self.mutations.lock().await;
         let mut writes = self.reserve_persistence().await?;
         let (resident, update_target) = {
             let data = self.data.lock().await;
-            let Some(notification) = data.active.get(&id) else {
-                return Ok(false);
-            };
-            if !notification
-                .actions
-                .iter()
-                .any(|action| action.key == action_key)
-            {
-                return Ok(false);
-            }
+            let notification = data.active.get(&id).ok_or_else(gone)?;
+            has_action(notification, action_key)?;
             (
                 notification.hints.resident,
                 data.update_targets.get(&id).cloned(),
@@ -991,7 +1026,7 @@ impl NotificationEngine {
         if action_key == "default"
             && let Some(run_id) = update_target
         {
-            crate::updates::open(&run_id, token.as_deref()).await?;
+            crate::updates::open(run_id.as_deref().unwrap_or_default(), token.as_deref()).await?;
         }
         if let Some(token) = token {
             self.emit(NotificationSignal::ActivationToken { id, token });
@@ -1005,7 +1040,7 @@ impl NotificationEngine {
                 .await;
             self.publish_summary().await;
         }
-        Ok(true)
+        Ok(())
     }
 
     pub(crate) async fn context_action(
@@ -1018,7 +1053,7 @@ impl NotificationEngine {
         let _effect = self
             .context_effects
             .try_lock()
-            .context("Notification action already pending")?;
+            .map_err(|_| Cause::Busy.because("Notification action already pending"))?;
         let (target, seconds) = {
             use super::context_actions::Target;
             let _mutation = self.mutations.lock().await;
@@ -1026,19 +1061,18 @@ impl NotificationEngine {
             let record = data
                 .active
                 .get(&id)
-                .filter(|n| {
-                    n.created_unix_ms == created
-                        && n.updated_unix_ms == updated
-                        && n.expires_unix_ms.is_none_or(|until| until > unix_ms())
-                })
-                .context("Notification changed or expired")?;
+                .filter(|n| n.expires_unix_ms.is_none_or(|until| until > unix_ms()))
+                .ok_or_else(gone)?;
+            if (record.created_unix_ms, record.updated_unix_ms) != (created, updated) {
+                return Err(say(NotHandled::Changed, "the notification was replaced"));
+            }
             let target = if key == "focus" {
                 Target::Focus(record.hints.desktop_entry.clone())
             } else {
                 super::context_actions::extract(&record.summary, &record.body)
                     .into_iter()
                     .find(|t| t.key() == key)
-                    .context("Notification action unavailable")?
+                    .ok_or_else(no_action)?
             };
             (target, data.settings.code_expiry_seconds)
         };
@@ -1046,16 +1080,13 @@ impl NotificationEngine {
     }
 
     pub(crate) async fn set_reading(&self, monitor: String, reading: bool) -> Result<()> {
-        anyhow::ensure!(
-            !monitor.is_empty() && monitor.len() <= 256,
-            "Invalid toast monitor"
-        );
-        anyhow::ensure!(
-            self.state
-                .read(|s| s.workspaces.monitors.iter().any(|m| m.name == monitor))
-                .await,
-            "Toast monitor unavailable"
-        );
+        check_text(&monitor, field_name!("monitor"), 256)?;
+        let known = self
+            .state
+            .read(|s| s.workspaces.monitors.iter().any(|m| m.name == monitor));
+        if !known.await {
+            return Err(say(NotSet::NoMonitor, "Toast monitor unavailable"));
+        }
         let _mutation = self.mutations.lock().await;
         let mut data = self.data.lock().await;
         let EngineData { decks, active, .. } = &mut *data;
@@ -1291,7 +1322,7 @@ mod tests {
 
     use crate::state::StateStore;
 
-    use super::NotificationEngine;
+    use super::{NotificationEngine, Pause};
     use crate::activity::notifications::{
         model::{IncomingNotification, close_reason},
         rules::*,
@@ -1307,57 +1338,19 @@ mod tests {
     async fn update_outcomes_commit_once_across_dismissal_and_restart() {
         let (_directory, path, engine) = NotificationEngine::persistent_fixture().await;
         engine.toggle_dnd().await.unwrap();
-        {
-            use super::super::service::{
-                InternalNotifications, NotificationService, internal_notification,
-            };
-            let exported = engine.clone();
-            let (_server, client) = crate::test_support::dbus_peer(|builder| {
-                builder.serve_at(
-                    crate::api::OBJECT_PATH,
-                    InternalNotifications(NotificationService::native(exported)),
-                )
-            })
-            .await
-            .unwrap();
-            let proxy = zbus::Proxy::new(
-                &client,
-                crate::component::Component::Notifications.bus_name(),
-                crate::api::OBJECT_PATH,
-                "org.laufan.BarNotificationInternal1",
-            )
-            .await
-            .unwrap();
-            let encoded = serde_json::to_string(&internal_notification(
-                "updates",
-                "Staged, not activated",
-                "Complete",
-                1,
-            ))
-            .unwrap();
-            for _ in 0..3 {
-                proxy
-                    .call::<_, _, ()>(
-                        "NotifyUpdateOnce",
-                        &("updates:run:run-1", "run-1", &encoded),
-                    )
-                    .await
-                    .unwrap();
-            }
-            for (key, run, body) in [
-                ("key".into(), "run-1", "{".into()),
-                ("key".into(), "run-1", " ".repeat(256 * 1024 + 1)),
-                ("key".into(), "../invalid", encoded.clone()),
-                ("k".repeat(1025), "run-1", encoded),
-            ] {
-                assert!(
-                    proxy
-                        .call::<_, _, ()>("NotifyUpdateOnce", &(key, run, body))
-                        .await
-                        .is_err()
-                );
-            }
-        } // Retire both peers before testing the persistent owner's restart.
+        let staged = || notification("Staged, not activated", -1);
+        for _ in 0..3 {
+            let (key, run) = ("updates:run:run-1".into(), Some("run-1".into()));
+            engine.notify_update_once(key, run, staged()).await.unwrap();
+        }
+        for (key, run) in [
+            (String::new(), "run-1"),
+            ("key".into(), "../invalid"),
+            ("k".repeat(1025), "run-1"),
+        ] {
+            let refused = engine.notify_update_once(key, Some(run.into()), staged());
+            assert!(refused.await.is_err());
+        }
         assert_eq!(engine.active().await.len(), 1);
         assert!(engine.state.read(|s| s.notifications.dnd).await);
         engine.clear().await.unwrap();
@@ -1370,7 +1363,7 @@ mod tests {
         engine
             .notify_update_once(
                 "updates:run:run-1".into(),
-                "run-1".into(),
+                Some("run-1".into()),
                 notification("Must not replay", -1),
             )
             .await
@@ -1380,7 +1373,7 @@ mod tests {
         engine
             .notify_update_once(
                 "updates:run:run-2".into(),
-                "run-2".into(),
+                Some("run-2".into()),
                 notification("New outcome", -1),
             )
             .await
@@ -1422,7 +1415,11 @@ mod tests {
             let (_directory, _path, mut engine) = NotificationEngine::persistent_fixture().await;
             Arc::get_mut(&mut engine).unwrap().policy.maximum_active = 1;
             engine
-                .notify_update_once("once".into(), "run-1".into(), notification("Internal", 0))
+                .notify_update_once(
+                    "once".into(),
+                    Some("run-1".into()),
+                    notification("Internal", 0),
+                )
                 .await
                 .unwrap();
             let id = engine.active().await[0].id;
@@ -1440,11 +1437,9 @@ mod tests {
                 }
                 "delete" => {
                     let ticket = engine.prepare_delete(None, None).await.unwrap();
-                    assert_eq!(engine.delete_confirmed(ticket.token).await.unwrap(), 1);
+                    assert_eq!(engine.delete_confirmed(&ticket.token).await.unwrap(), 1);
                 }
-                "dismiss" => {
-                    assert!(engine.dismiss(id).await.unwrap());
-                }
+                "dismiss" => engine.dismiss(id).await.unwrap(),
                 _ => {
                     assert_eq!(engine.clear().await.unwrap(), 1);
                 }
@@ -1629,9 +1624,16 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn center_waits_for_capacity_but_bounds_reads_and_releases_cancelled_owners() {
-        use super::HistoryError;
+        use super::super::center::{CenterQuery, View};
+        use crate::activity::refusal::refused;
+        use bar_api::notifications::history::NotRead;
+        use shelllist_daemon_core::socket::{NotDone, Refused};
         let engine = NotificationEngine::new(StateStore::default()).await;
-        let query = || serde_json::from_value(serde_json::json!({"view":"apps"})).unwrap();
+        let query = || CenterQuery::new(View::Apps);
+        let busy = async || {
+            let error = engine.query_center(query()).await.unwrap_err();
+            assert_eq!(refused::<NotRead>(error), Refused::NotDone(NotDone::Busy));
+        };
         let permits = engine.history_readers.acquire_many(2).await.unwrap();
         let reader = Arc::clone(&engine);
         let task = tokio::spawn(async move { reader.query_center(query()).await });
@@ -1642,16 +1644,10 @@ mod tests {
         assert_eq!(engine.history_readers.available_permits(), 2);
 
         let permits = engine.history_readers.acquire_many(2).await.unwrap();
-        assert!(matches!(
-            engine.query_center(query()).await,
-            Err(HistoryError::Busy)
-        ));
+        busy().await;
         drop(permits);
         let mutation = engine.mutations.lock().await;
-        assert!(matches!(
-            engine.query_center(query()).await,
-            Err(HistoryError::Unavailable(_))
-        ));
+        busy().await;
         assert_eq!(
             engine.history_readers.available_permits(),
             2,
@@ -1789,7 +1785,10 @@ mod tests {
                 .read(|s| s.notifications.sharing.as_ref().unwrap().active)
                 .await
         );
-        engine.snooze_sharing(generation, 0).await.unwrap();
+        engine
+            .snooze_sharing(generation, Pause::WhileSharing)
+            .await
+            .unwrap();
         engine.observe_sharing(Some(false)).await;
         assert!(
             state
@@ -1878,12 +1877,10 @@ mod tests {
             signals.try_recv().is_err(),
             "hiding a popup must not emit NotificationClosed"
         );
-        assert!(
-            engine
-                .invoke_action(id, "default", Some("token".into()))
-                .await
-                .unwrap()
-        );
+        engine
+            .invoke_action(id, "default", Some("token".into()))
+            .await
+            .unwrap();
         for signal in [
             NotificationSignal::ActivationToken {
                 id,
@@ -1901,6 +1898,6 @@ mod tests {
             assert_eq!(signals.recv().await.unwrap(), signal);
         }
         assert!(signals.try_recv().is_err(), "no extra protocol signals");
-        assert!(!engine.invoke_action(id, "default", None).await.unwrap());
+        assert!(engine.invoke_action(id, "default", None).await.is_err());
     }
 }

@@ -476,7 +476,7 @@ impl Drop for Presences {
 #[cfg(test)]
 mod tests {
     use super::{Options, Path, PathBuf, Target};
-    use bar_api::{BarDaemon, CompositorDaemon, NotificationDaemon};
+    use bar_api::{BarDaemon, CompositorDaemon};
     use clip_api::ClipDaemon;
 
     fn socket(daemon: impl Target) -> PathBuf {
@@ -488,7 +488,6 @@ mod tests {
         for (socket, name) in [
             (socket(ClipDaemon), "clip-daemon"),
             (socket(BarDaemon), "bar-daemon"),
-            (socket(NotificationDaemon), "notification-daemon"),
             (socket(CompositorDaemon), "compositor-daemon"),
         ] {
             assert_eq!(socket, Path::new(&format!("/runtime/{name}.sock")));

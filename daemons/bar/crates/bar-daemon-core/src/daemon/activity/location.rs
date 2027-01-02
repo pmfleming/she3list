@@ -29,7 +29,8 @@ impl ActivityDaemon {
         intent: Intent,
     ) -> Answer<LocationControl, NotLocated> {
         let state = self.state.clone();
-        self.change(async move { timezone::control_location(&state, request, intent).await })
+        self.work
+            .change(async move { timezone::control_location(&state, request, intent).await })
             .await
     }
 }
@@ -43,13 +44,15 @@ impl Handler for ActivityDaemon {
 
     async fn add_location(&self, new: Add, _: Asker) -> Answer<Saved, NotSaved> {
         let activity = Arc::clone(&self.activity);
-        let id = self.change(async move { activity.add_city(new.place, new.revision).await });
+        let id = self
+            .work
+            .change(async move { activity.add_city(new.place, new.revision).await });
         Ok(self.saved(id.await?).await)
     }
 
     async fn remove_location(&self, old: Remove, _: Asker) -> Answer<Saved, NotSaved> {
         let activity = Arc::clone(&self.activity);
-        let id = self.change(async move {
+        let id = self.work.change(async move {
             activity.remove_city(&old.id, old.revision).await?;
             Ok(old.id)
         });

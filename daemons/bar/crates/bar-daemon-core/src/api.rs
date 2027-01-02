@@ -1,10 +1,5 @@
-use std::sync::Arc;
-
 pub(crate) use crate::protocol::{decode_request, error, success, unsupported_method};
-use crate::{
-    activity::notifications::service::NotificationService, component::Component,
-    media::MediaService, protocol, state::StateStore,
-};
+use crate::{component::Component, media::MediaService, protocol, state::StateStore};
 use bar_api::{SnapshotParams, displays, status, stream};
 use serde_json::Value;
 
@@ -30,12 +25,11 @@ macro_rules! answer {
 
 mod display;
 mod effects;
-mod notifications;
 #[cfg(test)]
 mod tests;
 mod updates;
 
-use self::{effects::DesktopEffects, notifications::NotificationApi};
+use self::effects::DesktopEffects;
 
 #[cfg(test)]
 pub(crate) const BUS_NAME: &str = "org.laufan.BarStatusDaemon";
@@ -47,19 +41,17 @@ pub(crate) struct ApiService {
     /// (in-process tests).
     owner: Option<Component>,
     effects: DesktopEffects,
-    notifications: NotificationApi,
 }
 
 impl ApiService {
     pub(crate) fn new(
         state: StateStore,
-        notifications: Arc<NotificationService>,
         media: MediaService,
         brightness: crate::brightness::BrightnessService,
     ) -> Self {
         Self {
             effects: DesktopEffects::new(state.clone(), media, brightness),
-            notifications: NotificationApi::new(notifications),
+
             owner: None,
             state,
         }
@@ -67,13 +59,12 @@ impl ApiService {
 
     pub(crate) fn without_audio(
         state: StateStore,
-        notifications: Arc<NotificationService>,
         media: MediaService,
         brightness: crate::brightness::BrightnessService,
     ) -> Self {
         Self {
             effects: DesktopEffects::without_audio(state.clone(), media, brightness),
-            notifications: NotificationApi::new(notifications),
+
             owner: None,
             state,
         }
@@ -171,7 +162,6 @@ impl ApiService {
                     .await
             }
             Route::Displays => display::answer(&self.state, method, params).await,
-            Route::Notifications => self.notifications.dispatch(method, params).await,
         }
     }
 }
@@ -186,7 +176,6 @@ pub(crate) enum Route {
     FocusWorkspace,
     Workspace,
     Displays,
-    Notifications,
 }
 
 impl Route {
@@ -202,7 +191,7 @@ impl Route {
             Component::Compositor if method == "workspace.focus" => Self::FocusWorkspace,
             Component::Compositor if method.starts_with("workspace.") => Self::Workspace,
             Component::Compositor if is(displays::METHODS) => Self::Displays,
-            Component::Notifications if is(bar_api::notifications::METHODS) => Self::Notifications,
+
             _ => return None,
         })
     }

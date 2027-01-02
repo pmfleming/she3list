@@ -1,18 +1,17 @@
 use super::{
-    center::{CenterPage, CenterQuery},
+    center::{CenterPage, CenterQuery, View},
     engine::NotificationEngine,
     model::{IncomingNotification, NotificationAction},
     policy::AppPolicy,
 };
-use crate::state::StateStore;
+use crate::{activity::refusal::refused, state::StateStore};
+use bar_api::notifications::{center::AppsPage, history::NotRead};
+use shelllist_daemon_core::socket::Refused;
 
 fn incoming(app: &str, text: &str) -> IncomingNotification {
     let mut n = super::model::incoming(app, text, "Body");
     n.hints.desktop_entry = app.into();
     n
-}
-fn query(value: serde_json::Value) -> CenterQuery {
-    serde_json::from_value(value).unwrap()
 }
 
 #[tokio::test]
@@ -34,12 +33,13 @@ async fn timeline_counts_complete_dates_and_bounds_exact_repeat_stacks() {
     // Fixture construction is not part of the center-read latency contract.
     // Drain its synthetic burst before exercising projection under parallel tests.
     engine.history(None, 100).await.unwrap();
-    let mut request = query(serde_json::json!({"view":"timeline", "app_key":"desktop:chat"}));
+    let mut request = CenterQuery::new(View::Timeline);
+    request.app_key = Some("desktop:chat".into());
     let CenterPage::Timeline(page) = engine.query_center(request.clone()).await.unwrap() else {
         panic!()
     };
     assert_eq!(page.count, 66);
-    assert_eq!(page.dates.iter().map(|d| d.count).sum::<usize>(), 66);
+    assert_eq!(page.dates.iter().map(|d| d.count).sum::<u32>(), 66);
     assert_eq!(page.total_rows, 3);
     assert_eq!(
         page.entries.iter().map(|e| e.members.len()).sum::<usize>(),
@@ -65,10 +65,8 @@ async fn timeline_counts_complete_dates_and_bounds_exact_repeat_stacks() {
     };
     assert_eq!(next.entries.len(), 20);
     engine.notify(0, incoming("chat", "Arrival")).await.unwrap();
-    assert!(matches!(
-        engine.query_center(request).await,
-        Err(super::history::HistoryError::Stale)
-    ));
+    let error = engine.query_center(request).await.unwrap_err();
+    assert_eq!(refused(error), Refused::Said(NotRead::Changed));
 }
 
 #[tokio::test]
@@ -107,9 +105,9 @@ async fn confirmed_delete_removes_saved_and_active_records_but_not_arrivals_or_a
         .await
         .unwrap();
     let token = challenge.token;
-    assert_eq!(engine.delete_confirmed(token.clone()).await.unwrap(), 2);
+    assert_eq!(engine.delete_confirmed(&token).await.unwrap(), 2);
     assert!(
-        engine.delete_confirmed(token).await.is_err(),
+        engine.delete_confirmed(&token).await.is_err(),
         "confirmation cannot replay"
     );
     let active_rows = engine.active().await;
@@ -131,8 +129,8 @@ async fn confirmed_delete_removes_saved_and_active_records_but_not_arrivals_or_a
         .await
         .unwrap();
     assert_eq!(restarted.history(None, 100).await.unwrap().len(), 2);
-    let CenterPage::Apps { apps, .. } = restarted
-        .query_center(query(serde_json::json!({"view":"apps"})))
+    let CenterPage::Apps(AppsPage { apps, .. }) = restarted
+        .query_center(CenterQuery::new(View::Apps))
         .await
         .unwrap()
     else {
@@ -185,12 +183,15 @@ async fn confirmed_delete_removes_saved_and_active_records_but_not_arrivals_or_a
         .unwrap();
     assert_eq!(selected.count, 1);
     restarted.cancel_delete(&selected.token).await;
-    assert!(restarted.delete_confirmed(selected.token).await.is_err());
+    assert!(restarted.delete_confirmed(&selected.token).await.is_err());
     let selected = restarted
         .prepare_delete(None, Some(position))
         .await
         .unwrap();
-    assert_eq!(restarted.delete_confirmed(selected.token).await.unwrap(), 1);
+    assert_eq!(
+        restarted.delete_confirmed(&selected.token).await.unwrap(),
+        1
+    );
     assert_eq!(restarted.history(None, 100).await.unwrap().len(), 2);
 }
 

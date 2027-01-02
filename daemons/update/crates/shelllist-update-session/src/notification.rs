@@ -1,40 +1,13 @@
 //! Notification payload and generic delivery port. Update policy lives in updates::desktop.
 use anyhow::Result;
-use serde::{Deserialize, Serialize};
+pub use bar_api::notifications::{
+    UpdateNotice,
+    active::{Incoming, NotificationAction, NotificationHints},
+};
 use std::{future::Future, path::PathBuf, pin::Pin, sync::Arc};
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct NotificationAction {
-    pub key: String,
-    pub label: String,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct NotificationHints {
-    pub urgency: u8,
-    pub category: String,
-    pub desktop_entry: String,
-    pub image_path: String,
-    pub sound_name: String,
-    pub sound_file: String,
-    pub resident: bool,
-    pub transient: bool,
-    pub suppress_sound: bool,
-    pub image_data_present: bool,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct IncomingNotification {
-    pub app_name: String,
-    pub app_icon: String,
-    pub summary: String,
-    pub body: String,
-    pub actions: Vec<NotificationAction>,
-    pub hints: NotificationHints,
-    pub expire_timeout: i32,
-}
 
 type DeliveryFuture = Pin<Box<dyn Future<Output = Result<()>> + Send>>;
-type Deliver = dyn Fn(String, String, IncomingNotification) -> DeliveryFuture + Send + Sync;
+type Deliver = dyn Fn(UpdateNotice) -> DeliveryFuture + Send + Sync;
 pub struct NotificationService {
     durable: bool,
     deliver: Arc<Deliver>,
@@ -42,7 +15,7 @@ pub struct NotificationService {
 impl NotificationService {
     pub fn new(
         durable: bool,
-        deliver: impl Fn(String, String, IncomingNotification) -> DeliveryFuture + Send + Sync + 'static,
+        deliver: impl Fn(UpdateNotice) -> DeliveryFuture + Send + Sync + 'static,
     ) -> Arc<Self> {
         Arc::new(Self {
             durable,
@@ -52,23 +25,18 @@ impl NotificationService {
     pub fn durable_updates(&self) -> bool {
         self.durable
     }
-    pub async fn notify_update_once(
-        &self,
-        key: String,
-        run: String,
-        incoming: IncomingNotification,
-    ) -> Result<()> {
-        (self.deliver)(key, run, incoming).await
+    pub async fn notify_update_once(&self, notice: UpdateNotice) -> Result<()> {
+        (self.deliver)(notice).await
     }
     #[cfg(test)]
     pub fn swaync() -> Arc<Self> {
-        Self::new(false, |_, _, _| Box::pin(async { Ok(()) }))
+        Self::new(false, |_| Box::pin(async { Ok(()) }))
     }
     #[cfg(test)]
     pub fn native(engine: Arc<tests::NotificationEngine>) -> Arc<Self> {
-        Self::new(true, move |key, _, incoming| {
+        Self::new(true, move |notice| {
             let engine = engine.clone();
-            Box::pin(async move { engine.deliver(key, incoming).await })
+            Box::pin(async move { engine.deliver(notice.key, notice.notification).await })
         })
     }
 }
@@ -85,11 +53,11 @@ pub fn legacy_database_path() -> PathBuf {
 }
 #[cfg(test)]
 pub(crate) mod tests {
-    use super::{Arc, IncomingNotification, PathBuf, Result};
+    use super::{Arc, Incoming, PathBuf, Result};
     use std::collections::BTreeMap;
     pub struct NotificationEngine {
         path: PathBuf,
-        delivered: tokio::sync::Mutex<BTreeMap<String, IncomingNotification>>,
+        delivered: tokio::sync::Mutex<BTreeMap<String, Incoming>>,
     }
     impl NotificationEngine {
         pub async fn persistent(path: PathBuf) -> Result<Arc<Self>> {
@@ -103,7 +71,7 @@ pub(crate) mod tests {
                 delivered: tokio::sync::Mutex::new(delivered),
             }))
         }
-        pub async fn deliver(&self, key: String, incoming: IncomingNotification) -> Result<()> {
+        pub async fn deliver(&self, key: String, incoming: Incoming) -> Result<()> {
             let mut delivered = self.delivered.lock().await;
             delivered.entry(key).or_insert(incoming);
             shelllist_daemon_core::write_bytes_atomic(
@@ -113,7 +81,7 @@ pub(crate) mod tests {
             )?;
             Ok(())
         }
-        pub async fn active(&self) -> Vec<IncomingNotification> {
+        pub async fn active(&self) -> Vec<Incoming> {
             self.delivered.lock().await.values().cloned().collect()
         }
     }

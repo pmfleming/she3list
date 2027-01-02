@@ -5,7 +5,6 @@
 //! called here with parameters it accepts.
 use super::BarDaemon;
 use crate::{
-    activity::notifications::{engine::NotificationEngine, service::NotificationService},
     api::{ApiService, Route},
     daemon::{owner::Owner, test_socket::TestSocket},
     examples::{publish, snapshot as full},
@@ -182,7 +181,7 @@ impl Peer {
     }
 }
 
-/// A daemon that has the parts of all five.
+/// A daemon that has the parts of all that speak lines.
 struct World {
     state: StateStore,
     daemon: Option<BarDaemon>,
@@ -191,11 +190,8 @@ struct World {
 impl World {
     async fn new() -> Self {
         let state = StateStore::default();
-        let engine = NotificationEngine::new(state.clone()).await;
-        engine.observe_sharing(Some(true)).await;
         let api = ApiService::new(
             state.clone(),
-            NotificationService::native(engine),
             MediaService::default(),
             crate::brightness::BrightnessService::new(state.clone()),
         );
@@ -356,8 +352,6 @@ async fn a_refusal_says_by_its_code_why() {
         ("audio.adjust", json!({"delta_percent": 100_000}), ErrorCode::ValidationError),
         ("audio.adjust", json!({"delta_percent": 5}), ErrorCode::UnsupportedDomain),
         ("brightness.set", json!({"percent": 256}), ErrorCode::ValidationError),
-        ("notifications.contextAction", json!({"id": 1, "created_unix_ms": 1, "updated_unix_ms": 1, "key": "copy-code"}), ErrorCode::NotificationOperationFailed),
-        ("notifications.snoozeSharing", json!({"generation": 9, "minutes": 15}), ErrorCode::NotificationOperationFailed),
         // Where displays are not managed.
         ("displayPolicy.set", json!({"prefer_external": true}), ErrorCode::DisplayPolicyFailed),
         ("displayFocus.reset", json!({}), ErrorCode::DisplayFocusFailed),
@@ -495,54 +489,6 @@ async fn a_search_answers_from_the_newest_catalog_of_its_owner() {
     socket.shutdown().await;
 }
 
-#[tokio::test]
-async fn the_settings_of_notifications_are_answered_as_they_are_kept() -> Result<(), WireError> {
-    use bar_api::notifications::{
-        ReadingRequest, SetReading, SetSettings, SharingRequest, SnoozeSharing,
-        settings::{Settings, SettingsPatch},
-    };
-    let mut world = World::new().await;
-    let mut shown = full();
-    shown.workspaces.monitors = vec![crate::model::MonitorState {
-        id: 1,
-        name: "eDP-1".into(),
-        focused: true,
-        active_workspace_id: None,
-        active_workspace_address: None,
-    }];
-    publish(&world.state, shown).await;
-    let socket = world.serve().await;
-    let mut peer = Peer::connect(&socket).await;
-    for reading in [true, false] {
-        let monitor = "eDP-1".into();
-        let request = ReadingRequest { monitor, reading };
-        assert_eq!(peer.call::<SetReading>(&request).await?, reading);
-    }
-    let state = peer
-        .call::<SetSettings>(&SettingsPatch {
-            countdown: Some(true),
-            code_expiry_seconds: Some(60),
-            history_days: Some(30),
-        })
-        .await?;
-    let settings = Settings {
-        countdown: true,
-        code_expiry_seconds: 60,
-        history_days: 30,
-    };
-    assert_eq!(state.settings, Some(settings));
-    let state = peer
-        .call::<SnoozeSharing>(&SharingRequest {
-            generation: 1,
-            minutes: 0,
-        })
-        .await?;
-    assert!(state.sharing.unwrap().until_sharing_ends);
-    drop(peer);
-    socket.shutdown().await;
-    Ok(())
-}
-
 /// Every typed method, at each daemon that its declaration names. One that takes any
 /// parameters acts when it is sent, such as `displayFocus.reset`; for these it is only
 /// looked up who would serve them.
@@ -551,12 +497,16 @@ async fn a_daemon_answers_every_method_that_its_types_give_it() {
     let unreadable = json!("text");
     // The methods of the others are not lines of JSON any more.
     let mut lines = Component::ALL.to_vec();
-    lines.retain(|it| !matches!(it, Component::Power | Component::Activity));
+    lines.retain(|it| {
+        !matches!(
+            it,
+            Component::Power | Component::Activity | Component::Notifications
+        )
+    });
     for component in lines {
         let state = StateStore::for_component(component);
         let api = ApiService::without_audio(
             state.clone(),
-            NotificationService::native(NotificationEngine::new(state.clone()).await),
             MediaService::default(),
             crate::brightness::BrightnessService::new(state.clone()),
         );

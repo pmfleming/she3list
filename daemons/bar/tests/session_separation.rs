@@ -2,11 +2,14 @@
 use anyhow::{Context, Result, ensure};
 #[path = "session/activity.rs"]
 mod activity;
+#[path = "session/notifications.rs"]
+mod notifications;
 #[path = "session/power.rs"]
 mod power;
 mod support;
 use bar_api::{
     activity::{self as agenda, ActivityDaemon, location::TimezoneChanged},
+    notifications::NotificationDaemon,
     power::{PowerDaemon, Snapshot},
 };
 use std::{path::Path, process::Stdio, time::Duration};
@@ -108,7 +111,7 @@ async fn power_remains_available_after_notification_owner_dies() -> Result<()> {
     let session = Session::new().await?;
     let mut notifications = session.start(Path::new(env!("CARGO_BIN_EXE_notification-daemon")))?;
     let mut power = session.start(Path::new(env!("CARGO_BIN_EXE_power-daemon")))?;
-    session.ready("org.laufan.BarNotificationDaemon").await?;
+    session.peer(NotificationDaemon).await?;
     let mut panel = session.peer(PowerDaemon).await?;
     panel.call::<Snapshot>(&()).await?.map_err(no)?;
     assert_no_audio_controller(&power)?;
@@ -188,39 +191,6 @@ async fn activity_restarts_without_resetting_power_or_bar() -> Result<()> {
     replacement.kill().await?;
     power.kill().await?;
     bar.kill().await?;
-    Ok(())
-}
-
-// A store that cannot be opened must not crash-loop the only notification
-// server (swaync is a declared conflict): the daemon starts with in-memory
-// history, advertises readiness only once that engine is initialized, says
-// why history is unavailable, and leaves the unopenable path untouched.
-#[tokio::test]
-async fn failed_notification_store_starts_degraded_and_says_why() -> Result<()> {
-    let session = Session::new().await?;
-    let store = session
-        .root
-        .path()
-        .join("state/bar-daemon/notifications-turso-v2.db");
-    std::fs::create_dir_all(&store)?;
-    let mut process = session.start(Path::new(env!("CARGO_BIN_EXE_notification-daemon")))?;
-    session.ready("org.freedesktop.Notifications").await?;
-    let snapshot = session.snapshot("org.laufan.BarNotificationDaemon").await?;
-    let error = snapshot["data"]["snapshot"]["notifications"]["error"]
-        .as_str()
-        .unwrap_or_default()
-        .to_owned();
-    ensure!(
-        error.contains("history is unavailable"),
-        "degraded startup must explain itself: {snapshot}"
-    );
-    ensure!(
-        process.try_wait()?.is_none(),
-        "the daemon stays up without history"
-    );
-    ensure!(store.is_dir(), "the unopenable store is left untouched");
-    process.start_kill()?;
-    let _ = process.wait().await;
     Ok(())
 }
 

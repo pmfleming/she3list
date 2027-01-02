@@ -1,14 +1,16 @@
 //! Presentation privacy is separate from user DND. Detection never changes DND
 //! preferences and unknown observation never means a previously active share ended.
-use anyhow::{Result, ensure};
-pub(super) use bar_api::notifications::settings::Sharing;
+use anyhow::Result;
+use bar_api::notifications::settings::NotSet;
+pub(super) use bar_api::notifications::settings::{Pause, Sharing};
+use shelllist_daemon_tokio::frames::say;
 use std::sync::Arc;
 use tokio::sync::watch;
 
 pub(super) trait SharingRules {
     fn suppressed(&self, now: u64) -> bool;
     fn observe(&mut self, observed: Option<bool>);
-    fn snooze(&mut self, generation: u64, minutes: u16, now: u64) -> Result<()>;
+    fn snooze(&mut self, generation: u64, pause: Pause, now: u64) -> Result<()>;
     fn expire(&mut self, now: u64);
 }
 
@@ -33,18 +35,14 @@ impl SharingRules for Sharing {
         }
         self.active = active;
     }
-    fn snooze(&mut self, generation: u64, minutes: u16, now: u64) -> Result<()> {
-        ensure!(
-            self.active && self.generation == generation,
-            "Screen-sharing session changed"
-        );
-        ensure!(
-            [0, 15, 60].contains(&minutes),
-            "Choose 15 minutes, 1 hour or until sharing ends"
-        );
+    fn snooze(&mut self, generation: u64, pause: Pause, now: u64) -> Result<()> {
+        if !self.active || self.generation != generation {
+            return Err(say(NotSet::NotSharing, "Screen-sharing session changed"));
+        }
         self.prompt = false;
-        self.until_sharing_ends = minutes == 0;
-        self.until_unix_ms = (minutes > 0).then(|| now.saturating_add(u64::from(minutes) * 60_000));
+        self.until_sharing_ends = pause == Pause::WhileSharing;
+        let minutes = pause.minutes().map(u64::from);
+        self.until_unix_ms = minutes.map(|minutes| now.saturating_add(minutes * 60_000));
         Ok(())
     }
     fn expire(&mut self, now: u64) {
@@ -72,15 +70,15 @@ mod tests {
         assert!(sharing.prompt && sharing.suppressed(100));
         sharing.observe(None);
         assert!(!sharing.available && sharing.suppressed(100));
-        assert!(sharing.snooze(0, 15, 100).is_err());
-        sharing.snooze(1, 15, 100).unwrap();
+        assert!(sharing.snooze(0, Pause::QuarterHour, 100).is_err());
+        sharing.snooze(1, Pause::QuarterHour, 100).unwrap();
         assert!(!sharing.prompt && sharing.suppressed(899_999));
         sharing.expire(900_100);
         assert!(!sharing.suppressed(900_100));
         sharing.observe(Some(false));
         sharing.observe(Some(true));
         assert_eq!(sharing.generation, 2);
-        sharing.snooze(2, 0, 1_000_000).unwrap();
+        sharing.snooze(2, Pause::WhileSharing, 1_000_000).unwrap();
         assert!(sharing.suppressed(u64::MAX));
         sharing.observe(Some(false));
         assert!(!sharing.suppressed(u64::MAX));

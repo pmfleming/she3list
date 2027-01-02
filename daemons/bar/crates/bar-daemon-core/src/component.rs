@@ -114,32 +114,19 @@ mod tests {
     }
     #[tokio::test]
     async fn component_snapshots_and_calls_reject_foreign_domains() {
-        for component in [
-            Component::Bar,
-            Component::Notifications,
-            Component::Power,
-            Component::Compositor,
-            Component::Activity,
+        for (component, foreign) in [
+            (Component::Bar, crate::protocol::stream::WORKSPACES),
+            (Component::Compositor, crate::protocol::stream::AUDIO),
         ] {
             let state = crate::state::StateStore::for_component(component);
             let api = crate::api::ApiService::new(
                 state.clone(),
-                crate::activity::notifications::service::NotificationService::remote(),
                 crate::media::MediaService::default(),
                 crate::brightness::BrightnessService::new(state.clone()),
             );
             let value = api.dispatch("bar.snapshot", serde_json::json!({})).await;
             let keys = value["data"]["snapshot"].as_object().unwrap();
             assert_eq!(keys.len(), component.streams().len());
-            assert_eq!(
-                keys.contains_key("notifications"),
-                component == Component::Notifications
-            );
-            let foreign = if component == Component::Notifications {
-                "audio.changed"
-            } else {
-                "notifications.changed"
-            };
             assert_eq!(
                 api.dispatch("bar.snapshot", serde_json::json!({"streams":[foreign]}))
                     .await["ok"],

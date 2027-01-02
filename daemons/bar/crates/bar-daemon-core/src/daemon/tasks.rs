@@ -23,10 +23,8 @@ use crate::{
 /// What an owner's monitors may consume; each owner takes only its share.
 pub(super) struct Inputs {
     pub(super) state: StateStore,
-    pub(super) notifications: Arc<NotificationService>,
     pub(super) media: MediaService,
     pub(super) brightness: BrightnessService,
-    pub(super) connection: zbus::Connection,
 }
 
 pub(super) struct MonitorTasks {
@@ -184,12 +182,9 @@ impl MonitorTasks {
         tasks
     }
     pub(super) fn notifications(
-        Inputs {
-            state,
-            notifications,
-            connection,
-            ..
-        }: Inputs,
+        state: StateStore,
+        notifications: Arc<NotificationService>,
+        connection: zbus::Connection,
     ) -> Self {
         let tasks = Self::empty(state.clone());
         if notifications.native_engine().is_some() {

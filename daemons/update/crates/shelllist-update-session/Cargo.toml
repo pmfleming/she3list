@@ -7,6 +7,7 @@ license.workspace = true
 
 [dependencies]
 anyhow = "1"
+bar-api = { path = "../../../../api/bar" }
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 futures = "0.3"
 notify = "8"

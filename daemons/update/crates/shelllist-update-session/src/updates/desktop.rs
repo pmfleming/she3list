@@ -1,7 +1,7 @@
 //! One session-owned publisher. Notification failures never affect update jobs.
 use super::catalog::{Catalog, Entry};
 use crate::notification::{
-    IncomingNotification, NotificationAction, NotificationHints, NotificationService,
+    Incoming, NotificationAction, NotificationHints, NotificationService, UpdateNotice,
 };
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
@@ -112,7 +112,11 @@ impl Publisher {
             let notification = self.notification(summary, body, "Open Updates");
             let key = format!("updates:pending:{}", set.id);
             self.service
-                .notify_update_once(key, String::new(), notification)
+                .notify_update_once(UpdateNotice {
+                    key,
+                    run_id: None,
+                    notification,
+                })
                 .await?;
         }
         state.pending = id;
@@ -120,8 +124,8 @@ impl Publisher {
     }
 
     /// A persistent update notification; only a durable service offers its action.
-    fn notification(&self, summary: String, body: String, action: &str) -> IncomingNotification {
-        IncomingNotification {
+    fn notification(&self, summary: String, body: String, action: &str) -> Incoming {
+        Incoming {
             app_name: "Shelllist Updates".into(),
             app_icon: "shelllist-updates".into(),
             summary,
@@ -161,11 +165,15 @@ impl Publisher {
             outcome_body(last)
         };
         let notification = self.notification(summary.into(), body, "Review update");
-        let target = if catchup { "" } else { &last.record.job.id };
+        let run_id = (!catchup).then(|| last.record.job.id.clone());
         // Stable across a crash after delivery but before the cursor write.
         let key = format!("updates:run:{}", last.record.job.id);
         self.service
-            .notify_update_once(key, target.into(), notification)
+            .notify_update_once(UpdateNotice {
+                key,
+                run_id,
+                notification,
+            })
             .await?;
         Ok(())
     }

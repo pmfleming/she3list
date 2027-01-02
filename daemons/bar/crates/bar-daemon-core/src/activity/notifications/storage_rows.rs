@@ -184,7 +184,7 @@ impl NotificationStore {
         } else {
             "instr(n.search_text,?2)>0"
         };
-        let mut values = vec![turso::Value::Integer(i64::try_from(SCOPE_LIMIT)?)];
+        let mut values = vec![turso::Value::Integer(i64::from(SCOPE_LIMIT))];
         if !query.is_empty() {
             values.push(turso::Value::Text(query.to_owned()));
         }
@@ -249,21 +249,17 @@ impl NotificationStore {
         &self,
         query: &str,
         before: Option<Position>,
-        limit: usize,
+        limit: u32,
         excluded: &[(u64, u32)],
     ) -> Result<Vec<i64>> {
         self.healthy()?;
+        let wanted = limit as usize + 1;
         let values = params![
-            i64::try_from(SCOPE_LIMIT)?,
+            i64::from(SCOPE_LIMIT),
             before.map(|p| integer(p.created)).transpose()?,
             before.map(|p| i64::from(p.id)),
             query,
-            i64::try_from(
-                limit
-                    .checked_add(1)
-                    .and_then(|n| n.checked_add(excluded.len()))
-                    .context("notification query limit overflow")?
-            )?
+            i64::try_from(wanted + excluded.len())?
         ]
         .into_iter()
         .collect::<turso::Result<Vec<_>>>()?;
@@ -288,7 +284,7 @@ impl NotificationStore {
             let identity = (unsigned(&row, 1)?, u32::try_from(row.get::<i64>(2)?)?);
             if !excluded.contains(&identity) {
                 ids.push(row.get(0)?);
-                if ids.len() == limit + 1 {
+                if ids.len() == wanted {
                     break;
                 }
             }
@@ -303,7 +299,7 @@ impl NotificationStore {
         let mut result = Vec::new();
         // Search text duplicates the normalized body; details never need it.
         let columns = CONTENT_COLUMNS.trim_end_matches(",search_text");
-        for ids in ids.chunks(MAX_PAGE + 1) {
+        for ids in ids.chunks(MAX_PAGE as usize + 1) {
             let slots = placeholders(ids.len());
             let mut rows = self.connection.query(format!("SELECT history_id,{columns},closed_unix_ms,close_reason FROM notifications WHERE history_id IN ({slots})"), ids.to_vec()).await?;
             let mut records = BTreeMap::new();
@@ -336,10 +332,7 @@ impl NotificationStore {
                 let record = records
                     .remove(id)
                     .context("notification no longer retained")?;
-                ensure!(
-                    serde_json::to_vec(&record.notification)?.len() <= PAGE_BYTES,
-                    "Notification exceeds history page byte limit"
-                );
+                size(&record.notification)?;
                 result.push(record);
             }
         }

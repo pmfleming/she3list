@@ -1,6 +1,5 @@
 use serde_json::{Value, json};
 
-pub(crate) mod notification_wire;
 pub(crate) mod read_wire;
 pub(crate) mod session_controls;
 
@@ -12,6 +11,7 @@ pub mod stream {
     pub use bar_api::stream::*;
     use bar_api::{
         activity::{ActivityChanged, location::TimezoneChanged},
+        notifications::{active::NotificationActiveChanged, settings::NotificationsChanged},
         power::{
             battery::BatteryChanged,
             profile::PowerProfileChanged,
@@ -22,6 +22,8 @@ pub mod stream {
 
     pub const ACTIVITY: &str = ActivityChanged::NAME;
     pub const TIMEZONE: &str = TimezoneChanged::NAME;
+    pub const NOTIFICATIONS: &str = NotificationsChanged::NAME;
+    pub const NOTIFICATION_ACTIVE: &str = NotificationActiveChanged::NAME;
     pub const BATTERY: &str = BatteryChanged::NAME;
     pub const POWER_PROFILE: &str = PowerProfileChanged::NAME;
     pub const POWER_SLEEP: &str = PowerSleepChanged::NAME;
@@ -150,25 +152,6 @@ pub const METHODS: &[&str] = &[
     "displayLayout.preview",
     "displayLayout.confirm",
     "displayLayout.revert",
-    "notifications.togglePanel",
-    "notifications.toggleDnd",
-    "notifications.setDnd",
-    "notifications.setAppPolicy",
-    "notifications.prepareDelete",
-    "notifications.delete",
-    "notifications.list",
-    "notifications.queryHistory",
-    "notifications.queryCenter",
-    "notifications.dismiss",
-    "notifications.setReading",
-    "notifications.setSettings",
-    "notifications.contextAction",
-    "notifications.snoozeSharing",
-    "notifications.clear",
-    "notifications.clearGroup",
-    "notifications.snooze",
-    "notifications.invokeAction",
-    "notifications.reply",
     "updates.refresh",
     "updates.queryHistory",
     "updates.getOverview",
@@ -237,25 +220,6 @@ pub fn registry() -> Value {
             method_entry("displayLayout.preview"),
             method_entry("displayLayout.confirm"),
             method_entry("displayLayout.revert"),
-            method_entry("notifications.togglePanel"),
-            method_entry("notifications.toggleDnd"),
-            method_entry("notifications.setDnd"),
-            method_entry("notifications.setAppPolicy"),
-            method_entry("notifications.prepareDelete"),
-            method_entry("notifications.delete"),
-            method_entry("notifications.list"),
-            method_entry("notifications.queryCenter"),
-            method_entry("notifications.queryHistory"),
-            method_entry("notifications.dismiss"),
-            method_entry("notifications.snoozeSharing"),
-            method_entry("notifications.contextAction"),
-            method_entry("notifications.setSettings"),
-            method_entry("notifications.setReading"),
-            method_entry("notifications.clear"),
-            method_entry("notifications.clearGroup"),
-            method_entry("notifications.snooze"),
-            method_entry("notifications.invokeAction"),
-            method_entry("notifications.reply"),
             { "name": "updates.refresh", "params": {}, "result": "updates" },
             { "name": "updates.queryHistory", "params": { "query": "", "cursor": null, "run_id": null, "limit": 50, "lane": null, "outcome": null, "anchor_ids": [] }, "result": "history" },
             { "name": "updates.getOverview", "params": {}, "result": "overview" },

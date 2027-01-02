@@ -5,7 +5,7 @@ use anyhow::{Context as _, Result};
 use bar_api::activity::{self as api, ActivityChanged, ActivitySnapshot, ActivityState};
 use shelllist_daemon_core::{
     api::Daemon as _,
-    socket::{Answer, Never, NotDone, Refused},
+    socket::{Answer, Never},
 };
 use shelllist_daemon_tokio::{
     Shutdown,
@@ -14,14 +14,7 @@ use shelllist_daemon_tokio::{
 use zbus::fdo::{RequestNameFlags, RequestNameReply};
 
 use super::{tasks::MonitorTasks, work::Work};
-use crate::{
-    activity::{
-        ActivityService,
-        refusal::{Cause, Words, refused},
-    },
-    component::Component,
-    state::StateStore,
-};
+use crate::{activity::ActivityService, component::Component, state::StateStore};
 
 mod agenda;
 mod calendar;
@@ -60,26 +53,6 @@ impl ActivityDaemon {
 
     async fn entered(&self) -> Option<impl Sized + use<>> {
         self.work.begin()
-    }
-
-    /// Makes a change, and tells the state after it, whether its caller waits for that or not.
-    /// The end of the daemon waits for it too.
-    async fn change<T: Send + 'static, E: Words>(
-        &self,
-        change: impl Future<Output = Result<T>> + Send + 'static,
-    ) -> Answer<T, E> {
-        let Some(going) = self.work.begin() else {
-            return Err(Refused::NotDone(NotDone::Stopping));
-        };
-        let changed = tokio::spawn(async move {
-            let _going = going;
-            change.await
-        });
-        let changed = changed.await.unwrap_or_else(|error| {
-            let sentence = "the change broke off; ask for its receipt";
-            Err(Cause::Unconfirmed.after(error, sentence))
-        });
-        changed.map_err(refused)
     }
 
     async fn end(&self) -> Result<()> {

@@ -392,7 +392,7 @@ mod tests {
             "test-sub".into(),
             vec![
                 protocol::stream::OSD_HARDWARE.into(),
-                protocol::stream::NOTIFICATION_ACTIVE.into(),
+                protocol::stream::UPDATES.into(),
             ],
         ));
         for _ in 0..2 {
@@ -431,7 +431,7 @@ mod tests {
         assert_eq!(stream, protocol::stream::OSD_HARDWARE);
         assert_eq!(
             value["event"], "changed",
-            "audio burst cannot send gaps to hardware/notification consumers"
+            "audio burst cannot send gaps to hardware consumers"
         );
         assert_eq!(value["data"]["keyboard_backlight_percent"], 42);
         assert!(

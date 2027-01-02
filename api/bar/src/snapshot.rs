@@ -8,7 +8,6 @@ use crate::{
     Published,
     displays::DisplayPolicyState,
     events,
-    notifications::{active::NotificationActiveState, settings::NotificationState},
     replies::success,
     status::{
         audio::AudioState, brightness::BrightnessState, media::MediaState,
@@ -75,8 +74,6 @@ states! {
     Brightness(BrightnessState) in brightness, stream::BRIGHTNESS, schema;
     DisplayPolicy(DisplayPolicyState) in display_policy, stream::DISPLAY_POLICY;
     Media(MediaState) in media, stream::MEDIA;
-    NotificationActive(NotificationActiveState) in notification_active, stream::NOTIFICATION_ACTIVE;
-    Notifications(NotificationState) in notifications, stream::NOTIFICATIONS;
     OsdHardware(OsdHardwareState) in osd_hardware, stream::OSD_HARDWARE;
     Theme(ThemeRoles) in theme, stream::THEME, schema;
 }
@@ -123,7 +120,6 @@ pub(crate) fn by_key(states: impl Iterator<Item = (&'static Stream, Value)>) -> 
 shelllist_daemon_core::declare_api! {
     daemons: [
         crate::BarDaemon,
-        crate::NotificationDaemon,
         crate::CompositorDaemon
     ];
     reply: Reply;

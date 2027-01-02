@@ -1,17 +1,20 @@
-//! What several methods of the activity daemon say no with, each in its own words.
+//! What several methods say no with, each in its own words.
 //!
-//! The store and the checks of an item do not know which method asks. They say one of these,
+//! The stores and the checks of a parameter do not know which method asks. They say one of these,
 //! and [`refused`] finds the word of the method for it.
 use std::fmt;
 
-use bar_api::activity::{
-    agenda::{NotATime, NotChanged, NotRead},
-    location::{NotLocated, NotSaved, NotSearched},
+use bar_api::{
+    activity::{
+        agenda::{NotATime, NotChanged, NotRead},
+        location::{NotLocated, NotSaved, NotSearched},
+    },
+    notifications::{NotTaken, active::NotHandled, history, settings::NotSet},
 };
 use bar_location_api::{MOST_LABEL, Place, Validate as _, WrongPlace};
 use shelllist_daemon_core::{
     field_name,
-    socket::{FieldName, Refused, Rule, Unknown},
+    socket::{FieldName, Never, NotDone, Refused, Rule, Unknown},
 };
 use shelllist_daemon_tokio::frames::refusal;
 
@@ -23,6 +26,8 @@ pub(crate) enum Cause {
     Unavailable,
     /// Nobody knows the time zone of the computer.
     NoTimezone,
+    /// Others were first. Nothing was done, and later it can be.
+    Busy,
     /// It was begun, and nobody knows whether it was done.
     Unconfirmed,
 }
@@ -137,6 +142,14 @@ impl Words for NotSaved {
 impl Words for NotATime {}
 impl Words for NotSearched {}
 impl Words for NotLocated {}
+impl Words for NotTaken {
+    const UNAVAILABLE: Option<Self> = Some(Self::Unavailable);
+}
+impl Words for NotHandled {}
+impl Words for NotSet {}
+impl Words for history::NotRead {}
+impl Words for history::NotDeleted {}
+impl Words for Never {}
 
 /// What a method answers for `error`.
 pub(crate) fn refused<E: Words>(error: anyhow::Error) -> Refused<E> {
@@ -147,6 +160,7 @@ pub(crate) fn refused<E: Words>(error: anyhow::Error) -> Refused<E> {
         }),
         Some(Cause::Unavailable) => E::UNAVAILABLE.map(Refused::Said),
         Some(Cause::NoTimezone) => E::NO_TIMEZONE.map(Refused::Said),
+        Some(Cause::Busy) => Some(Refused::NotDone(NotDone::Busy)),
         Some(Cause::Unconfirmed) => Some(Refused::Unknown(Unknown::Unconfirmed)),
         None => None,
     };

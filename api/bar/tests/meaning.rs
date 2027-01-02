@@ -1,6 +1,12 @@
 //! What the types on the socket say beyond their fields.
 use bar_api::{
     activity::{self, ActivityDaemon, agenda, calendar, location},
+    notifications::{
+        self, NotificationDaemon,
+        active::{NotificationActiveChanged, NotificationActiveState, ToastDeck},
+        center, history,
+        settings::{self, Pause},
+    },
     power::{
         PowerDaemon, battery, examples, operations, profile,
         sleep::{self, Action},
@@ -16,6 +22,7 @@ use shelllist_daemon_core::{
 fn the_socket_is_that_of_the_daemon_and_the_name_that_of_the_messages() {
     assert_eq!(PowerDaemon::SOCKET, "power-daemon");
     assert_eq!(ActivityDaemon::SOCKET, "activity-daemon");
+    assert_eq!(NotificationDaemon::SOCKET, "notification-daemon");
     assert_eq!(PowerDaemon::OPENING.name.as_str(), "bar-api");
 }
 
@@ -158,4 +165,60 @@ fn what_is_kept_is_read_as_before() {
             r#""event":null,"task":null}"#
         )
     );
+}
+
+/// Whoever asks for a change and goes away does not stop it. Who only asks what a deletion
+/// would take has changed nothing.
+#[test]
+fn every_method_of_the_notification_daemon_says_what_it_does() {
+    let reads = [
+        "notifications.snapshot",
+        "notifications.list",
+        "notifications.queryHistory",
+        "notifications.prepareDelete",
+        "notifications.queryCenter",
+    ];
+    macro_rules! policies {
+        ($($module:ident),+) => {
+            [$($module::Method::ALL.iter().map(|it| (it.name(), it.policy())).collect::<Vec<_>>()),+]
+        };
+    }
+    use notifications::active;
+    for (name, policy) in policies!(notifications, active, settings, history, center).concat() {
+        let read = policy.expect("a policy").execution == ExecutionMode::Read;
+        assert_eq!(read, reads.contains(&name), "{name}");
+    }
+}
+
+/// 200 notifications of the largest size, and each once more in a stack.
+#[test]
+fn the_most_notifications_fit_their_event_and_their_answer() {
+    let mut large = notifications::examples::notification();
+    large.body = "x".repeat(128 * 1024);
+    let records = vec![large; 200];
+    let state = NotificationActiveState {
+        notifications: records.clone(),
+        toast_decks: vec![ToastDeck {
+            monitor: "DP-1".into(),
+            key: "desktop:com.example.Chat".into(),
+            records,
+        }],
+        ..NotificationActiveState::default()
+    };
+    let mut all = notifications::examples::snapshot();
+    all.active.state = state;
+    let event = NotificationActiveChanged::write_state(&all.active).unwrap();
+    assert!(event.length() < NotificationActiveChanged::MOST_EVENT);
+    let answer = notifications::Snapshot::write_answer(&Ok(all)).unwrap();
+    assert!(answer.length() < notifications::Snapshot::MOST_ANSWER);
+}
+
+#[test]
+fn every_view_and_every_pause_is_read_as_it_was_written() {
+    for page in notifications::examples::center_pages() {
+        let sent = center::QueryCenter::write_answer(&Ok(page.clone())).unwrap();
+        assert_eq!(center::QueryCenter::read_answer(&sent).unwrap(), Ok(page));
+    }
+    let minutes = [Pause::QuarterHour, Pause::Hour, Pause::WhileSharing].map(Pause::minutes);
+    assert_eq!(minutes, [Some(15), Some(60), None]);
 }

@@ -27,6 +27,7 @@ use tokio::{
 use super::*;
 
 use super::super::peer::PATIENCE;
+use shelllist_daemon_core::socket::Refused;
 
 type Peer = super::super::peer::Peer<api::ActivityDaemon>;
 
@@ -94,7 +95,7 @@ async fn a_change_is_made_and_told_also_when_its_caller_is_gone() -> Result<()> 
         let activity = Arc::clone(&bench.daemon.activity);
         let new = task(name, "Committed after the caller left");
         let change = async move { activity.agenda_create(new.request_id, new.item).await };
-        let mut waiting = std::pin::pin!(bench.daemon.change::<_, NotChanged>(change));
+        let mut waiting = std::pin::pin!(bench.daemon.work.change::<_, NotChanged>(change));
         assert!(futures::poll!(waiting.as_mut()).is_pending());
         // It is dropped before its task has run even once.
     };

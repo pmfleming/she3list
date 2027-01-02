@@ -2,70 +2,51 @@
 //! are invalidated by every content mutation or daemon replacement.
 use std::io::Read;
 
-use anyhow::{Context, Result};
-use serde::{Deserialize, Serialize};
+use anyhow::{Context, Result, ensure};
+pub(crate) use bar_api::notifications::history::{
+    CatalogRecord, Cursor, HistoryPage, HistoryQuery, NotRead, Position,
+};
+use serde::Serialize;
+use shelllist_daemon_core::{
+    field_name,
+    socket::{Body, FieldName, Rule},
+};
+use shelllist_daemon_tokio::frames::say;
 
 use super::model::ActiveNotification;
-pub(crate) use bar_api::notifications::history::{
-    CatalogRecord, HistoryPage, HistoryQuery, Position,
-};
-use bar_api::replies::ErrorCode;
+use crate::activity::refusal::check;
 
-pub(crate) const SCOPE_LIMIT: usize = 5_000;
-pub(crate) const MAX_PAGE: usize = 100;
-pub(crate) const PAGE_BYTES: usize = 512 * 1024;
+pub(crate) const SCOPE_LIMIT: u32 = 5_000;
+pub(crate) const MAX_PAGE: u32 = 100;
+/// As much of the notifications themselves as one page has.
+pub(crate) const PAGE_BYTES: u32 = 512 * 1024;
 const CURSOR_TTL_MS: u64 = 120_000;
+const MOST_QUERY: u32 = 1024;
 
-pub(super) fn invalid(position: Position) -> bool {
-    position.id == 0 || position.created > i64::MAX as u64
+/// How long this is in an answer, which is at most [`PAGE_BYTES`].
+pub(super) fn size(value: &impl Serialize) -> Result<u32> {
+    let written = Body::write(value, PAGE_BYTES);
+    Ok(written
+        .context("Notification exceeds the limit of a page")?
+        .length())
+}
+
+/// Refuses a position that no notification can have.
+pub(super) fn check_position(position: Option<Position>, field: FieldName) -> Result<()> {
+    let right = position.is_none_or(|it| it.id > 0 && it.created <= i64::MAX as u64);
+    check(right, field, Rule::Form, "no notification can be there")
 }
 
 fn older(position: Position, notification: &ActiveNotification) -> bool {
     (notification.created_unix_ms, notification.id) < (position.created, position.id)
 }
 
-#[derive(Debug, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Cursor {
-    epoch: String,
-    revision: String,
-    query: String,
-    before: Position,
-    expires: u64,
-}
-
-#[derive(Debug)]
-pub(crate) enum HistoryError {
-    Invalid,
-    Stale,
-    Busy,
-    Unavailable(anyhow::Error),
-}
-impl std::fmt::Display for HistoryError {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str(&self.message())
-    }
-}
-impl std::error::Error for HistoryError {}
-impl HistoryError {
-    pub fn code(&self) -> ErrorCode {
-        match self {
-            Self::Invalid => ErrorCode::HistoryQueryInvalid,
-            Self::Stale => ErrorCode::HistoryCursorStale,
-            Self::Busy => ErrorCode::HistoryBusy,
-            Self::Unavailable(_) => ErrorCode::HistoryUnavailable,
-        }
-    }
-    pub fn message(&self) -> String {
-        match self {
-            Self::Invalid => "Invalid notification query, page size or cursor".into(),
-            Self::Stale => {
-                "Notification history changed or cursor expired; refresh the query".into()
-            }
-            Self::Busy => "Notification history is busy; retry the read".into(),
-            Self::Unavailable(error) => error.to_string(),
-        }
-    }
+/// The page before this one is of no use any more.
+pub(super) fn changed() -> anyhow::Error {
+    say(
+        NotRead::Changed,
+        "Notification history changed or cursor expired; refresh the query",
+    )
 }
 
 pub(crate) fn new_epoch() -> Result<String> {
@@ -77,60 +58,55 @@ pub(crate) fn new_epoch() -> Result<String> {
 }
 
 pub(crate) trait HistoryRules {
-    fn normalize(&mut self) -> Result<(), HistoryError>;
-    fn position(
-        &self,
-        epoch: &str,
-        revision: u64,
-        now: u64,
-    ) -> Result<Option<Position>, HistoryError>;
+    fn normalize(&mut self) -> Result<()>;
+    fn position(&self, epoch: &str, revision: u64, now: u64) -> Result<Option<Position>>;
 }
 
 impl HistoryRules for HistoryQuery {
-    fn normalize(&mut self) -> Result<(), HistoryError> {
-        if !(1..=MAX_PAGE).contains(&self.limit) || self.anchor.is_some_and(invalid) {
-            return Err(HistoryError::Invalid);
-        }
+    fn normalize(&mut self) -> Result<()> {
+        check(
+            (1..=MAX_PAGE).contains(&self.limit),
+            field_name!("limit"),
+            Rule::Range {
+                least: 1,
+                most: MAX_PAGE.into(),
+            },
+            "a page has from 1 to 100 notifications",
+        )?;
+        check_position(self.anchor, field_name!("anchor"))?;
         normalize_search(&mut self.query)
     }
-    fn position(
-        &self,
-        epoch: &str,
-        revision: u64,
-        now: u64,
-    ) -> Result<Option<Position>, HistoryError> {
-        let Some(token) = &self.cursor else {
+    fn position(&self, epoch: &str, revision: u64, now: u64) -> Result<Option<Position>> {
+        let Some(cursor) = &self.cursor else {
             return Ok(None);
         };
-        // A valid 1,024-byte query can expand sixfold when JSON-escaped.
-        if token.len() > 8192 {
-            return Err(HistoryError::Invalid);
+        let good = cursor.epoch == epoch
+            && cursor.revision == revision
+            && cursor.query == self.query
+            && (now + 1..=now.saturating_add(CURSOR_TTL_MS)).contains(&cursor.expires_unix_ms);
+        if !good {
+            return Err(changed());
         }
-        let cursor: Cursor = serde_json::from_str(token).map_err(|_| HistoryError::Invalid)?;
-        if cursor.epoch != epoch
-            || cursor.revision != revision.to_string()
-            || cursor.query != self.query
-            || cursor.expires <= now
-            || cursor.expires > now.saturating_add(CURSOR_TTL_MS)
-        {
-            return Err(HistoryError::Stale);
-        }
-        if invalid(cursor.before) {
-            return Err(HistoryError::Invalid);
-        }
+        check_position(Some(cursor.before), field_name!("cursor.before"))?;
         Ok(Some(cursor.before))
     }
 }
 
-pub(super) fn normalize_search(query: &mut String) -> Result<(), HistoryError> {
-    if query.len() > 1024 {
-        return Err(HistoryError::Invalid);
-    }
+pub(super) fn normalize_search(query: &mut String) -> Result<()> {
+    let fits = |query: &str| {
+        check(
+            query.len() <= MOST_QUERY as usize,
+            field_name!("query"),
+            Rule::Length {
+                least: 0,
+                most: MOST_QUERY,
+            },
+            "the text to look for is too long",
+        )
+    };
+    fits(query)?;
     *query = query.trim().to_lowercase();
-    if query.len() > 1024 {
-        return Err(HistoryError::Invalid);
-    }
-    Ok(())
+    fits(query)
 }
 
 pub(crate) fn search_text(notification: &ActiveNotification) -> String {
@@ -151,7 +127,7 @@ pub(crate) fn page(
     epoch: &str,
     revision: u64,
     now: u64,
-) -> Result<HistoryPage, HistoryError> {
+) -> Result<HistoryPage> {
     persisted.extend(
         active
             .into_iter()
@@ -174,38 +150,25 @@ pub(crate) fn page(
     let mut bytes = 0;
     let mut more = false;
     for record in persisted {
-        let size = serde_json::to_vec(&record)
-            .map_err(|e| HistoryError::Unavailable(e.into()))?
-            .len();
-        if records.len() == query.limit || bytes + size > PAGE_BYTES {
-            if records.is_empty() {
-                return Err(HistoryError::Unavailable(anyhow::anyhow!(
-                    "Notification exceeds history page byte limit"
-                )));
-            }
+        let size = size(&record)?;
+        if records.len() == query.limit as usize || bytes + size > PAGE_BYTES {
+            ensure!(!records.is_empty(), "no room for a notification on a page");
             more = true;
             break;
         }
         bytes += size;
         records.push(record);
     }
-    let next_cursor = records
-        .last()
-        .filter(|_| more)
-        .map(|record| {
-            serde_json::to_string(&Cursor {
-                epoch: epoch.into(),
-                revision: revision.to_string(),
-                query: query.query.clone(),
-                before: Position {
-                    created: record.notification.created_unix_ms,
-                    id: record.notification.id,
-                },
-                expires: now.saturating_add(CURSOR_TTL_MS),
-            })
-        })
-        .transpose()
-        .map_err(|e| HistoryError::Unavailable(e.into()))?;
+    let next_cursor = records.last().filter(|_| more).map(|record| Cursor {
+        epoch: epoch.into(),
+        revision,
+        query: query.query.clone(),
+        before: Position {
+            created: record.notification.created_unix_ms,
+            id: record.notification.id,
+        },
+        expires_unix_ms: now.saturating_add(CURSOR_TTL_MS),
+    });
     let anchor_reached = !more
         || query.anchor.is_none_or(|anchor| {
             records.last().is_some_and(|record| {
@@ -215,7 +178,7 @@ pub(crate) fn page(
         });
     Ok(HistoryPage {
         epoch: epoch.into(),
-        revision: revision.to_string(),
+        revision,
         query: query.query.clone(),
         records,
         next_cursor,

@@ -1,5 +1,8 @@
 use anyhow::Result;
 pub(crate) use bar_api::notifications::settings::{Settings, SettingsPatch};
+use shelllist_daemon_core::{field_name, socket::Rule};
+
+use crate::activity::refusal::check;
 
 pub(crate) trait SettingsRules: Sized {
     fn validate(&self) -> Result<()>;
@@ -8,15 +11,21 @@ pub(crate) trait SettingsRules: Sized {
 
 impl SettingsRules for Settings {
     fn validate(&self) -> Result<()> {
-        anyhow::ensure!(
+        check(
             (1..=30).contains(&self.history_days),
-            "History retention must be 1–30 days"
-        );
-        anyhow::ensure!(
+            field_name!("history_days"),
+            Rule::Range { least: 1, most: 30 },
+            "History retention must be 1–30 days",
+        )?;
+        check(
             self.code_expiry_seconds == 0 || (10..=300).contains(&self.code_expiry_seconds),
-            "Code expiry must be Never or 10–300 seconds"
-        );
-        Ok(())
+            field_name!("code_expiry_seconds"),
+            Rule::Range {
+                least: 10,
+                most: 300,
+            },
+            "Code expiry must be Never or 10–300 seconds",
+        )
     }
     fn patched(&self, patch: SettingsPatch) -> Result<Self> {
         let next = Self {
@@ -37,28 +46,21 @@ mod tests {
     #[test]
     fn patches_validate_bounds_without_overwriting_other_fields() {
         let defaults = Settings::default();
-        for days in [0, 31] {
-            assert!(
-                defaults
-                    .patched(
-                        serde_json::from_value(serde_json::json!({"history_days": days})).unwrap()
-                    )
-                    .is_err()
-            );
+        let days = |days| SettingsPatch {
+            history_days: Some(days),
+            ..SettingsPatch::default()
+        };
+        for wrong in [0, 31] {
+            assert!(defaults.patched(days(wrong)).is_err());
         }
         for seconds in [1, 9, 301] {
-            assert!(
-                defaults
-                    .patched(
-                        serde_json::from_value(serde_json::json!({"code_expiry_seconds": seconds}))
-                            .unwrap()
-                    )
-                    .is_err()
-            );
+            let patch = SettingsPatch {
+                code_expiry_seconds: Some(seconds),
+                ..SettingsPatch::default()
+            };
+            assert!(defaults.patched(patch).is_err());
         }
-        let next = defaults
-            .patched(serde_json::from_value(serde_json::json!({"history_days": 1})).unwrap())
-            .unwrap();
+        let next = defaults.patched(days(1)).unwrap();
         assert_eq!(next.history_days, 1);
         assert!(next.countdown);
         assert_eq!(next.code_expiry_seconds, 0);

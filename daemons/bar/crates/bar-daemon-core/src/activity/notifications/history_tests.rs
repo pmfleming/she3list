@@ -1,16 +1,22 @@
 use super::{
     engine::NotificationEngine,
-    history::{HistoryError, HistoryQuery},
+    history::{Cursor, HistoryQuery, NotRead},
     model::IncomingNotification,
 };
-use crate::state::StateStore;
+use crate::{activity::refusal::refused, state::StateStore};
+use shelllist_daemon_core::socket::Refused;
+
+fn stale(page: anyhow::Result<impl std::fmt::Debug>) {
+    let refused = refused(page.unwrap_err());
+    assert_eq!(refused, Refused::Said(NotRead::Changed));
+}
 
 fn notification(summary: &str, transient: bool) -> IncomingNotification {
     let mut n = super::model::incoming("Chat", summary, "");
     n.hints.transient = transient;
     n
 }
-fn query(text: &str, cursor: Option<String>, limit: usize) -> HistoryQuery {
+fn query(text: &str, cursor: Option<Cursor>, limit: u32) -> HistoryQuery {
     HistoryQuery {
         query: text.into(),
         cursor,
@@ -53,12 +59,11 @@ async fn catalog_search_pages_and_mutation_restart_fences() {
     assert_eq!(page.records[0].notification.id, transient);
     assert_eq!(page.records[0].history_id, None);
     let token = page.next_cursor.clone().unwrap();
-    assert!(matches!(
+    stale(
         engine
             .query_history(query("other", Some(token.clone()), 2))
             .await,
-        Err(HistoryError::Stale)
-    ));
+    );
     engine.set_dnd(true, None).await.unwrap();
     let next = engine
         .query_history(query("", Some(token.clone()), 2))
@@ -75,20 +80,16 @@ async fn catalog_search_pages_and_mutation_restart_fences() {
             .any(|old| old.notification.id == item.notification.id)
     }));
     engine.dismiss(transient).await.unwrap();
-    assert!(matches!(
+    stale(
         engine
             .query_history(query("", Some(token.clone()), 2))
             .await,
-        Err(HistoryError::Stale)
-    ));
+    );
     engine.shutdown().await.unwrap();
     let restarted = NotificationEngine::persistent(StateStore::default(), path)
         .await
         .unwrap();
-    assert!(matches!(
-        restarted.query_history(query("", Some(token), 2)).await,
-        Err(HistoryError::Stale)
-    ));
+    stale(restarted.query_history(query("", Some(token), 2)).await);
     assert!(
         restarted
             .query_history(query("transient", None, 2))
@@ -122,8 +123,7 @@ async fn failed_persistence_never_labels_old_content_with_a_new_revision() {
         .await
         .unwrap();
     engine.dismiss(id).await.unwrap();
-    assert!(matches!(
-        engine.query_history(query("", None, 10)).await,
-        Err(HistoryError::Unavailable(_))
-    ));
+    let lost = engine.query_history(query("", None, 10)).await;
+    let lost = refused::<NotRead>(lost.unwrap_err());
+    assert!(matches!(lost, Refused::Failed { .. }));
 }

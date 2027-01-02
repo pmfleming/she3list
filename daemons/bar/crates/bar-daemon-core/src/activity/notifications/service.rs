@@ -1,6 +1,7 @@
 use std::{collections::HashMap, sync::Arc};
 
 use anyhow::{Context, Result};
+use bar_api::notifications::UpdateNotice;
 use zbus::OwnedVariant;
 
 use super::{
@@ -82,14 +83,30 @@ impl NotificationService {
         }
     }
 
-    pub(crate) async fn toggle_dnd(&self) -> Result<bool> {
+    /// Whether they are quiet now, which SwayNC does not say.
+    pub(crate) async fn toggle_dnd(&self) -> Result<Option<bool>> {
         match &self.backend {
-            NotificationBackend::Native(engine) => engine.toggle_dnd().await,
+            NotificationBackend::Native(engine) => engine.toggle_dnd().await.map(Some),
             NotificationBackend::SwayNc | NotificationBackend::Remote => {
                 swaync::toggle_dnd().await?;
-                Ok(false)
+                Ok(None)
             }
         }
+    }
+
+    /// Done once for each key of this daemon's own notifications. An external server keeps no
+    /// keys, and its actions would lead nowhere.
+    pub(crate) async fn notify_update(&self, notice: UpdateNotice) -> Result<()> {
+        let UpdateNotice {
+            key,
+            run_id,
+            mut notification,
+        } = notice;
+        if let Some(engine) = self.native_engine() {
+            return engine.notify_update_once(key, run_id, notification).await;
+        }
+        notification.actions.clear();
+        self.sink().send(notification).await.map(drop)
     }
 
     pub(crate) async fn toggle_panel(&self) -> Result<()> {
@@ -207,35 +224,5 @@ pub(crate) fn internal_notification(
             ..NotificationHints::default()
         },
         expire_timeout: -1,
-    }
-}
-
-/// Private session-bus delivery path; the native server persists the key before replying.
-/// A lost reply can safely be retried with the same key.
-pub(crate) struct InternalNotifications(pub Arc<NotificationService>);
-#[zbus::interface(name = "org.laufan.BarNotificationInternal1")]
-impl InternalNotifications {
-    async fn notify_update_once(
-        &self,
-        key: String,
-        run_id: String,
-        incoming: &str,
-    ) -> zbus::fdo::Result<()> {
-        if incoming.len() > 256 * 1024 {
-            return Err(zbus::fdo::Error::InvalidArgs(
-                "notification too large".into(),
-            ));
-        }
-        let mut incoming: IncomingNotification = serde_json::from_str(incoming)
-            .map_err(|e| zbus::fdo::Error::InvalidArgs(e.to_string()))?;
-        // This endpoint belongs to the notification owner, never a remote client.
-        let result = if let Some(engine) = self.0.native_engine() {
-            engine.notify_update_once(key, run_id, incoming).await
-        } else {
-            // External servers cannot retain our durable action owner.
-            incoming.actions.clear();
-            self.0.sink().send(incoming).await.map(|_| ())
-        };
-        result.map_err(|e| zbus::fdo::Error::Failed(e.to_string()))
     }
 }

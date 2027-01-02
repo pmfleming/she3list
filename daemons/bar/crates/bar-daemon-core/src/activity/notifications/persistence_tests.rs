@@ -82,12 +82,12 @@ async fn age_retention_settings_dnd_and_ids_survive_restart() {
         countdown: false,
         code_expiry_seconds: 45,
     };
-    store.settings(Some(settings.clone())).await.unwrap();
+    store.set_settings(settings.clone()).await.unwrap();
     assert_eq!(store.list(None, 10).await.unwrap().len(), 1);
     store.shutdown().await.unwrap();
     let (store, id, dnd, until) = NotificationPersistence::open(&path).await.unwrap();
     assert_eq!((id, dnd, until), (100_000, true, None));
-    assert_eq!(store.settings(None).await.unwrap(), settings);
+    assert_eq!(store.settings().await.unwrap(), settings);
     let rows = store.list(None, 10).await.unwrap();
     assert_eq!(rows[0].notification.id, 2);
     assert!(rows[0].closed_unix_ms.is_some());

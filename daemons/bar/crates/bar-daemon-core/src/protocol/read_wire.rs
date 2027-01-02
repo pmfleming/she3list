@@ -116,8 +116,6 @@ pub(crate) fn project(stream: &Stream, snapshot: &BarSnapshot) -> Value {
         AUDIO => audio,
         BRIGHTNESS => brightness,
         OSD_HARDWARE => osd_hardware,
-        NOTIFICATIONS => notifications,
-        NOTIFICATION_ACTIVE => notification_active,
         UPDATES => updates,
     }
 }

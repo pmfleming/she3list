@@ -1,15 +1,13 @@
 //! Exercise the composition root without starting monitors or contacting host services.
-use super::{ApiService, MediaService, NotificationService, StateStore};
-use crate::{activity::notifications::engine::NotificationEngine, protocol::stream};
+use super::{ApiService, MediaService, StateStore};
+use crate::protocol::stream;
 use serde_json::{Value, json};
 
 #[tokio::test]
 async fn dispatch_preserves_projection_publication_validation_and_failure_fences() {
     let state = StateStore::default();
-    let notifications = NotificationService::native(NotificationEngine::new(state.clone()).await);
     let api = ApiService::new(
         state.clone(),
-        notifications,
         MediaService::default(),
         crate::brightness::BrightnessService::new(state.clone()),
     );
@@ -89,7 +87,7 @@ async fn dispatch_preserves_projection_publication_validation_and_failure_fences
     for method in [
         "unknown",
         "battery.unknown",
-        "notifications.unknown",
+        "notifications.setDnd",
         "audio.unknown",
         "powerSleep.unknown",
         "updates.unknown",
@@ -99,11 +97,6 @@ async fn dispatch_preserves_projection_publication_validation_and_failure_fences
             crate::protocol::unsupported_method(method)
         );
     }
-    assert_eq!(
-        api.dispatch("notifications.setDnd", json!({"enabled":true}))
-            .await["data"]["notifications"]["dnd"],
-        true
-    );
     state
         .monitor_failed("updates", &[stream::UPDATES], "test failure")
         .await;

@@ -8,9 +8,12 @@ use bar_api::notifications::{
 };
 use chrono::{Datelike, Days, Local, NaiveDate, TimeZone};
 
+use anyhow::Result;
+
 use super::{
-    center::{Candidate, CenterQuery, RepeatKey},
-    history::HistoryError,
+    center::{Candidate, CenterQuery, PERIODS, RepeatKey},
+    count,
+    history::changed,
 };
 
 pub(crate) const WINDOW: usize = 20;
@@ -27,7 +30,6 @@ fn date(created: u64) -> String {
         .map(|d| d.to_string())
         .unwrap_or_default()
 }
-const PERIODS: [&str; 4] = ["today", "week", "month", "older"];
 fn period(created: u64, today: NaiveDate) -> &'static str {
     let Some(day) = local_date(created) else {
         return "older";
@@ -51,16 +53,12 @@ pub(crate) fn project_at(
     epoch: &str,
     revision: u64,
     today: NaiveDate,
-) -> Result<Timeline, HistoryError> {
-    let period_day = if query.period_groups {
-        today.to_string()
-    } else {
-        String::new()
-    };
+) -> Result<Timeline> {
+    let period_day = query.period_groups.then(|| today.to_string());
     // Bucket membership changes at local midnight even without a notification
     // revision. Never append a window from a different calendar snapshot.
-    if query.period_groups && query.offset > 0 && query.period_day.as_deref() != Some(&period_day) {
-        return Err(HistoryError::Stale);
+    if query.period_groups && query.offset > 0 && query.period_day != period_day {
+        return Err(changed());
     }
     let mut rows = rows.into_iter();
     let recent = query
@@ -80,7 +78,7 @@ pub(crate) fn project_at(
             .iter()
             .map(|key| DateBucket {
                 key: (*key).into(),
-                count: buckets.get(*key).map_or(0, Vec::len),
+                count: count(buckets.get(*key).map_or(0, Vec::len)),
             })
             .collect()
     } else {
@@ -89,7 +87,7 @@ pub(crate) fn project_at(
             .rev()
             .map(|(key, rows)| DateBucket {
                 key: key.clone(),
-                count: rows.len(),
+                count: count(rows.len()),
             })
             .collect::<Vec<_>>()
     };
@@ -104,10 +102,10 @@ pub(crate) fn project_at(
             .unwrap_or_default()
     };
     let rows = buckets.remove(&selected).unwrap_or_default();
-    let count = rows.len();
+    let all = rows.len();
     let entries = stack(rows, query.group_similar);
     let total_rows = entries.len();
-    let end = (query.offset + WINDOW).min(total_rows);
+    let end = (query.offset as usize + WINDOW).min(total_rows);
     let anchor_reached = query.timeline_anchor.as_ref().is_none_or(|key| {
         entries
             .iter()
@@ -116,21 +114,21 @@ pub(crate) fn project_at(
     });
     Ok(Timeline {
         epoch: epoch.into(),
-        revision: revision.to_string(),
+        revision,
         query: query.query.clone(),
         app_key: query.app_key.clone().unwrap_or_default(),
         dates,
         period_day,
         recent,
         date: selected,
-        count,
-        total_rows,
+        count: count(all),
+        total_rows: count(total_rows),
         offset: query.offset,
-        next_offset: (end < total_rows).then_some(end),
+        next_offset: (end < total_rows).then_some(count(end)),
         anchor_reached,
         entries: entries
             .into_iter()
-            .skip(query.offset)
+            .skip(query.offset as usize)
             .take(WINDOW)
             .collect(),
     })

@@ -374,7 +374,12 @@ mod tests {
             .notify(0, super::super::model::incoming("test", "No reply", ""))
             .await
             .unwrap();
-        assert!(!engine.reply(no_reply, "Not supported").await);
+        assert!(
+            engine
+                .reply(no_reply, "Not supported".into())
+                .await
+                .is_err()
+        );
         let hints = HashMap::from([("resident", OwnedVariant::from(true))]);
         let id: u32 = proxy
             .call(
@@ -400,12 +405,10 @@ mod tests {
             .await
             .unwrap();
         for key in ["default", "mail-reply-sender"] {
-            assert!(
-                engine
-                    .invoke_action(id, key, Some("test-token".into()))
-                    .await
-                    .unwrap()
-            );
+            engine
+                .invoke_action(id, key, Some("test-token".into()))
+                .await
+                .unwrap();
             let signal = timeout(Duration::from_secs(1), tokens.next())
                 .await
                 .unwrap()
@@ -423,8 +426,8 @@ mod tests {
                 (id, key.into())
             );
         }
-        assert!(!engine.reply(id, "  ").await);
-        assert!(engine.reply(id, "Hello").await);
+        assert!(engine.reply(id, "  ".into()).await.is_err());
+        engine.reply(id, "Hello".into()).await.unwrap();
         let signal = timeout(Duration::from_secs(1), replies.next())
             .await
             .unwrap()
@@ -445,8 +448,8 @@ mod tests {
             signal.body().deserialize::<(u32, u32)>().unwrap(),
             (id, close_reason::CLOSED_BY_CALL)
         );
-        assert!(!engine.invoke_action(id, "default", None).await.unwrap());
-        assert!(!engine.reply(id, "No longer live").await);
+        assert!(engine.invoke_action(id, "default", None).await.is_err());
+        assert!(engine.reply(id, "No longer live".into()).await.is_err());
         forwarder.abort();
     }
 }

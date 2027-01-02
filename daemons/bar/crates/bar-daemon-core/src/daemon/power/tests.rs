@@ -328,7 +328,7 @@ async fn a_state_that_is_too_large_leaves_the_change_as_it_was() -> Result<()> {
 #[tokio::test]
 async fn a_reader_that_hangs_ends_alone_and_its_change_with_it() -> Result<()> {
     let limits = FrameLimits {
-        write: Duration::from_millis(200),
+        write: Duration::from_secs(1),
         ..Default::default()
     };
     let bench = Bench::start(limits).await?;

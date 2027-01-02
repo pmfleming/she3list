@@ -1,25 +1,14 @@
-use serde::{Deserialize, Serialize};
-
 pub(crate) use bar_api::notifications::{
-    DeleteConfirmation,
-    active::{ActiveNotification, NotificationAction, NotificationActiveState, NotificationHints},
-    history::HistoryNotification,
+    active::{
+        ActiveNotification, Incoming as IncomingNotification, NotificationAction,
+        NotificationActiveState, NotificationHints,
+    },
+    history::{DeleteConfirmation, HistoryNotification},
     settings::NotificationState,
 };
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) struct IncomingNotification {
-    pub app_name: String,
-    pub app_icon: String,
-    pub summary: String,
-    pub body: String,
-    pub actions: Vec<NotificationAction>,
-    pub hints: NotificationHints,
-    pub expire_timeout: i32,
-}
-
 #[cfg(test)]
-pub(super) fn incoming(app: &str, summary: &str, body: &str) -> IncomingNotification {
+pub(crate) fn incoming(app: &str, summary: &str, body: &str) -> IncomingNotification {
     IncomingNotification {
         app_name: app.into(),
         app_icon: String::new(),

@@ -1,6 +1,7 @@
 //! Typed notification preferences and durable identity state.
 use super::rows::{boolean, optional_integer};
 use super::*;
+use crate::activity::refusal::kept;
 
 impl NotificationStore {
     pub(in super::super) async fn last_id(&self) -> Result<u32> {
@@ -50,7 +51,7 @@ impl NotificationStore {
             code_expiry_seconds: u16::try_from(row.get::<i64>(1)?)?,
             history_days: u8::try_from(row.get::<i64>(2)?)?,
         };
-        settings.validate()?;
+        settings.validate().map_err(kept)?;
         Ok(settings)
     }
     pub(in super::super) async fn settings(&mut self, value: Option<Settings>) -> Result<Settings> {

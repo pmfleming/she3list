@@ -2,6 +2,9 @@
 //! route, `updates.runAction`, forwards validated requests to a wheel-only socket.
 use crate::{api, notification::NotificationService, state::StateStore, updates};
 use anyhow::{Context, Result, ensure};
+use bar_api::notifications::{NotificationDaemon, NotifyUpdate, UpdateNotice};
+use shelllist_daemon_core::{BlockingCaller, api::Daemon as _};
+use std::path::{Path, PathBuf};
 use tokio::sync::Semaphore;
 use zbus::{connection, object_server::SignalEmitter};
 
@@ -103,26 +106,14 @@ pub async fn serve() -> Result<()> {
         .build()
         .await?;
     let emitter = SignalEmitter::new(&connection, PATH)?;
-    let notifications = NotificationService::new(true, move |key, run, incoming| {
+    let runtime = std::env::var_os("XDG_RUNTIME_DIR").context("XDG_RUNTIME_DIR is required")?;
+    let socket = PathBuf::from(runtime).join(format!("{}.sock", NotificationDaemon::SOCKET));
+    let notifications = NotificationService::new(true, move |notice| {
+        let socket = socket.clone();
         Box::pin(async move {
-            let connection = zbus::Connection::session().await?;
-            let proxy = zbus::Proxy::new(
-                &connection,
-                "org.laufan.BarNotificationDaemon",
-                "/org/laufan/BarDaemon",
-                "org.laufan.BarNotificationInternal1",
-            )
-            .await?;
-            tokio::time::timeout(
-                std::time::Duration::from_secs(3),
-                proxy.call::<_, _, ()>(
-                    "NotifyUpdateOnce",
-                    &(key, run, serde_json::to_string(&incoming)?),
-                ),
-            )
-            .await
-            .context("Notification delivery timed out")??;
-            Ok(())
+            tokio::task::spawn_blocking(move || deliver(&socket, &notice))
+                .await
+                .context("Join notification delivery")?
         })
     });
     let forward = async {
@@ -145,6 +136,16 @@ pub async fn serve() -> Result<()> {
         _ = terminate.recv() => {},
     }
     Ok(())
+}
+
+/// Once the daemon has answered, it has the key on its disk. Without an answer the same can be
+/// sent again: it is shown once.
+fn deliver(socket: &Path, notice: &UpdateNotice) -> Result<()> {
+    const PATIENCE: std::time::Duration = std::time::Duration::from_secs(3);
+    let mut daemon = BlockingCaller::connect(NotificationDaemon, socket, PATIENCE)?;
+    daemon
+        .call::<NotifyUpdate>(notice, PATIENCE)
+        .context("Notification was not delivered")
 }
 
 #[cfg(test)]
