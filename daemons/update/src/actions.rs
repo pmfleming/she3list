@@ -26,7 +26,7 @@ use tokio::net::UnixStream;
 use update_api::{
     UpdateActions,
     actions::{self, Handler},
-    building::PowerWarning,
+    building::{BuildSettings, PowerWarning},
     params::Action,
     pending::valid_plan,
     refusals::NotStarted,
@@ -158,7 +158,14 @@ fn offered(config: &Config, plan: &str) -> Result<()> {
 /// caller. The unit does not ask again: the press has been answered by then.
 async fn powered(config: &Config, runner: &Runner, warning: PowerWarning) -> Result<()> {
     // A setting that cannot be read is off: then the person is asked once more than needed.
-    let chosen = building::chosen(config).unwrap_or_default();
+    let chosen = building::chosen(config).unwrap_or_else(|error| {
+        let error = format!("{error:#}");
+        tracing::warn!(
+            error,
+            "whether to build on battery cannot be read, so it is off"
+        );
+        BuildSettings::default()
+    });
     let supply = building::supply(config, runner).await;
     may_build(Wanted::ByHand(warning), chosen, supply).map_err(|why| match why {
         NoBuild::BatteryLow => say(NotStarted::BatteryLow, "the battery is low"),
@@ -193,6 +200,25 @@ mod modules {
             assert!(SESSION.contains(line), "{line}");
         }
         assert!(!SESSION.contains("org.freedesktop.systemd1.manage-units"));
+        // Root reads its ledger itself, and no reading goes without this file. Where a unit
+        // keeps everything else from being written, it has to be named. The third program of
+        // root has the whole folder.
+        let ledger =
+            "ReadWritePaths = [ \"-/var/lib/nixos-delayed-updates-v2/updates-turso-v1.db-tshm\" ];";
+        for (module, unit, needs) in [
+            (SESSION, "\"nixos-update-actions@\" =", ledger),
+            (SYSTEM, "\"nixos-update-observations@\" =", ledger),
+            (
+                SYSTEM,
+                "\"nixos-package-policy@\" =",
+                "StateDirectory = [ \"nixos-delayed-updates-v2\" \"nixos-ai-tools\" ];",
+            ),
+        ] {
+            let (_, unit_on) = module.split_once(unit).unwrap();
+            let (settings, _) = unit_on.split_once("\n      };").unwrap();
+            assert!(settings.contains("ProtectSystem = \"strict\";"), "{unit}");
+            assert!(settings.contains(needs), "{unit} cannot read the ledger");
+        }
         for unit in [
             CHECK_SYSTEM,
             CHECK_AI_TOOLS,

@@ -59,6 +59,9 @@ in
         TimeoutStopSec = "3s";
         NoNewPrivileges = true;
         ProtectSystem = "strict";
+        # Whether the person builds on battery is in the ledger, and without this file, which
+        # exists already, nobody reads that. The reader of the observations has the same.
+        ReadWritePaths = [ "-/var/lib/nixos-delayed-updates-v2/updates-turso-v1.db-tshm" ];
         ProtectHome = true;
         PrivateTmp = true;
         RestrictAddressFamilies = [ "AF_UNIX" ];
