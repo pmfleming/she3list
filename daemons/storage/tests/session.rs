@@ -195,6 +195,36 @@ impl Home {
         Ok(Process(command.spawn()?))
     }
 
+    /// Runs it with a fault in its system calls, which are in the file `calls`. `None`, with
+    /// a word about it, where no program can look into another one.
+    fn spawn_with(&self, fault: &str) -> Result<Option<Process>> {
+        let strace = || {
+            let mut strace = Command::new("strace");
+            strace.args(["-f", "--seccomp-bpf", "-qqq", "--kill-on-exit", "-o"]);
+            strace.arg(self.path("calls"));
+            strace
+        };
+        let allowed = strace().arg("true").output();
+        if !allowed.is_ok_and(|it| it.status.success()) {
+            println!("SKIPPED: there is no strace here, or it may not trace");
+            return Ok(None);
+        }
+        let usual = self.command(None);
+        let calls = fault.split(':').next().unwrap();
+        let environment = usual.get_envs();
+        // It is the parent of the daemon, and hands a signal on to it.
+        let mut command = strace();
+        command
+            .args([format!("--trace={calls}"), format!("--inject={fault}")])
+            .arg("--interruptible=never")
+            .arg(PROGRAM)
+            .envs(environment.filter_map(|(name, value)| Some((name, value?))))
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        Ok(Some(Process(command.spawn()?)))
+    }
+
     /// Gives the agent session so many files that removing them takes a while.
     fn fill_agent_session(&self) -> Result<()> {
         let folder = self.agent_session().join("scratchpad");
@@ -654,6 +684,74 @@ async fn a_stop_during_a_cleanup_ends_it_and_begins_no_other_one() -> Result<()>
     peer.call::<SetPolicy>(&armed).await?.unwrap();
     end(daemon).await?;
     assert_eq!(home.left_of_agent_session()?, 0);
+    Ok(())
+}
+
+/// Between the last look at something and the call that takes it away there is always time,
+/// and nobody knows how much. Here it is a second.
+#[tokio::test]
+async fn what_is_put_in_a_place_while_the_call_that_empties_it_is_held_up_stays() -> Result<()> {
+    let home = Home::new()?;
+    let fault = "renameat2,unlinkat:delay_enter=1000000";
+    let Some(mut daemon) = home.spawn_with(fault)? else {
+        return Ok(());
+    };
+    let mut peer = home.peer().await?;
+    let asked = measured(&home, &mut peer).await?;
+    let (notes, new) = (
+        home.agent_session().join("scratchpad/notes.md"),
+        home.path("new"),
+    );
+    fs::write(&new, "mine")?;
+    let calls = || fs::read_to_string(home.path("calls"));
+    let before = calls()?.len();
+    peer.call::<Clean>(&asked).await?.unwrap();
+    // It is in the call, and has not begun with it.
+    let started = Instant::now();
+    let moved = |calls: &str| calls.contains("unlinkat(") || calls.contains("renameat2(");
+    while !moved(&calls()?[before..]) {
+        ensure!(started.elapsed() < PATIENCE, "nothing goes");
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    fs::rename(new, &notes)?;
+    settled(&mut peer).await?;
+    assert_eq!(fs::read_to_string(notes)?, "mine");
+    daemon.0.kill()?;
+    Ok(())
+}
+
+/// Whichever write to the disk it is that cannot be confirmed: a policy that was answered with
+/// an error arms nothing, now and later.
+#[tokio::test]
+async fn a_policy_that_was_refused_is_not_found_armed_by_the_next_daemon() -> Result<()> {
+    let armed = Policy {
+        shutdown_enabled: true,
+        ..Policy::default()
+    };
+    let mut refused = 0;
+    for number in 1..8 {
+        let home = Home::new()?;
+        let _systemd = home.systemd(Says::Job(Some("stop"))).await?;
+        let (daemon, mut peer) = home.start().await?;
+        measured(&home, &mut peer).await?;
+        end(daemon).await?;
+        let fault = format!("fsync:error=EIO:when={number}");
+        let Some(mut daemon) = home.spawn_with(&fault)? else {
+            return Ok(());
+        };
+        let mut peer = home.peer().await?;
+        let answer = peer.call::<SetPolicy>(&armed).await?;
+        daemon.0.kill()?;
+        daemon.ended().await?;
+        // A killed daemon leaves its lock only when it has gone.
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        let (daemon, _peer) = home.start().await?;
+        end(daemon).await?;
+        let cleaned = !home.history()?.is_empty();
+        assert!(answer.is_ok() || !cleaned, "{number}: {answer:?}");
+        refused += usize::from(answer.is_err());
+    }
+    assert!(refused > 1, "{refused}");
     Ok(())
 }
 
