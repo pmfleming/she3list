@@ -11,12 +11,12 @@ Use this checklist on a network that permits testing. Never record or share port
    nm-daemon debug logs --since 1 --follow
    ```
 
-3. Optionally capture the frontend-facing continuous states in a separate terminal:
+3. Optionally look at what the daemon says now, in a separate terminal. `network connectivity`
+   makes NetworkManager check again, so use it sparingly:
 
    ```sh
-   (printf '%s\n' '{"id":"portal-test","op":"subscribe","streams":["wifi.status","network.connectivity"]}'; sleep 300) \
-     | nm-daemon client \
-     | tee /tmp/nm-daemon-portal-events.jsonl
+   nm-daemon wifi status
+   nm-daemon network connectivity
    ```
 
 4. Connect with Shelllist, wait for the sign-in page in your default browser, authenticate, and wait until internet access is available.
@@ -34,7 +34,7 @@ startup. Live tests are manual and must not be run by automated unit tests.
 ## Expected sequence
 
 - Wi-Fi activation succeeds independently of internet readiness.
-- The correlated `wifi.connect` result contains `status: "connected"`, `connectivity.state: "portal"`, `connectivity.captive_portal: true`, and `suggest_open_portal: true`.
+- The correlated `wifi.connect` ends with `Connected`, and its result has the connectivity state `portal`, `captive_portal` and `suggest_open_portal`.
 - The continuous `network.connectivity` stream reports `portal` while authentication is pending.
 - After authentication, `network.connectivity` changes from `portal` to `full`; Shelllist can then present unqualified connected/internet-ready copy.
 

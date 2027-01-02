@@ -92,9 +92,9 @@ supports metadata-only auditing of an explicitly supplied IWD mirror directory.
 ## Enterprise compatibility
 
 `phase1_peaplabel` remains a string enum: `"0"` and `"1"` are preserved exactly.
-On profile edits, omission or JSON `null` preserves the old value, while `""`
+On profile edits, an absent value preserves the old value, while `""`
 explicitly clears it. New connections omit an empty value. Other strings are
-rejected as typed validation errors naming `802-1x.phase1-peaplabel` before a
+refused with the name of the field, `802-1x.phase1-peaplabel`, before a
 save/activation. Boolean/numeric coercion is not supported. Unsent trust fields,
 private permissions, NUL-terminated certificate URIs and saved activation
 settings remain intact. A private connection request with no valid `USER`/

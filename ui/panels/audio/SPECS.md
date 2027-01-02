@@ -260,7 +260,7 @@ that everything on it stays in sight. The hand works on it in the same way.
 | Backspace | Takes the last digit back. |
 | Enter | Keeps it. |
 | Escape | Brings back what was there, the mute too. |
-| Tab, Shift Tab | **Decided, and not built yet:** they will keep it, as Enter does, and go to the next field. Today they bring back what was there, as Escape does: the engine does that with every field that does something. See section 6, point 7. |
+| Tab, Shift Tab | Keeps it, as Enter does, and goes to the next field or the one before. Only Escape brings back what was there. |
 | Alt Q, Alt L | 5% down or up, without taking it into the hand. With Shift the same: the engine does not tell a panel that Shift is held with Alt. |
 | The pointer | Takes the level at the wave under it. It has to be near a wave. Near the bright one, the level does not jump. Pulled far away from the waves, the level is what it was; it goes on when the pointer comes back. What is much louder waits until it lets go, and after a click for a second one. |
 
@@ -501,9 +501,9 @@ and that the 30% are counted from a quieter level that is told after the answer.
 | `audio.level.unknown` | A level that was not told, or cannot be true, is shown as not known, never as 0. | P |
 | `audio.level.range` | The panel never asks for less than 0% or more than 100%. | P |
 | `audio.level.step` | A step is 5%, and 1% with Shift. Louder never makes it quieter and quieter never louder, also above 100%. | P |
-| `audio.level.leap` | No request makes anything louder by more than 30% than the level that was asked last, or told, unless Enter was pressed, a pull ended, it was clicked twice, or what was there before is brought back. A level that the keys have set and somebody else has made so much quieter waits and is marked like any other jump. | P |
-| `audio.level.click` | A click on a level that would be a jump asks for nothing. It waits, and a second click on it, or Enter, sets it. | P |
-| `audio.level.typed` | A typed level is a number from 0 to 100, and is asked for only with Enter. If Enter cannot do that now, it is said that the level is not set. | P |
+| `audio.level.leap` | No request makes anything louder by more than 30% than the level that was asked last, or told, unless Enter or Tab was pressed, a pull ended, it was clicked twice, or what was there before is brought back. A level that the keys have set and somebody else has made so much quieter waits and is marked like any other jump. | P |
+| `audio.level.click` | A click on a level that would be a jump asks for nothing. It waits, and a second click on it, or Enter or Tab, sets it. | P |
+| `audio.level.typed` | A typed level is a number from 0 to 100, and is asked for only with Enter or Tab. If that cannot be done now, it is said that the level is not set. | P |
 | `audio.level.hand` | What the daemon tells does not move a level that the keys have moved; at most it makes it one that waits. One that was only taken follows. | P |
 | `audio.level.hold` | A level that the pointer holds is let go when something else sets another one, and the line says so. Nothing is asked for then, until the pointer takes hold again. What the hold itself has asked for does not end it. | P |
 | `audio.level.muted` | When something else mutes an output or a program whose level is in the hand, and the hand has moved it or typed one, or the pointer holds it, the hand is empty and the line says so. Nothing that it did before lets it sound again. A mute that was asked for here ends nothing. | P |
@@ -552,7 +552,6 @@ quieter, louder and mute, words in their normal colour on an amber ground. Besid
 | Programs have the marks of their makers. | A sign for what a program is: a browser, a player, cards. | No company marks in this repository, as in Media. |
 | A seat has a tip under the pointer. | The line at the bottom says it. | The list and the seats say it in one place, and nothing covers the picture. |
 | The full technical name is shown beside the name. | It is found by the search, and shown only where it tells two of one name apart. | The page has no room for it that would not be read as a second title. |
-| Tab keeps a level. | Tab gives it back, as Escape does. | Not for long: the owner wants what the design has. It needs a change in the engine. See section 6, point 7. |
 | A command that has to wait for another one is pale meanwhile. | It stays as it is; a press says what is under way. | It lasts less than a second, and a button that goes pale for that long only flickers. |
 | While a level is in the hand its number is blue. | It keeps its colour until it is let go. | Blue means "asked for"; what is in the hand is what the hand says. |
 | Enter "saves" a level and a goal. | It "keeps" the one and "sends" the other. | A level is heard already; nothing is saved. |
@@ -588,24 +587,14 @@ Eight questions were asked here. The owner answered them on 31 December 2026.
    (section 2): today's shuts only the one in use.
 6. **Which program is the full mixer?** "No mixer, drop Alt A". Done: the key, its button, its
    words and its sign are gone. Nothing stands in their place.
-7. **Shall Tab keep a level, or bring back what was there?** "Tab keeps it and moves on". Tab
-   and Shift Tab will save what is in the hand and go to the next field; only Escape puts the
-   old value back. **Not built yet:** it needs the engine. What this panel needs of it:
-   - A field that does something (`Field::acts`) and whose value Tab saves. Today the engine
-     drops every such field on Tab (`EDIT-3` in `ui/kit-core/ENGINE.md`), so that going past
-     one does nothing. One more fact of the field would do, set for `LEVEL` alone.
-   - On Tab and Shift Tab in such a field: `Effect::Save(LEVEL, value)`, the same as on Enter,
-     with the field and its value as it is drawn; after the answer the marker goes to the next
-     field, or to the one before.
-   - On Escape: `Effect::Discarded(LEVEL)`, as now. The two effects then tell the keys apart,
-     and nothing has to say which key it was.
-   - Nothing else changes here. A save of the level already asks for a typed level and for a
-     jump that waits, so Tab will do that as Enter does.
-   - To call the level a field that does nothing (`acts: false`) is no way round. That was
-     tried: Tab keeps it and moves on, but the engine then takes it for a setting. It says
-     "Saving", steps over it for a while, and draws the value that it remembers although the
-     daemon has told another one.
-   - `ROUTE` and `PLAYS` stay as they are: Tab past a goal must not send a program, nor open
+7. **Shall Tab keep a level, or bring back what was there?** "Tab keeps it and moves on". Built:
+   Tab and Shift Tab save what is in the hand and go to the next field or the one before; only
+   Escape puts the old value back. A typed level and a jump that waits are asked for too, as
+   with Enter.
+   - The level is a field that does something (`Field::acts`), and it says that Tab keeps its
+     value (`Field::tab_keeps`). The panel hears `Effect::Save(LEVEL, value)` after Enter, Tab
+     and Shift Tab, and `Effect::Discarded(LEVEL)` after Escape.
+   - `ROUTE` and `PLAYS` stay as they were: Tab past a goal must not send a program, nor open
      the page of one. The question was about the level only.
 8. **Are steps of 5% right?** "5%, and 1% with Shift". Built for the arrows in the open field.
    Alt Q and Alt L take 5% with Shift too: the engine finds a command by its letter, and does

@@ -1,6 +1,6 @@
 # The keyboard and field engine, in plain language
 
-What `kit.js` does, rule by rule, and where each rule comes from. The crate ports these rules, except in the four places that section 14 names. Names in backticks are functions in `kit/kit.js` unless a document is named; "DESIGN" is `DESIGN.md` and "STATE" is `STATE.md` in the same design folder.
+What `kit.js` does, rule by rule, and where each rule comes from. The crate ports these rules, except in the eleven places that section 14 names. Names in backticks are functions in `kit/kit.js` unless a document is named; "DESIGN" is `DESIGN.md` and "STATE" is `STATE.md` in the same design folder.
 
 Each rule has an identifier. The contracts on the code use the same subject names; `SPECS.md` is their index.
 
@@ -42,8 +42,8 @@ Each rule has an identifier. The contracts on the code use the same subject name
 | ID | Rule | Source |
 |---|---|---|
 | EDIT-1 | Enter on a field opens it; the old value is kept aside. A switch has no editing: Enter or Space flips and saves it at once. | `enter`, `flip` |
-| EDIT-2 | While editing, Enter saves, Esc puts the old value back, Tab saves and opens the next field. | `press`, `save`, `drop` |
-| EDIT-3 | A field marked as *doing something* (`data-acts`) is dropped by Tab, not saved. Going past it never does it. | `press` |
+| EDIT-2 | While editing, Enter saves, Esc puts the old value back, Tab saves and opens the next field. At a wrong value both stay. An old text that nobody typed is not saved (section 14). | `press`, `save`, `drop` |
+| EDIT-3 | A field marked as *doing something* (`data-acts`) is dropped by Tab, not saved. Going past it never does it. A panel can say of such a field that Tab keeps its value (section 14). | `press` |
 | EDIT-4 | Leaving an open field any other way puts the old value back and, if it had been changed, says "Name unchanged". | `leave` |
 | EDIT-5 | At most one field is edited at a time. | `S.edit`, `enter` |
 | EDIT-6 | An invalid value is not saved. The field stops being edited, keeps showing the value, and the bar names the rule. The last good value is remembered, so opening the field again and pressing Esc restores it. | `commit`, `data-good` |
@@ -135,7 +135,7 @@ Each rule has an identifier. The contracts on the code use the same subject name
 | FIND-3 | With `stays`, the row last acted on remains visible until another is chosen or the search changes. | `sift`, `mem.hold` |
 | FIND-4 | If the selected row is hidden, the first visible one is selected. | `sift`, `query` |
 | FIND-5 | If nothing is found the panel's "nothing found" state is shown; the next letter or Esc looks again. | `show`, `query` |
-| FIND-6 | With `ranked`, the best match is first and always selected: whole name, start of the name, start of a word in it, inside it, elsewhere; things marked quiet come after all others. Equal ones keep their order. | `rank` |
+| FIND-6 | With `ranked`, the best match is first and always selected: whole name, start of the name, start of a word in it, inside it, elsewhere; things that are `away` come after all others. Equal ones keep their order. | `rank` |
 | FIND-7 | Headings count what is shown under them, without helper rows, and disappear when empty. | `sift` |
 | FIND-8 | Esc in the search empties it, and only then lets go. The filter "only" goes with a second Esc in the "nothing found" state. | `press`, `run0` |
 | FIND-9 | A state marked `any` lays the search to rest; choosing a row ends the search. | `mem.rest`, `pickRow` |
@@ -184,10 +184,13 @@ The three-part widths of Calendar and Storage (853 and 1440) are not in the engi
 - **Texts**: the core knows sentences as facts (`Say`) and names as numbers (`Label`). `desk::words` makes English of them. Only a search, the names it is compared with, and the text in a text box are real texts in the core, as lists of code points. The caller folds case and accents before it hands them over.
 - **A setting that hides rows** (`Act::Rows`), and what each row leads to after the record has changed (`Act::Homes`): the panel says so, the engine cannot see the record.
 - **Measuring**: `fit::ways` gives the ways to write a sentence, best first; the caller takes the first that fits.
+- **Giving the effects to the panel**: `desk::drive` and `desk::give`. They are in this crate, but outside the core.
+
+**Where the model ends.** The contracts are proved of `src/core`, one input and one answer at a time. `src/desk` is not in the model. It gives a panel all effects of one call in their order, and carries out what the panel asks for only after the panel has heard them all. So a panel can hear that a value is wrong and that the next field was opened before the first of its answers is carried out. What it then asks for about the first field reaches an engine that is further on, and no contract speaks of that. The engine keeps the two apart where it can: at a wrong value Tab opens nothing.
 
 ## 14. Where the engine departs from `kit.js`
 
-Decided by the owner, the first four on 31 December 2026 and the last three on 1 January 2027. `kit.js` still does the old thing in all seven. `tests/departures.rs` plays each case.
+Decided by the owner, the first four on 31 December 2026 and the next six on 1 January 2027. The eleventh follows from the tenth, and the owner is asked about it. `kit.js` still does the old thing in all eleven. `tests/departures.rs` plays each case.
 
 | Where | `kit.js` | The engine |
 |---|---|---|
@@ -198,15 +201,19 @@ Decided by the owner, the first four on 31 December 2026 and the last three on 1
 | **A waiting draft whose field changes** (`kit.draft.waited`) | A draft waits behind the log, the settings or a question. Meanwhile its field gets another value, by news or by a save. The draft comes back, and Escape brings back the value from before all that, which the field no longer holds. | The draft comes back, and Escape gives what the field holds now. |
 | **An open edit whose field changes** (`kit.draft.news`) | A new drawing comes under an edit that nothing covers. Escape brings back the value from when the edit began. | The text stays as it is, and Escape gives what the field holds now. |
 | **An edit in which nothing was typed** (`kit.draft.untouched`) | It waits behind the log, the settings or a question while its field gets another value. It comes back with the old text, and Enter saves that. | It comes back with what the field holds now. |
+| **Enter in an edit in which nothing was typed** (`kit.draft.enter`) | Nothing covers the edit, and its field gets another value. The old text stays in sight, and Enter saves it. | Enter saves nothing. The edit closes, and the field shows what it holds now. |
+| **A field that is open already is opened again** (`kit.draft.again`) | By a press on an option, on − or +, or by the panel. What was typed becomes the old value, and Escape gives that. | The edit goes on. What was typed stays typed, and Escape gives what the field holds now. |
+| **Tab in a field that does something** (`kit.draft.tab`) | Tab and Shift Tab drop what is in the hand, and the panel hears the same as after Escape. | If the field says so (`Field::tab_keeps`), Tab and Shift Tab save it, as Enter does, and go on. Without that they drop it as before. |
+| **Tab at a wrong value** (`kit.draft.tab`) | The value stays in sight as refused, and the next field is opened. Its bar hides the sentence of the rule at once. | Tab and Shift Tab stop there, as Enter does: the field keeps the marker, its edit is over, and the bar names the rule. The next Tab goes on. |
 
 Two smaller things follow from the first row. A draft never comes back beneath an open question, where nobody could see it: it goes on waiting. And one that comes back into a field that now stands for several values can still be saved.
 
-**News for an open edit.** News are a new value of its field: one that was saved, set by the panel, or drawn. What was typed is kept, and only the value that Escape gives is a new one. What this costs: the older draft is in the field, and Enter saves it over the newer value. It is in sight before Enter is pressed. The contracts are `kit.draft.waited`, `kit.draft.untouched` and `kit.draft.news`.
+**News for an open edit.** News are a new value of its field: one that was saved, set by the panel, or drawn. What was typed is kept, and only the value that Escape gives is a new one. What this costs: the older draft is in the field, and Enter saves it over the newer value. It is in sight before Enter is pressed. The contracts are `kit.draft.waited`, `kit.draft.untouched`, `kit.draft.news` and `kit.draft.enter`.
 
 | | Something was typed | Nothing was typed |
 |---|---|---|
 | The edit waited behind the log, the settings or a question | The text comes back. Escape gives what the field holds now. | The field shows what it holds now. Escape gives the same. |
-| Nothing covered the edit | The text stays. Escape gives what the field holds now. | The text stays, for it never changes beneath the caret. Escape gives what the field holds now. |
+| Nothing covered the edit | The text stays. Escape gives what the field holds now. | The text stays, for it never changes beneath the caret. Escape gives what the field holds now. Enter does the same and saves nothing. |
 
 - **Typed** means that a key, the text box, the hand or the panel (`Act::Put`) has changed the value since the edit was opened, even if it is the old value again. An edit that was opened on a refused text counts as typed too, for that text was typed earlier. The engine keeps this as one mark, `typed`, and compares no values for it.
 - **A known limit**: if the field has come to hold exactly the text that was typed, Escape gives the older value until the next news. The engine cannot tell news from a panel that draws the draft.
@@ -215,7 +222,13 @@ What a panel sees and has to do:
 
 - News reach an open edit by every drawing (`Input::Drawn`), by every drawing that is laid over the panel (`Act::Follow`), and by `Act::Set`. What was saved goes before what is drawn. `Engine::edit` has the new value as `before`.
 - **Draw in a field what the service holds, not what is being typed.** If the drawing does show a value that is being typed or moved, tell the engine of that value first, with `Act::Put`, and only then lay the drawing over the panel. In the other order the engine takes the drawing for news: Escape then gives the moved value, and the edit counts as unchanged.
+- **Set `Field::tab_keeps` on every field that `acts` and holds a value that is set there**, such as a level or a number the service keeps. The panel then hears `Save` after Enter, Tab and Shift Tab, and `Discarded` only if the value is given up. So it need not know which key it was. Leave it out where Enter goes somewhere or starts something: Tab past such a field must do nothing.
+- Tab saves nothing that Enter would not. After a wrong value the panel hears `Invalid`, the value stays in sight as refused, and the marker stays there with the edit closed. So if the panel opens the field again, no other field was opened in between. The next Tab goes on. While the field waits for its service (`Field::wait`) the edit stays open, and so does the marker. If the panel cannot take the value, it opens the field again before it answers the save, and the marker stays there.
+- **To refuse a save, open the field again before you answer it: `Act::Edit`, and nothing else.** The engine keeps the edit that it told you to save until you have answered. So the edit goes on as if nobody had pressed Enter: the value is in the field and counts as typed, and Escape gives what the field held before. News that come in between are heard (`Act::Follow`), and `Act::Set` or a new drawing says what the field holds now. Once the save is answered, the new value is what the field holds. Only a field that `acts` can be refused in this way; the engine has kept the value of any other before you hear of it.
+- If you open a field that is open already (`Act::Edit`), you hear `Editing` again, and no `DraftLost`: the edit goes on, with what was typed in it.
 - When an edit comes back, the panel hears `Editing` for the field, and `Changed` with what the field then shows if it drew another value. Escape tells `Changed` with the new value, then `Discarded`. Enter tells `Save` with the text in the field.
+- If nothing was typed and an old text is in sight, Enter and Tab tell the same as Escape: `Changed` with the new value, then `Discarded`, and no `Save`. This is so even while the service is busy or the old text is wrong by now, for there is nothing to save. No `DraftLost` comes, as the panel hears that the edit is over and what the field shows now. Tab then goes on to the next field.
+- **When you give a field a value that somebody has typed, open it first**: `Act::Edit`, then `Act::Put`. In the other order the engine believes that nobody typed it, and Enter drops it once news have come.
 - If nothing was typed, news came while the old text stayed in sight, and that text then goes or is what the field holds again, the panel first hears `DraftLost` for the field.
 - Nobody reads that a field was left "unchanged" if nothing was typed in it.
 
@@ -243,17 +256,17 @@ Disagreements between the engine and the written design, and places where the en
 | Q11 | The engine looks for a mark `ask` on messages that nothing in the kit ever sets. | Left out. |
 | Q12 | A slider pulled away and let go reports "discard" twice. | Reported once. |
 | Q13 | A settings change that hides the selected row while the marker is on a field leaves `kit.js` with its marker on "field" and no field. | The marker goes to the list. |
-| Q14 | Pressing an option of a choice, or the − or + of a number, that is already open for editing takes the present draft for the old value. Esc then no longer brings back the saved one, and nothing is said. | Follows `kit.js`, and reports `DraftLost`. |
-| Q15 | Enter while the hand holds a slider saves, and the rest of the gesture goes on changing the value that is shown, although no edit is open. | The rest of the gesture is ignored. |
+| Q14 | Pressing an option of a choice, or the − or + of a number, that is already open for editing takes the present draft for the old value. Esc then no longer brings back the saved one, and nothing is said. | Decided: the edit goes on, and Escape gives what the field holds now. See section 14. |
+| Q15 | Enter while the hand holds a slider saves, and the rest of the gesture goes on changing the value that is shown, although no edit is open. | The rest of the gesture is ignored, also in a picture that the panel reads by itself: no `Dragged` comes any more. |
 | Q16 | The marker can land in a search box that is asleep, when a search has closed the settings, or in "nothing found". | It never does. This follows from the decision about the search box (section 14). |
 | Q17 | The search never takes the marker from a question by a key or a press, but a panel can cause it. | A question keeps the marker, whoever asks. |
 | Q18 | An edit can stay open while the marker is in the search: the button that clears the search pressed during an edit, and a state that opens an edit by itself while the user is searching. Keys then go to the search and the edit hangs. | The edit is left, with a word. |
 | Q19 | A panel that switches a tab of the settings takes the marker from an open edit there. A changed value is lost without a word. | As Q1. |
 | Q20 | After the settings close, or a row is picked, another row may be chosen at once because the first is hidden. Its drawing covers "Name unchanged" before anybody could read it. The same happens when a command that leads somewhere has a sentence of its own. | As Q1. |
 
-In Q7, Q12, Q13, Q15, Q16, Q17 and Q18 the crate does something else than `kit.js`. In all others it does the same on the screen.
+In Q7, Q12, Q13, Q14, Q15, Q16, Q17 and Q18 the crate does something else than `kit.js`. In all others it does the same on the screen.
 
-The owner has decided Q4 for the list, on 31 December 2026, and with it the marker in a sleeping search (Q16). The other questions are still with the owner. Most can be judged by trying the gallery.
+The owner has decided Q4 for the list, on 31 December 2026, and with it the marker in a sleeping search (Q16), and Q14 on 1 January 2027. The other questions are still with the owner. Most can be judged by trying the gallery.
 
 ### Small differences without a rule behind them
 

@@ -1,6 +1,6 @@
 # nmcli parity matrix
 
-`nm-daemon debug diagnose [--json]` is the local parity probe for the Shelllist-facing subset of `nmcli` behavior. It compares `nm-daemon`'s NetworkManager D-Bus/cache view with live `nmcli` output and reports pass/warn/fail/unknown checks.
+`nm-daemon debug diagnose` is the local parity probe for the Shelllist-facing subset of `nmcli` behavior. It compares `nm-daemon`'s NetworkManager D-Bus/cache view with live `nmcli` output and reports pass/warn/fail/unknown checks.
 
 For connection behavior, [`tools/connect-parity-probe.sh`](../tools/connect-parity-probe.sh) / `just connect-parity-probe` inventories visible candidates and can run destructive alternating `nm-daemon` versus `nmcli device wifi connect` attempts for review.
 
@@ -22,13 +22,12 @@ Current status: the first high-impact parity gaps are closed. `debug diagnose` i
 | Active enriched network | n/a, derived | active grouped entry in `data.networks` | Shelllist selection/detail consistency. |
 | Remembered details | n/a, nm-daemon cache | `data.networks[].last_connection` | Details for previously connected networks. |
 
-The paths above are relative to the standard `nm-api` v1 CLI/D-Bus envelope. `debug diagnose --json` intentionally emits its raw diagnostic report rather than a stable frontend envelope.
+`status` is the `WifiStatus` of `wifi.status`, and `networks` the list of `wifi.networks`, as types of `nm-api`. `debug diagnose` prints its report as text for a person.
 
 ## Usage
 
 ```bash
 nm-daemon debug diagnose
-nm-daemon debug diagnose --json | jq '.summary, .checks'
 ```
 
 A clean Shelllist parity run should have no `fail` checks. `warn` usually means one side is missing a value or signal changed between scans; inspect the check's `detail` field.
@@ -76,7 +75,7 @@ The earlier September review followed.
 - **Configuration precedence** (`d719485ade`): `conf.d` filenames are compared byte-by-byte, not numerically; later files override earlier values. See [mDNS discovery](mdns-discovery.md) for checking the effective default rather than assuming a snippet wins.
 - Bluetooth NAP normalization/DUN lifetime fixes, the `initrd`/eBPF build-option changes, PPC64 BPF ABI handling, GLib shadow-variable fixes, and contributor/security-policy tooling are NetworkManager-owned. nm-daemon does not reimplement those internals; the later optional Nix package recipe is a host/test package choice, not adapter-side emulation.
 
-These adapter changes are **not a substitute for upgrading the system NetworkManager package**, particularly for the security and crash fixes. Tests use fake D-Bus peers/settings fixtures and the isolated real-NM VM gates above; they do not certify an arbitrary running host's package. The `nm-api` v1 contract remains unchanged except for the optional `enterprise.phase2_ca_path` detail/update field (omitted from details when absent).
+These adapter changes are **not a substitute for upgrading the system NetworkManager package**, particularly for the security and crash fixes. Tests use fake D-Bus peers/settings fixtures and the isolated real-NM VM gates above; they do not certify an arbitrary running host's package. In the messages only the optional `enterprise.phase2_ca_path` of the details and the update is new.
 
 ### Earlier 1.58/1.60 alignment
 
@@ -92,7 +91,7 @@ The prior review covered changes through `4f92885b8a`:
 - NetworkManager now considers `key-mgmt=wpa-psk` profiles compatible with SAE-only APs. nm-daemon already derives saved-profile compatibility from each device's `AvailableConnections`, so those profiles become reusable without duplicating NetworkManager's compatibility rules; newly created SAE-only profiles remain explicitly `key-mgmt=sae`.
 - NetworkManager 1.60 adds the `wifi-p2p.wps-pin` secret. The daemon's generic SecretAgent recognizes that setting/key and can relay it through the existing named-value secret request, even though nm-daemon does not expose Wi-Fi Direct discovery or activation methods.
 - NetworkManager suppresses infrastructure scans while Wi-Fi P2P on the same radio is activating and delays the next scan after the prohibition lifts. This is core-owned; nm-daemon retains its bounded scan request and cached/non-strict fallback behavior.
-- IPv4 connectivity checks now accept link-scope default routes used by point-to-point links, and activation errors choose a more relevant incompatible-device reason. Both improve values/messages received from NetworkManager without changing nm-daemon's D-Bus contract.
+- IPv4 connectivity checks now accept link-scope default routes used by point-to-point links, and activation errors choose a more relevant incompatible-device reason. Both improve values/messages received from NetworkManager without changing nm-daemon's messages.
 - The Wi-Fi frequency/channel tables and the infrastructure Wi-Fi D-Bus interfaces used by nm-daemon did not change in this review range. The only introspection addition was for the unrelated PPP helper interface.
 
 ## Closed gaps from the first matrix pass
@@ -101,7 +100,7 @@ The prior review covered changes through `4f92885b8a`:
 - `status` reads IPv4 gateway from D-Bus `RouteData` and DNS from D-Bus `NameserverData`/legacy `Nameservers`; `nmcli device show <iface>` is only a last-resort fill-in when D-Bus IP data is incomplete.
 - Connect waits are signal-assisted by NetworkManager property changes and retain a bounded poll fallback for missed signals.
 - Connect caching waits briefly for DHCP/IP details before remembering the connection.
-- Enriched network JSON carries `last_connection` so Shelllist can show cached details for previously connected networks.
+- A network of the list carries `last_connection` so Shelllist can show cached details for previously connected networks.
 - Connect cancellation is deep and best-effort: activation waits are interrupted, but deactivation occurs only when the current active-connection profile still matches the cancelled target's exact SSID bytes. The captured active-connection object path is deactivated, preventing a late cancel from tearing down a different profile that NetworkManager reactivated after failure.
 - Successful activation verification uses exact SSID bytes; requested BSSID/AP paths are logged as selection hints and do not cause false post-roaming timeouts.
 

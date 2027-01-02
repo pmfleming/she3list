@@ -32,8 +32,7 @@ of full historical reproducibility.
 # One combination (replace stable with minimum/development, backend with iwd):
 ../daemon-framework/tools/local-build build \
   --attr checks.x86_64-linux.compat-stable-wpa_supplicant . --no-link
-# Cheap source-interface and opt-in package/module contracts:
-../daemon-framework/tools/local-build build --attr checks.x86_64-linux.compatibilityContract . --no-link
+# Cheap opt-in package/module contract:
 ../daemon-framework/tools/local-build build --attr checks.x86_64-linux.networkManagerModule . --no-link
 # Additional focused checks:
 ../daemon-framework/tools/local-build build --attr checks.x86_64-linux.enterprise . --no-link
@@ -65,7 +64,7 @@ or silently skipped integration gate.
 - Patched stable/development IWD: create a never-activated mirrored profile and
   assert root ownership and mode `0600` **before** IWD activation can rewrite it.
 - wpa_supplicant combinations: generic saved-profile activation delegates
-  secrets to NM and a persistent JSONL frontend receives the real SecretAgent
+  secrets to NM and a caller that stays on the socket receives the real SecretAgent
   prompt. Stop NM with it pending; require cancellation of stale secrets, a
   fresh prompt and successful activation after restart; then explicitly
   deactivate another pending activation and require prompt cancellation.
@@ -118,15 +117,12 @@ runbooks; VM success does not attest to the running host's package backports.
 
 ## Version diagnosis
 
-`nm-daemon --direct debug diagnose --json` now includes:
-
-```json
-{"versions":{"running_networkmanager":"1.56.0","installed_nmcli":"1.58.1","errors":[]}}
-```
+`nm-daemon debug diagnose` also compares the version of the NetworkManager that runs with
+that of the installed `nmcli`.
 
 The running version comes from the owner-fenced D-Bus `Version` property. The
 client version comes from the bounded `nmcli --version` command. A mismatch or
 unavailable side is a warning/unknown, not substituted with the other value and
 not automatically considered an incompatible API. Equal strings do **not** prove
 vendor backports: verify the running executable/package provenance separately.
-This remains an unstable raw diagnostic report, not a frontend protocol change.
+The report is text for a person, not for a program.

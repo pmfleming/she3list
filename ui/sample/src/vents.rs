@@ -135,18 +135,18 @@ impl Vents {
         self.set(&mut curve, held, speed);
         vec![
             Act::KeyUsed,
-            Act::Hold(CURVE, held as u32),
+            Act::EditPart(CURVE, held as u32),
             Act::Put(CURVE, Value::Own(letters(&write(&curve)))),
         ]
     }
 }
 
-/// The curve as it stands on the page, and the point that is held.
+/// The curve as it stands on the page, and the point that is edited.
 fn drawn(engine: &Engine) -> Option<([i64; 5], usize)> {
     let view = engine.view();
     let field = view.fields.get(view.any_field(CURVE)?)?;
     match &field.control {
-        Control::Own { value, held, .. } => Some((read(&string(value)), *held as usize)),
+        Control::Own { value, editing, .. } => Some((read(&string(value)), *editing as usize)),
         _ => None,
     }
 }
@@ -224,7 +224,7 @@ impl Host for Vents {
         let said = format!("{}%", curve.map(|speed| speed.to_string()).join(", "));
         let own = Control::Own {
             value: letters(&write(&curve)),
-            held: 2,
+            editing: 2,
             up_down: true,
             left_right: true,
             said: Some(w.keep(said)),
@@ -255,7 +255,7 @@ impl Host for Vents {
                 field: CURVE, key, ..
             } => {
                 let held = drawn(engine).map_or(0, |(_, held)| held);
-                let hold = |held: usize| vec![Act::KeyUsed, Act::Hold(CURVE, held as u32)];
+                let hold = |held: usize| vec![Act::KeyUsed, Act::EditPart(CURVE, held as u32)];
                 return match key {
                     Key::Left => hold(held.saturating_sub(1)),
                     Key::Right => hold((held + 1).min(4)),
@@ -489,7 +489,7 @@ fn speed_at(curve: &[i64; 5], heat: f32) -> f32 {
     }
 }
 
-/// The figures around the curve, and the speed at the point that is held.
+/// The figures around the curve, and the speed at the point that is edited.
 fn labels(
     words: &Words,
     engine: &Engine,

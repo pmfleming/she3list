@@ -1,5 +1,5 @@
 //! Transport-independent connection selectors and their precedence/error policy.
-use crate::error::{DomainError, ErrorOperation};
+use crate::error::{DomainError, ErrorOperation, Rule, field_name};
 use anyhow::Result;
 
 /// Selects a saved profile, plus an optional activation device.
@@ -65,7 +65,9 @@ impl SelectionKind {
                 .or_else(|| path.map(Identity::Path)),
         };
         let (operation, required, _) = self.contract();
-        identity.ok_or_else(|| DomainError::validation(operation, required).into())
+        identity.ok_or_else(|| {
+            DomainError::validation(operation, field_name!("uuid"), Rule::Missing, required).into()
+        })
     }
 
     pub(crate) fn validate(self, uuid: Option<&str>, path: Option<&str>) -> Result<()> {
@@ -146,7 +148,7 @@ mod tests {
                 assert_eq!(select(uuid, path).unwrap().0, expected, "{kind:?}");
             }
             let error = kind.validate(None, None).unwrap_err();
-            let report = ErrorReport::from_error(&error, ErrorOperation::Unknown);
+            let report = ErrorReport::from_error(&error, ErrorOperation::Initialize);
             assert_eq!(
                 (report.code, report.operation),
                 (ErrorCode::ValidationError, operation)
@@ -158,14 +160,14 @@ mod tests {
                 ("first", "/missing")
             };
             let error = select(Some(uuid), Some(path)).unwrap_err();
-            let report = ErrorReport::from_error(&error, ErrorOperation::Unknown);
+            let report = ErrorReport::from_error(&error, ErrorOperation::Initialize);
             assert_eq!(
                 (report.code, report.operation),
                 (ErrorCode::NotFound, operation)
             );
             assert_eq!(report.message, missing);
-            assert_eq!(report.details["uuid"], uuid);
-            assert_eq!(report.details["path"], path);
+            assert_eq!(report.detail("uuid"), Some(uuid));
+            assert_eq!(report.detail("path"), Some(path));
             assert!(
                 kind.select(Vec::<(&str, &str)>::new(), Some("first"), None, |row| *row)
                     .is_err()

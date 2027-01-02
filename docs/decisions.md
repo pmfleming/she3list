@@ -100,11 +100,14 @@ The store's own part of all of these is built
 | `kit.time.cut`: a countdown that follows another starts at the moment the first ran out. Built; the contract stayed as written. | 31 Dec 2026 |
 | Escape in a panel's list closes the panel. An open page is folded away first. Built; the contract is `kit.focus.escape`. | 31 Dec 2026 |
 | Fields and commands of one drawing have different names. This stays a rule for panels; a build for tests stops at a drawing that breaks it. | 31 Dec 2026 |
-| Tab and Shift Tab keep what is in the hand and go to the next field or the one before. Only Escape puts the old value back. This holds for every panel. The engine tells a panel which key left the field, and the proof of that part is done again. | 31 Dec 2026 |
+| Tab and Shift Tab keep what is in the hand and go to the next field or the one before. Only Escape puts the old value back. This holds for every panel. Built in the engine, where a field that does something says so by itself, and in Audio, Battery, Media and Time & Weather; the contract is `kit.draft.tab`. | 31 Dec 2026 |
+| Tab keeps a changed setting of Media, and leaves a picture of Time & Weather at the time it was moved to. Tab on Media's place in the track jumps there, as Enter does, so that Tab does the same in every field. Built. | 2 Jan 2027 |
 | Everything that can be asleep says why. So the engine holds the reason of an option and of the search box too. Built; what the engine does with a key or a press is the same, and the proofs hold with the new types: all 49 were checked again. | 1 Jan 2027 |
 | A draft that waits while the value of its field changes is kept, and Escape gives the new value. The cost is known: Enter then saves the older text over the newer value, and the text is in sight before that. Built, for a draft behind the log, the settings or a question; the contract is `kit.draft.waited`. | 1 Jan 2027 |
 | When a new value comes under an edit that is open and that nothing covers, the text stays and Escape gives the new value there too. Built; the contract is `kit.draft.news`. | 1 Jan 2027 |
 | An edit in which nothing was typed, and which waited behind something, comes back holding what its field holds now. Enter can then not save an old value that nobody typed. Built; the contract is `kit.draft.untouched`. | 1 Jan 2027 |
+| Enter in an open edit in which nothing was typed, and whose field has come to hold another value, saves nothing: the edit closes and the new value shows. Built; the contract is `kit.draft.enter`. | 1 Jan 2027 |
+| When a field that is open already is opened again, what was typed stays typed, and Escape gives what the field holds now. Built; the contract is `kit.draft.again`. | 1 Jan 2027 |
 | When the field comes to hold exactly the text that was typed, Escape gives the older value until the next news. This is accepted: the engine cannot tell such news from a panel that draws the draft. | 1 Jan 2027 |
 
 ## Every panel

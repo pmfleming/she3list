@@ -1,7 +1,44 @@
-use crate::error::{DomainError, ErrorOperation};
+use crate::error::{DomainError, ErrorOperation, FieldName, Rule};
+use shelllist_daemon_core::socket::Secret;
+
 use crate::model::{
     NM_AP_SEC_KEY_MGMT_PSK, NM_AP_SEC_KEY_MGMT_SAE, SecurityClass, WepKeyType, security_class,
 };
+
+/// What a caller gave to connect with. It is never printed, and only the settings that go to
+/// NetworkManager have a copy.
+#[derive(Default)]
+pub(crate) struct Credentials {
+    /// Of the network, or of its login.
+    pub(crate) password: Option<Secret<String>>,
+    pub(crate) private_key_password: Option<Secret<String>>,
+    pub(crate) pin: Option<Secret<String>>,
+    pub(crate) wep_key_type: Option<WepKeyType>,
+}
+
+impl Credentials {
+    pub(crate) fn password(&self) -> Option<&str> {
+        revealed(&self.password)
+    }
+
+    pub(crate) fn private_key_password(&self) -> Option<&str> {
+        revealed(&self.private_key_password)
+    }
+
+    pub(crate) fn pin(&self) -> Option<&str> {
+        revealed(&self.pin)
+    }
+
+    pub(crate) fn wep_key_type(&self) -> WepKeyType {
+        self.wep_key_type.unwrap_or(WepKeyType::Key)
+    }
+}
+
+fn revealed(secret: &Option<Secret<String>>) -> Option<&str> {
+    secret
+        .as_ref()
+        .map(|secret| secret.reveal_secret().as_str())
+}
 
 /// Native profile credentials use byte lengths; QR intake has a separate
 /// compatibility contract and deliberately does not use this validator.
@@ -15,18 +52,23 @@ impl WifiPasswordFormat {
         self,
         value: &str,
         operation: ErrorOperation,
-        field: &str,
+        field: FieldName,
     ) -> anyhow::Result<()> {
-        let message = match self {
+        let (rule, message) = match self {
             Self::WpaPsk
                 if (8..=63).contains(&value.len())
                     || (value.len() == 64 && value.bytes().all(|ch| ch.is_ascii_hexdigit())) =>
             {
                 return Ok(());
             }
-            Self::WpaPsk => {
-                "WPA-PSK password must be 8-63 characters, or 64 hexadecimal characters"
-            }
+            Self::WpaPsk => (
+                if value.len() == 64 {
+                    Rule::Form
+                } else {
+                    Rule::Length { least: 8, most: 64 }
+                },
+                "WPA-PSK password must be 8-63 characters, or 64 hexadecimal characters",
+            ),
             Self::Wep(WepKeyType::Key)
                 if (matches!(value.len(), 5 | 13) && value.is_ascii())
                     || (matches!(value.len(), 10 | 26)
@@ -34,15 +76,17 @@ impl WifiPasswordFormat {
             {
                 return Ok(());
             }
-            Self::Wep(WepKeyType::Key) => {
-                "WEP key must be 5 or 13 ASCII characters, or 10 or 26 hexadecimal characters"
-            }
+            Self::Wep(WepKeyType::Key) => (
+                Rule::Form,
+                "WEP key must be 5 or 13 ASCII characters, or 10 or 26 hexadecimal characters",
+            ),
             Self::Wep(WepKeyType::Phrase) if (8..=64).contains(&value.len()) => return Ok(()),
-            Self::Wep(WepKeyType::Phrase) => "WEP passphrase must be 8-64 characters",
+            Self::Wep(WepKeyType::Phrase) => (
+                Rule::Length { least: 8, most: 64 },
+                "WEP passphrase must be 8-64 characters",
+            ),
         };
-        Err(DomainError::validation(operation, message)
-            .with_detail("field", field)
-            .into())
+        Err(DomainError::validation(operation, field, rule, message).into())
     }
 }
 

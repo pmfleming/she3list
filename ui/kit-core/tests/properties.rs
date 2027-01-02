@@ -147,7 +147,7 @@ fn any_strong_act(s: &mut u64) -> Act {
         0 => Act::Put(f, any_value(s)),
         1 => Act::Set(f, any_value(s)),
         2 => Act::Remember(RowId(below(s, 6) as u32), f, any_value(s)),
-        3 => Act::Wrong(f, one_in(s, 2)),
+        3 => Act::Invalid(f, one_in(s, 2)),
         4 => Act::Failed(
             f,
             one_in(s, 2).then(|| Failed {
@@ -158,7 +158,7 @@ fn any_strong_act(s: &mut u64) -> Act {
         ),
         5 => Act::Forget,
         6 => Act::Context(one_in(s, 2).then_some(7)),
-        7 => Act::Hold(f, of(s, &[0, 1, 4, u32::MAX])),
+        7 => Act::EditPart(f, of(s, &[0, 1, 4, u32::MAX])),
         _ => Act::Reset,
     }
 }
@@ -203,7 +203,7 @@ fn odd(view: &mut View, g: &mut Garden) {
         f.view_only |= one_in(s, 15);
         f.mixed |= one_in(s, 10);
         f.secret |= one_in(s, 15);
-        f.marked_wrong |= one_in(s, 15);
+        f.invalid |= one_in(s, 15);
         f.saving |= one_in(s, 20);
         f.first |= one_in(s, 20);
         f.leads_to = one_in(s, 25)
@@ -429,7 +429,7 @@ fn values_stay_inside_their_limits() {
                         "a caret outside",
                     )?;
                 }
-                Control::Address { held, .. } => so(*held <= 4, "no such part")?,
+                Control::Address { editing, .. } => so(*editing <= 4, "no such part")?,
                 _ => {}
             }
         }
@@ -601,7 +601,7 @@ fn no_wrong_value_is_saved() {
                 let mut control = f.control.clone();
                 control.put(value.clone());
                 seen += 1;
-                so(!control.wrong(), "a wrong value was saved")?;
+                so(!control.is_invalid(), "a wrong value was saved")?;
             }
         }
         Ok(())

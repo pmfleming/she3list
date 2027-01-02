@@ -23,12 +23,8 @@ const PORTAL_NOTE: &str =
 pub(crate) fn execute(
     runtime: &Arc<DaemonRuntime>,
     request_id: String,
-    target: Box<WifiConnectTarget>,
+    target: WifiConnectTarget,
 ) -> Result<ForgetResult> {
-    target.validate().map_err(|error| {
-        crate::error::DomainError::validation(ErrorOperation::ProfileOperation, &error)
-            .with_cause(error)
-    })?;
     let request_id = normalized_request_id(request_id);
     tracing::info!(
         %request_id,
@@ -39,7 +35,7 @@ pub(crate) fn execute(
     );
 
     let cancelled = runtime.cancel_connects_for_ssid(&request_id, target.ssid_bytes());
-    let pending = runtime.wait_for_tasks(&cancelled, FORGET_CANCELLATION_TIMEOUT);
+    let pending = runtime.wait_for_operations(&cancelled, FORGET_CANCELLATION_TIMEOUT);
     tracing::info!(
         %request_id,
         ssid = %target.ssid,
@@ -345,7 +341,6 @@ fn disconnect_pending(
 
 fn base(status: ForgetStatus, request_id: String, ssid: String, message: String) -> ForgetResult {
     ForgetResult {
-        operation: "forget".into(),
         status,
         request_id,
         ssid,

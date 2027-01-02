@@ -435,4 +435,13 @@ impl Engine {
             None => false,
         }
     }
+
+    /// Does Tab give the old value of this field back? It does if the field does
+    /// something and does not say that Tab keeps what is in the hand.
+    pub(super) fn tab_drops_at(&self, place: usize) -> bool {
+        match self.view.fields.get(place) {
+            Some(f) => f.acts && !f.tab_keeps,
+            None => false,
+        }
+    }
 }

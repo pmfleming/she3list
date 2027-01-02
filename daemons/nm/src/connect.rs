@@ -1,6 +1,6 @@
 use crate::model::{
     ConnectEnginePath, ConnectFailureReason, ConnectPhase, ConnectResult, ConnectResultExt,
-    ScanRequestOptions, WepKeyType, WifiConnectTarget, WifiConnectTargetExt, WifiStatus,
+    ScanRequestOptions, WifiConnectTarget, WifiConnectTargetExt, WifiStatus,
 };
 use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 use anyhow::Result;
 use zbus::OwnedObjectPath;
 
+use crate::auth::Credentials;
 use crate::cache;
 use crate::connect_cancel::check_cancelled;
 use crate::connect_error::{connect_failure, connect_failure_from_error};
@@ -80,10 +81,9 @@ impl ProfileKind {
 struct ConnectionMachine<'a> {
     nm: &'a Nm,
     target: &'a WifiConnectTarget,
-    password: Option<&'a str>,
-    wep_key_type: Option<WepKeyType>,
+    credentials: &'a Credentials,
     cancellation: Option<&'a AtomicBool>,
-    progress: &'a mut dyn FnMut(ConnectPhase) -> Result<()>,
+    progress: &'a mut dyn FnMut(ConnectPhase),
     rescanned: bool,
     created_connection: Option<OwnedObjectPath>,
     activation_path: Option<OwnedObjectPath>,
@@ -94,16 +94,14 @@ impl<'a> ConnectionMachine<'a> {
     fn new(
         nm: &'a Nm,
         target: &'a WifiConnectTarget,
-        password: Option<&'a str>,
-        wep_key_type: Option<WepKeyType>,
+        credentials: &'a Credentials,
         cancellation: Option<&'a AtomicBool>,
-        progress: &'a mut dyn FnMut(ConnectPhase) -> Result<()>,
+        progress: &'a mut dyn FnMut(ConnectPhase),
     ) -> Self {
         Self {
             nm,
             target,
-            password,
-            wep_key_type,
+            credentials,
             cancellation,
             progress,
             rescanned: false,
@@ -115,9 +113,11 @@ impl<'a> ConnectionMachine<'a> {
 
     fn run(mut self, finalize_failure: bool) -> Result<ConnectResult> {
         check_cancelled(self.cancellation)?;
-        self.target.validate().map_err(|err| {
-            connect_failure_from_error(ConnectFailureReason::ValidationError, err)
-        })?;
+        self.target
+            .validate(ErrorOperation::Connect)
+            .map_err(|err| {
+                connect_failure_from_error(ConnectFailureReason::ValidationError, err)
+            })?;
         self.log_start();
         best_effort("failed to write Wi-Fi cache status", || {
             self.nm
@@ -141,7 +141,7 @@ impl<'a> ConnectionMachine<'a> {
         let mut state = ConnectionState::AlreadyActive;
         loop {
             check_cancelled(self.cancellation)?;
-            (self.progress)(state.phase())?;
+            (self.progress)(state.phase());
             match self.step(state)? {
                 StateTransition::Next(next) => {
                     tracing::debug!(from = ?state, to = ?next, ssid = %self.target.ssid, "Wi-Fi connection state transition");
@@ -164,7 +164,7 @@ impl<'a> ConnectionMachine<'a> {
 
     fn check_already_active(&self) -> Result<StateTransition> {
         match self.nm.active_target_matches(self.target) {
-            Ok(true) if self.password.is_none() && self.target.enterprise.is_none() => {
+            Ok(true) if self.credentials.password.is_none() && self.target.enterprise.is_none() => {
                 tracing::info!(ssid = %self.target.ssid, "target Wi-Fi network is already active; skipping reactivation");
                 return Ok(StateTransition::Connected(ActivationOutcome::new(
                     format!("Already connected to {}", self.target.ssid),
@@ -183,11 +183,10 @@ impl<'a> ConnectionMachine<'a> {
     }
 
     fn activate_saved_profile(&mut self) -> Result<StateTransition> {
-        match self.nm.activate_saved_wifi_connection_for(
-            self.target,
-            self.password,
-            self.wep_key_type,
-        ) {
+        match self
+            .nm
+            .activate_saved_wifi_connection_for(self.target, self.credentials)
+        {
             Ok(Some(activation)) => {
                 tracing::info!(ssid = %self.target.ssid, active_path = %activation.active_path, "requested activation of saved Wi-Fi profile over D-Bus");
                 self.activation_path = Some(activation.active_path);
@@ -203,11 +202,10 @@ impl<'a> ConnectionMachine<'a> {
 
     fn create_profile(&mut self) -> Result<StateTransition> {
         tracing::info!(ssid = %self.target.ssid, "no saved D-Bus profile activation target; trying add-and-activate path");
-        match self.nm.add_and_activate_wifi_connection_for(
-            self.target,
-            self.password,
-            self.wep_key_type,
-        ) {
+        match self
+            .nm
+            .add_and_activate_wifi_connection_for(self.target, self.credentials)
+        {
             Ok(Some(activation)) => {
                 tracing::info!(
                     ssid = %self.target.ssid,
@@ -422,8 +420,8 @@ impl<'a> ConnectionMachine<'a> {
             ifname = ?self.target.ifname,
             device_path = ?self.target.device_path,
             hidden = self.target.hidden,
-            has_password = self.password.is_some(),
-            wep_key_type = ?self.wep_key_type,
+            has_password = self.credentials.password.is_some(),
+            wep_key_type = ?self.credentials.wep_key_type,
             "starting Wi-Fi connection attempt"
         );
     }
@@ -432,14 +430,12 @@ impl<'a> ConnectionMachine<'a> {
 pub(crate) fn connect_target(
     nm: &Nm,
     target: &WifiConnectTarget,
-    password: Option<&str>,
-    wep_key_type: Option<WepKeyType>,
+    credentials: &Credentials,
     cancellation: Option<&AtomicBool>,
-    progress: &mut dyn FnMut(ConnectPhase) -> Result<()>,
+    progress: &mut dyn FnMut(ConnectPhase),
     publish_failure: bool,
 ) -> Result<ConnectResult> {
-    ConnectionMachine::new(nm, target, password, wep_key_type, cancellation, progress)
-        .run(publish_failure)
+    ConnectionMachine::new(nm, target, credentials, cancellation, progress).run(publish_failure)
 }
 
 pub(crate) fn publish_final_connect_failure(

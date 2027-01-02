@@ -54,6 +54,26 @@ theorem contract_kit_command_two_presses :
                   c.primary = true ∨ c.direct = true :=
   sorry
 
+/-- kit.draft.again: When a field that is open already is opened again, its edit goes on: what was typed stays in the field and counts as typed, and Esc gives the same as before. -/
+theorem contract_kit_draft_again :
+    ∀ (e e' : core.engine.Engine) (k : Std.Usize) (opened : Bool), e.edit ≠ none → e.field = some k →
+          core.engine.edit.Engine.enter e k = ok (opened, e') →
+            e'.edit = e.edit ∧ e'.field = some k ∧ ∀ v, Shows e k v → Shows e' k v :=
+  sorry
+
+/-- kit.draft.enter: In an open edit in which nothing was typed, neither Enter nor Tab nor the panel can save an old text: what they save is what the field holds now. If another value than that is in sight, Enter saves nothing and closes the edit, and the field shows what it holds now. This leaves out the short pause after a question, in which a second Enter does nothing. -/
+theorem contract_kit_draft_enter :
+    ∀ (e e' : core.engine.Engine) (now : Std.U64) (i : core.input.Input) (es : List core.input.Effect)
+          (d : core.engine.Edit) (k : Std.Usize) (f : core.field.Field), Rest e → ¬ Asking e → e.edit = some d →
+            d.typed = false → e.field = some k → e.view.fields.val[k.val]? = some f → SavesEdit i →
+              Turn AnyDrawing NoAct now e i es e' →
+                (∀ id v, .Save id v ∈ es →
+                  id = f.id ∧ Shows e k v ∧ HoldsNow e k v ∧ f.mixed = false ∧ d.mixed = none) ∧
+                (∀ press, i = .Key press → press.key = .Enter → e.calm_until.val ≤ now.val → ¬ Shows e k d.before →
+                  e'.edit = none ∧ e'.field = some k ∧ (∀ id v, .Save id v ∉ es) ∧
+                    (CanShow e k (Began d) → Shows e' k (Began d))) :=
+  sorry
+
 /-- kit.draft.esc: Outside the log, Esc in an open edit brings back what the field holds, closes the edit, stays where it is, and saves nothing. -/
 theorem contract_kit_draft_esc :
     ∀ (e e' : core.engine.Engine) (now : Std.U64) (press : core.input.Press) (es : List core.input.Effect)
@@ -97,6 +117,34 @@ theorem contract_kit_draft_owner :
                 core.memory.Memory.value m' o' f' = core.memory.Memory.value m o' f' :=
   sorry
 
+/-- kit.draft.refused: When the panel was told to save an open edit of a field that does something, and the next thing it does is to open the field again, the edit goes on as it was: the value stays in the field and counts as typed if it did, and Esc gives the same as before. -/
+theorem contract_kit_draft_refused :
+    ∀ (e e1 e2 : core.engine.Engine) (d : core.engine.Edit) (k : Std.Usize) (f : core.field.Field)
+          (v : core.field.Value), e.edit = some d → e.field = some k → e.view.fields.val[k.val]? = some f →
+            f.acts = true → (∀ on, f.control ≠ .Switch on) → .Save f.id v ∉ e.out.val →
+              core.engine.edit.Engine.save e = ok e1 → .Save f.id v ∈ e1.out.val →
+                core.engine.edit.Engine.enter e1 k = ok (true, e2) →
+                  e2.edit = some d ∧ e2.field = some k ∧ Shows e2 k v :=
+  sorry
+
+/-- kit.draft.tab: Tab and Shift Tab do with an open edit what Enter does. What the field shows is saved if it may be saved now, and nothing else is. A wrong value is not saved, and a changed one is not while the service is busy. Then the marker stays at the field and the value in sight: a wrong one with its edit closed, as the panel is told, and the other with its edit still open. Only in a field that does something, and that does not say that Tab keeps its value, they save nothing: the panel is told that the edit was dropped, and the field shows again what it holds, if it can, as after Esc. Of a field that stands for several values this says only that nothing is saved. It leaves out an old text that nobody typed, the short pause after a question, in which a second Enter does nothing, and where the marker goes if the field leads to another state. -/
+theorem contract_kit_draft_tab :
+    ∀ (e e' : core.engine.Engine) (now : Std.U64) (i : core.input.Input) (es : List core.input.Effect)
+          (d : core.engine.Edit) (k : Std.Usize) (f : core.field.Field) (v : core.field.Value), Rest e → ¬ Asking e →
+            e.edit = some d → e.field = some k → e.view.fields.val[k.val]? = some f →
+              core.field.Control.value f.control = ok v → SavesEdit i → Turn AnyDrawing NoAct now e i es e' →
+                (TabDrops f i → .Discarded f.id ∈ es ∧ (∀ id w, .Save id w ∉ es) ∧
+                  (CanShow e k (Began d) → Shows e' k (Began d))) ∧
+                (¬ TabDrops f i → (∀ press, i = .Key press → press.key = .Enter → e.calm_until.val ≤ now.val) →
+                  d.typed = true ∨ v = d.before ∧ (f.mixed = true ↔ d.mixed ≠ none) →
+                    (MaySave f d v → .Save f.id v ∈ es) ∧
+                    (∀ id w, .Save id w ∈ es → id = f.id ∧ w = v ∧ MaySave f d v) ∧
+                    (f.wait ≠ none → v ≠ d.before → core.field.Field.is_invalid f = ok false →
+                      e'.edit = some d ∧ e'.field = some k ∧ Shows e' k v) ∧
+                    (f.mixed = false → core.field.Field.is_invalid f = ok true → f.leads_to = none →
+                      .Invalid f.id ∈ es ∧ e'.edit = none ∧ e'.field = some k ∧ Shows e' k v)) :=
+  sorry
+
 /-- kit.draft.untouched: An edit that waited behind something, and in which nothing was typed, comes back showing what its field holds now, and Esc gives the same. So Enter cannot save an old value that nobody typed. -/
 theorem contract_kit_draft_untouched :
     ∀ (e e' : core.engine.Engine) (c : core.memory.Carried) (k : Std.Usize) (v : core.field.Value),
@@ -112,7 +160,7 @@ theorem contract_kit_draft_valid :
           FieldsDiffer e → User i → Turn AnyDrawing NoAct now e i es e' →
             ∀ id v, .Save id v ∈ es → ∃ f ∈ e.view.fields.val, f.id = id ∧
               ∀ g ∈ e.view.fields.val, g.id = id →
-                ∃ c, core.field.Control.put g.control v = ok c ∧ core.field.Field.wrong (WithControl g c) = ok false :=
+                ∃ c, core.field.Control.put g.control v = ok c ∧ core.field.Field.is_invalid (WithControl g c) = ok false :=
   sorry
 
 /-- kit.draft.waited: A draft that waited behind something comes back as it was typed, and Esc then gives what its field holds now. This leaves out the case where the field holds exactly the text that was typed. -/
@@ -150,15 +198,15 @@ theorem contract_kit_field_choice :
 
 /-- kit.field.pair: The two marks keep their distance and their limits. The mark in the hand goes where it is asked to, as far as that allows, and the other moves only if it is pushed. -/
 theorem contract_kit_field_pair :
-    ∀ (a b «to» min max gap : Std.I64) (m : core.field.Mark),
+    ∀ (a b «to» min max gap : Std.I64) (m : core.field.End),
           0 ≤ gap.val → min.val ≤ a.val → a.val + gap.val ≤ b.val → b.val ≤ max.val →
           -2^62 < min.val → max.val < 2^62 →
           ∃ a' b', core.field.moved_pair (a, b) m «to» (min, max) gap = ok (a', b') ∧
             min.val ≤ a'.val ∧ a'.val + gap.val ≤ b'.val ∧ b'.val ≤ max.val ∧
-            (m = core.field.Mark.Lower →
+            (m = core.field.End.Lower →
               a'.val = Max.max min.val (Min.min («to»).val (max.val - gap.val)) ∧
               (b' = b ∨ (b.val < b'.val ∧ b'.val = a'.val + gap.val))) ∧
-            (m = core.field.Mark.Upper →
+            (m = core.field.End.Upper →
               b'.val = Max.max (min.val + gap.val) (Min.min («to»).val max.val) ∧
               (a' = a ∨ (a'.val < a.val ∧ a'.val = b'.val - gap.val))) :=
   sorry
@@ -211,7 +259,7 @@ theorem contract_kit_find_sift :
           ∃ n rows', core.find.sift rows a = ok (n, rows') ∧
             rows'.val.length = rows.val.length ∧
             (∀ (k : Nat) (r : core.find.Row), rows.val[k]? = some r → ∃ b, core.find.is_shown r a = ok b ∧
-              rows'.val[k]? = some (core.find.Row.mk r.id r.«name» r.text r.words r.kinds r.quiet r.helper
+              rows'.val[k]? = some (core.find.Row.mk r.id r.«name» r.text r.words r.kinds r.away r.helper
                 r.allowed r.leads_to r.enter r.heading r.place (!b))) ∧
             n.val = rows'.val.countP (fun r => !r.hidden) :=
   sorry

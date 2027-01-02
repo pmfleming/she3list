@@ -1,5 +1,4 @@
 """Exercise the actual Rust writer, not a Python reimplementation (VM only)."""
-import json
 import os
 import pathlib
 import signal
@@ -26,22 +25,17 @@ daemon = subprocess.Popen(["nm-daemon", "daemon"], env=env, stdout=subprocess.DE
 try:
     session = dbus.bus.BusConnection(address)
     deadline = time.monotonic() + 20
-    while not session.name_has_owner("org.laufan.NmDaemon"):
+    # Its socket is there before it serves: only an answer says that it does.
+    while subprocess.run(["nm-test-caller", "registered"], env=env, capture_output=True).returncode != 0:
         assert daemon.poll() is None, "test daemon exited"
-        assert time.monotonic() < deadline, "test daemon did not register"
+        assert time.monotonic() < deadline, "test daemon does not answer"
         time.sleep(0.05)
     assert not session.name_has_owner("org.freedesktop.secrets")
-    api = dbus.Interface(session.get_object("org.laufan.NmDaemon", "/org/laufan/NmDaemon"), "org.laufan.NmDaemon2")
 
     def edit(name, password):
         path, _ = profiles[name]
-        result = json.loads(api.Call("wifi.profile.operation", json.dumps({
-            "operation": "update", "path": str(path), "settings": {
-                "autoconnect": False, "metered": "auto", "mac_address_policy": "default", "send_hostname": True,
-                "ipv4": {"method": "auto"}, "ipv6": {"method": "disabled"}, "password": password,
-            },
-        })))
-        assert result["ok"], result.get("error", {}).get("message", "writer rejected update")
+        result = subprocess.run(["nm-test-caller", "password", str(path), password], env=env, capture_output=True, text=True)
+        assert result.returncode == 0, result.stdout
 
     edit("storage-wep", "uvwxy")
     _, wep = profiles["storage-wep"]
@@ -67,6 +61,7 @@ try:
     import sys
     sys.path.insert(0, "/etc/nm-test")
     from credential_runtime import exercise
+    os.environ["XDG_RUNTIME_DIR"] = runtime.name
     exercise(address)
 finally:
     daemon.terminate()
