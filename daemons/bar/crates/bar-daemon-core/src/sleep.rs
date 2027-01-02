@@ -2,9 +2,16 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 use tokio::{sync::Mutex, time::sleep};
+use zbus::DBusError as _;
 
-use crate::model::{PowerSleepState, SleepInhibitor};
-use bar_api::power::sleep::NotBegun;
+use crate::{
+    model::{PowerSleepState, SleepInhibitor},
+    text::cut,
+};
+use bar_api::power::{
+    MOST_TEXT,
+    sleep::{MOST_INHIBITORS, NotBegun},
+};
 use shelllist_daemon_core::socket::{Refused, Unknown};
 use shelllist_daemon_tokio::frames::{refuse, say};
 
@@ -142,11 +149,12 @@ async fn read_state(
         keep_awake: inhibitors.iter().any(keep_awake::is_ours),
         inhibitors: inhibitors
             .into_iter()
+            .take(MOST_INHIBITORS as usize)
             .map(|(what, who, why, mode, uid, pid)| SleepInhibitor {
-                what,
-                who,
-                why,
-                mode,
+                what: cut(what, MOST_TEXT),
+                who: cut(who, MOST_TEXT),
+                why: cut(why, MOST_TEXT),
+                mode: cut(mode, MOST_TEXT),
                 uid,
                 pid,
             })
@@ -484,10 +492,8 @@ async fn lock_session<'a>(
             ensure_active(&session).await?;
         }
         if !confirmed_locked(&session, observer).await? {
-            session
-                .call_method("Lock", &())
-                .await
-                .context("request session lock")?;
+            let asked = session.call_method("Lock", &()).await;
+            asked.map_err(|error| refused_by_logind(error, "Lock"))?;
         }
         loop {
             if confirmed_locked(&session, observer).await? {
@@ -546,20 +552,38 @@ impl Action {
         if let Err(error) = proxy.call_method(self.method(), &(false,)).await {
             let ambiguous = reply_may_be_lost(&error);
             tracker.failed(format!("{}: {error}", self.method()), ambiguous);
+            if !ambiguous {
+                return Err(refused_by_logind(error, self.method()));
+            }
             let sentence = format!(
-                "could not confirm {}; a lost reply may mean acceptance. Inspect the session before another request",
+                "could not confirm {}; a lost reply may mean acceptance. Inspect the session before another request: {error}",
                 self.method()
             );
-            return Err(if ambiguous {
-                let unconfirmed = Refused::Unknown(Unknown::Unconfirmed);
-                refuse::<NotBegun>(unconfirmed, format!("{sentence}: {error}"))
-            } else {
-                anyhow::Error::from(error).context(sentence)
-            });
+            let unconfirmed = Refused::Unknown(Unknown::Unconfirmed);
+            return Err(refuse::<NotBegun>(unconfirmed, sentence));
         }
         tracker.accepted();
         Ok(())
     }
+}
+
+/// What a clear no of logind means. Another one has no word, and its sentence is for the journal.
+fn refused_by_logind(error: zbus::Error, method: &str) -> anyhow::Error {
+    let name = match &error {
+        zbus::Error::MethodError(name, ..) => name.to_string(),
+        zbus::Error::FDO(error) => error.name().to_string(),
+        _ => String::new(),
+    };
+    let word = match name.as_str() {
+        "org.freedesktop.login1.OperationInProgress" => NotBegun::UnderWay,
+        "org.freedesktop.login1.BlockedByInhibitorLock" => NotBegun::Inhibited,
+        "org.freedesktop.login1.SleepVerbNotSupported"
+        | "org.freedesktop.DBus.Error.NotSupported" => NotBegun::NotSupported,
+        "org.freedesktop.DBus.Error.AccessDenied"
+        | "org.freedesktop.DBus.Error.InteractiveAuthorizationRequired" => NotBegun::NotAllowed,
+        _ => return anyhow::Error::from(error).context(format!("logind did not do {method}")),
+    };
+    say(word, format!("logind refused {method}: {error}"))
 }
 
 /// Whether a failed sleep request may still have been accepted. A D-Bus error

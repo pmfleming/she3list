@@ -4,6 +4,9 @@ use std::sync::{
     atomic::{AtomicBool, AtomicUsize, Ordering},
 };
 
+use bar_api::power::{MOST_TEXT, sleep::PowerSleepChanged};
+use shelllist_daemon_core::api::Watch as _;
+use shelllist_daemon_tokio::frames::refusal;
 use tokio::{sync::Notify, time::timeout};
 use zbus::Connection;
 
@@ -88,6 +91,9 @@ pub(super) struct SessionState {
     pub(super) telemetry_started: Notify,
     pub(super) telemetry_release: Notify,
     pub(super) telemetry_queries: AtomicUsize,
+    /// The name of the error with which logind says no to sleep and to stay awake.
+    no: Option<&'static str>,
+    of_others: Vec<RawInhibitor>,
     capability: Option<&'static str>,
     lock_calls: AtomicUsize,
     requested: Notify,
@@ -98,6 +104,66 @@ pub(super) struct SessionState {
     pub(super) preparing_fails: AtomicBool,
     telemetry_fails_after_sleep: bool,
 }
+
+impl SessionState {
+    pub(super) fn saying_no(name: &'static str) -> Self {
+        Self {
+            no: Some(name),
+            ..Self::default()
+        }
+    }
+}
+
+/// An error of the bus with any name.
+#[derive(Debug)]
+pub(super) struct Named(&'static str);
+
+impl std::fmt::Display for Named {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(self.0)
+    }
+}
+impl std::error::Error for Named {}
+impl From<zbus::fdo::Error> for Named {
+    fn from(_: zbus::fdo::Error) -> Self {
+        Self("org.freedesktop.DBus.Error.Failed")
+    }
+}
+impl zbus::DBusError for Named {
+    fn create_reply(&self, call: &zbus::message::Header<'_>) -> zbus::Result<zbus::Message> {
+        zbus::Message::error(call, self.name()).build(&("detail",))
+    }
+    fn name(&self) -> zbus::names::ErrorName<'_> {
+        self.0.try_into().unwrap()
+    }
+    fn description(&self) -> Option<&str> {
+        Some("detail")
+    }
+}
+
+/// What logind says no with, and the word for it.
+pub(super) const WORDS: [(&str, NotBegun); 5] = [
+    (
+        "org.freedesktop.login1.OperationInProgress",
+        NotBegun::UnderWay,
+    ),
+    (
+        "org.freedesktop.login1.BlockedByInhibitorLock",
+        NotBegun::Inhibited,
+    ),
+    (
+        "org.freedesktop.DBus.Error.AccessDenied",
+        NotBegun::NotAllowed,
+    ),
+    (
+        "org.freedesktop.DBus.Error.InteractiveAuthorizationRequired",
+        NotBegun::NotAllowed,
+    ),
+    (
+        "org.freedesktop.login1.SleepVerbNotSupported",
+        NotBegun::NotSupported,
+    ),
+];
 
 struct FakeAutoSession;
 
@@ -176,13 +242,16 @@ impl FakeManager {
         who: &str,
         why: &str,
         mode: &str,
-    ) -> zbus::fdo::Result<zbus::OwnedFd> {
+    ) -> Result<zbus::OwnedFd, Named> {
         assert_eq!(what, "sleep:handle-lid-switch");
         assert_eq!(who, "Shelllist Keep awake");
         assert!(!why.is_empty());
         assert_eq!(mode, "block");
         if self.0.inhibit_fails.load(Ordering::SeqCst) {
-            return Err(zbus::fdo::Error::AccessDenied("inhibition denied".into()));
+            return Err(Named("org.freedesktop.DBus.Error.AccessDenied"));
+        }
+        if let Some(name) = self.0.no {
+            return Err(Named(name));
         }
         self.0.inhibit_calls.fetch_add(1, Ordering::SeqCst);
         self.0.keep_awake.store(true, Ordering::SeqCst);
@@ -204,9 +273,12 @@ impl FakeManager {
                 "block".into(),
                 1000,
                 std::process::id(),
-            )]);
+            )]
+            .into_iter()
+            .chain(self.0.of_others.clone())
+            .collect());
         }
-        Ok(Vec::new())
+        Ok(self.0.of_others.clone())
     }
     #[zbus(property)]
     fn preparing_for_sleep(&self) -> zbus::fdo::Result<bool> {
@@ -217,9 +289,13 @@ impl FakeManager {
         }
         Ok(self.0.preparing.load(Ordering::SeqCst))
     }
-    fn suspend(&self, _interactive: bool) {
+    fn suspend(&self, _interactive: bool) -> Result<(), Named> {
         self.0.sleep_calls.fetch_add(1, Ordering::SeqCst);
+        if let Some(name) = self.0.no {
+            return Err(Named(name));
+        }
         self.0.preparing.store(true, Ordering::SeqCst);
+        Ok(())
     }
     fn hibernate(&self, _interactive: bool) {
         self.0.sleep_calls.fetch_add(1, Ordering::SeqCst);
@@ -389,6 +465,58 @@ async fn keep_awake_blocks_every_sleep_path_before_lock_or_setup_but_allows_lock
             .await
             .is_ok()
     );
+}
+
+/// The person is told why, and nothing of an answer that was lost.
+#[tokio::test]
+async fn a_clear_no_of_logind_is_said_in_a_word() {
+    for (name, word) in WORDS {
+        let state = Arc::new(SessionState::saying_no(name));
+        state.locked.store(true, Ordering::SeqCst);
+        let (_server, client) = fake_logind(Arc::clone(&state)).await;
+        let asked = perform_connected(&client, "suspend", Duration::from_secs(1)).await;
+        let error = asked.unwrap_err();
+        assert!(!format!("{error:#}").contains("lost"), "{error:#}");
+        assert_eq!(refusal(error), Refused::Said(word), "{name}");
+        assert_eq!(state.sleep_calls.load(Ordering::SeqCst), 1);
+    }
+    let lost = SessionState::saying_no("org.freedesktop.DBus.Error.NoReply");
+    let state = Arc::new(lost);
+    state.locked.store(true, Ordering::SeqCst);
+    let (_server, client) = fake_logind(Arc::clone(&state)).await;
+    let asked = perform_connected(&client, "suspend", Duration::from_secs(1)).await;
+    let error = asked.unwrap_err();
+    assert!(format!("{error:#}").contains("a lost reply may mean acceptance"));
+    let unconfirmed = Refused::<NotBegun>::Unknown(Unknown::Unconfirmed);
+    assert_eq!(refusal(error), unconfirmed);
+}
+
+/// Every program may keep the computer awake and say anything about it.
+#[tokio::test]
+async fn what_programs_say_of_themselves_always_fits_an_event() {
+    let long = "é".repeat(1024 * 1024);
+    let other = (
+        "sleep".into(),
+        long.clone(),
+        long.clone(),
+        "block".into(),
+        1000,
+        1,
+    );
+    let state = Arc::new(SessionState {
+        of_others: vec![other; 20],
+        ..Default::default()
+    });
+    state.keep_awake.store(true, Ordering::SeqCst);
+    let (_server, client) = fake_logind(state).await;
+    let read = read_state(&client, false).await.unwrap();
+    assert!(read.keep_awake);
+    assert_eq!(read.inhibitors.len(), 21);
+    assert_eq!(read.inhibitors[1].why.len(), MOST_TEXT as usize);
+    let store = crate::state::StateStore::default();
+    store.update_power_sleep(read).await;
+    let told = store.published::<PowerSleepChanged>().await;
+    PowerSleepChanged::write_state(&told).unwrap();
 }
 
 #[test]

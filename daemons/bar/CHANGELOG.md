@@ -6,6 +6,10 @@ All notable changes to bar-daemon are documented here. The project follows Keep 
 
 ### Changed
 
+- Say a clear no of logind as what it is: another sleep is under way, something keeps the computer
+  awake, it cannot sleep like that, or nobody is allowed to. Only a reply that may be lost is told as
+  unknown.
+
 - Give as much of `activity.queryRange` as one answer holds and count the rest in `left_out`, where a
   large calendar had no answer at all. A snapshot has room for all that its streams may tell. Of
   players, inhibitors and holds the most are told that an event holds, and their texts have a limit.

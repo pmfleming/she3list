@@ -4,7 +4,8 @@ use anyhow::{Context, Result};
 use tokio::sync::Mutex;
 
 use super::{
-    RawInhibitor, SLEEP_ACTION, ensure_not_preparing, in_progress, manager, read_state, system_bus,
+    RawInhibitor, SLEEP_ACTION, ensure_not_preparing, in_progress, manager, read_state,
+    refused_by_logind, system_bus,
 };
 use crate::model::PowerSleepState;
 
@@ -59,12 +60,10 @@ async fn set_connected(
         if inhibitor.is_none() || !current.keep_awake {
             // Acquire before replacing an old FD; failure leaves existing
             // protection intact. Reacquire if logind restarted underneath us.
-            let fd = manager(connection)
-                .await?
-                .call("Inhibit", &(WHAT, WHO, WHY, "block"))
-                .await
-                .context("enable Keep awake through systemd-logind")?;
-            *inhibitor = Some(fd);
+            // Without an answer there is no FD, so that nothing is inhibited either.
+            let logind = manager(connection).await?;
+            let fd = logind.call("Inhibit", &(WHAT, WHO, WHY, "block")).await;
+            *inhibitor = Some(fd.map_err(|error| refused_by_logind(error, "Inhibit"))?);
         }
     } else {
         *inhibitor = None;
@@ -92,8 +91,23 @@ async fn set_connected(
 #[cfg(test)]
 mod tests {
     use super::{read_state, set_connected};
-    use crate::sleep::lock_tests::{SessionState, fake_logind};
+    use crate::sleep::lock_tests::{SessionState, WORDS, fake_logind};
+    use bar_api::power::sleep::NotBegun;
+    use shelllist_daemon_core::socket::Refused;
+    use shelllist_daemon_tokio::frames::refusal;
     use std::sync::{Arc, atomic::Ordering};
+
+    #[tokio::test]
+    async fn a_clear_no_of_logind_is_said_in_a_word() {
+        for (name, word) in WORDS {
+            let state = SessionState::saying_no(name);
+            let (_server, client) = fake_logind(Arc::new(state)).await;
+            let mut fd = None;
+            let error = set_connected(&client, &mut fd, true).await.unwrap_err();
+            assert!(fd.is_none());
+            assert_eq!(refusal::<NotBegun>(error), Refused::Said(word), "{name}");
+        }
+    }
 
     #[tokio::test]
     async fn lost_inhibitor_is_reacquired_and_release_does_not_need_telemetry() {
