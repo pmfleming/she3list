@@ -3,20 +3,20 @@
 The daemon owns connection identity, URL validation, fallback rotation and launch
 policy. It never opens a browser or chooses/focuses a workspace.
 
-## Commands (`nm-api` v1, additive)
+## Methods
 
-1. `network.portalPrepare`: `{mode: "manual" | "automatic", fallback: false,
-   connect_request_id?: string}` → `data.portal` with `decision: "launch"` and
-   `intent: {launch_id, episode, url, reason, expires_at_ms}`. The intent expires
+1. `network.portalPrepare`, with the mode `Manual` or `Automatic`, for the second the
+   `connect_request_id`, and `fallback` → `Launch` with a `PortalIntent`: `launch_id`,
+   `episode`, `url`, `reason` and `expires_at_ms`. The intent expires
    after 10 seconds. Already attempted automatic episodes return
-   `{decision: "suppressed", intent: null}`. Overlapping outstanding intents fail
-   busy (no queue). Unknown input fields are rejected.
-2. `network.portalClaim`: `{launch_id}` → `data.portal.intent`. Re-reads current
+   `Suppressed` and no intent. Overlapping outstanding intents are refused with
+   `Busy` (no queue).
+2. `network.portalClaim`, with the `launch_id` → the intent. Re-reads current
    NetworkManager state and claims exactly once, for the preparing transport
    owner, before any browser/focus effect. Expired, changed/resolved automatic
    connections, wrong owners and repeated claims fail closed.
-3. `network.portalComplete`: `{launch_id, outcome: "opened" | "failed" |
-   "uncertain"}` → `data.portal.{launch_id,outcome}`. `failed` means no launch
+3. `network.portalComplete`, with the `launch_id` and the outcome `Opened`, `Failed` or
+   `Uncertain` → the same two. `Failed` means no launch
    effect occurred. A process crash or lost response is **uncertain**, not failed.
    Identical completion acknowledgements are idempotent; conflicting ones fail.
 

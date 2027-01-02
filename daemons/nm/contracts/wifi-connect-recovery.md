@@ -1,37 +1,35 @@
 # Owned Wi-Fi connection outcome recovery
 
-`wifi.connect` events and owned `operation.status` replies share a producer-native
-`operation_revision`. It is a positive integer within one accepted request and
-transport owner, not a producer epoch, collection watermark, sample sequence or
+The states of `wifi.connect` and the answers of `operation.status` to their owner share
+a `revision` of the daemon. It is a positive number within one accepted request and
+connection, not a producer epoch, collection watermark, sample sequence or
 cross-stream ordering clock. A new connection/owner must forget the old cursor.
 
-- Registration starts at revision 1, with no progress event yet.
-- Each stored connect progress observation advances the revision. The emitted
-  event is exactly that stored observation, including its top-level revision.
-- Terminal publication advances the revision, stores the event before delivery,
+- Registration starts at revision 1, with the step `Accepted`.
+- Each stored connect progress observation advances the revision. The state that is told
+  is exactly that stored observation, including its revision.
+- Terminal publication advances the revision, stores the state before delivery,
   and is immutable. Running/finished status reads atomically observe the task and
   retained outcome using the same lock order as publication and teardown.
-- Known status replies carry `operation_revision`; non-null nested `event` carries
-  the same value. A running revision-1 reply may have a null event. Finished
-  replies contain `succeeded`, `failed` or `cancelled`, never progress.
+- A known status is `Running { revision, last, .. }` or `Finished { revision, outcome }`.
+  A connect that runs always has `last`, and `last` and `outcome` carry the same
+  revision. An `outcome` is `Connected`, `Failed` or `Cancelled`, never progress.
 - Cancellation-requested/timed-out flags are control observations, not completion
   evidence or new lifecycle events. Cancellation intent is monotone. A read
   captured before Cancel cannot revoke it. Accepted task/admission lifetime still
   belongs to the worker until acknowledgement/unwind.
 - Outcomes are owner-filtered, limited to 256 terminal records retained for five
   minutes, not durable. Foreign IDs, expired/evicted records and retired owners
-  return `unknown` without private event/revision content. Even if teardown still
+  return `Unknown` without private state or revision. Even if teardown still
   holds admission, retention loss cannot resurrect running or authorize a fresh
   cancellation against an already completed link.
 - Terminal data is not retained indefinitely to support progress publication:
   progress/duplicate terminal publication after evidence expiry is suppressed.
 
-The frontend accepts only safe positive integer revisions, rejects mismatched
-request/stream/event/status shapes and ignores duplicate/older observations.
-Missing native revisions require a matching producer; accepted work stays
-unconfirmed and is not replayed. The request/owner/generation fence supplies
-identity across reconnect; revisions alone never establish identity. Revision
-exhaustion is rejected by the consumer, not converted into success.
+The frontend ignores duplicate/older observations. Both ends are one build, so there is
+no status without a revision and none of another shape. Accepted work that was not
+confirmed stays unconfirmed and is not replayed. The request and its connection
+supply identity; revisions alone never establish identity.
 
 One status read may be outstanding per active connection operation. The existing
 15-second poll and 10-second reply deadline remain. Completed read failures allow
@@ -43,11 +41,8 @@ pending read; Cancel remains available and still requires terminal evidence.
 
 Recovery reads never connect, answer/reopen a credential prompt, infer operation
 success from link/connectivity state, or reconstruct missed health feedback. The
-independent network collection chain and secret observers are unchanged. D-Bus
-and the retained bridge remain supported; the socket flag stays opt-in.
+independent network collection chain and secret observers are unchanged.
 
-Evidence: private runtime/socket tests in `src/daemon_runtime.rs` and
-`src/daemon/socket/tests.rs`, plus the ignored native probe's collection and
-quiet-terminal subcases. Frontend acceptance and remaining rows are recorded in
-`shelllist/tests/networking-recovery-qualification.md` in the matching family.
+Evidence: the tests of the runtime in `src/daemon_runtime/`, and those over a real
+socket in `src/daemon/session_tests/`.
 Other NM operation kinds do not gain retained terminal outcomes from this change.

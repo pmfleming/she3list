@@ -46,8 +46,8 @@ After saving, nm-daemon synchronously reconciles the firewall before **and** aft
 resolver reapply. Off therefore closes supported traffic even if resolver reapply
 fails; On does not open it while the applied policy is still Off. Both layers are
 attempted even when one fails. A missing system companion, nft failure, or resolver
-failure returns the existing partial-update error with `profile_saved=true` and
-`live_applied=false`, not a success. Repair the service/configuration and retry the
+failure returns the refusal `SavedNotApplied`: the profile is saved and the active
+connection goes on without it. It is not a success. Repair the service/configuration and retry the
 toggle; reconnecting alone cannot repair a missing firewall companion. Saved policy
 is deliberately not rolled back. The `casting_enabled` field remains a **saved
 preference**, not a live firewall-health indicator.

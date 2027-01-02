@@ -184,8 +184,9 @@ and proves DeleteSecrets cancels prompts without waiting on the confirmation loc
   its band field on the current profile; it no longer replays whole checkpoints
   that could restore obsolete passwords or overwrite unrelated edits. Recovery
   refuses a competing band change and does not reconnect a different profile.
-- Qrca delegates to `nm-daemon client` and `wifi.qr.connect`, with credentials on
-  stdin, not argv. It waits for the matching terminal event, handles early replies
+- Qrca delegated to `nm-daemon client` and `wifi.qr.connect`, with credentials on
+  stdin, not argv. That command is gone since the daemon speaks over its binary
+  socket, so Qrca needs a caller of `nm-api` before the two are deployed together. It waits for the matching terminal event, handles early replies
   and transport loss without replay, and has no independent profile writer.
 - Private-bus confirmation tests cover owner replacement, deletion, cancellation,
   staged edits, permission/auth requirements, policy changes, activation failure,
