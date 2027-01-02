@@ -12,8 +12,8 @@ use shelllist_daemon_core::persistence::{
 };
 use store::{
     Broken, Copies, FileHealth, Namespace, NotDone, Overflow, ReadError, Ready, Registration,
-    Request, Row, Statement, Store, StoreConfig, TableLimit, Unavailable, Waiting, Why, WriteError,
-    Written,
+    Request, Row, SetAsideLog, Statement, Store, StoreConfig, TableLimit, Unavailable, Waiting,
+    Why, WriteError, Written,
 };
 use tokio::sync::watch;
 
@@ -31,8 +31,7 @@ const LAST_CHANGES_LOST: &str = "the last changes are lost: their log, the file 
                                  database; everything older is there";
 /// What is said of each log that the store has set aside, for as long as it is there.
 const FOREIGN_LOG: &str = "a log that does not belong to this state of the database was set aside \
-                           and not read; what is in it is not in the database, and nobody deletes \
-                           it by itself";
+                           and not read; what is in it is not in the database";
 
 /// What the person chose. A released migration is never edited: add another. The first one
 /// was rewritten, when the list of programs went out of it and when the fields became columns,
@@ -307,7 +306,7 @@ impl Storage {
         let before = logs();
         let done = namespace.recover(about, request).await;
         for log in logs().iter().filter(|log| !before.contains(log)) {
-            tracing::warn!(log = %log.display(), "{FOREIGN_LOG}");
+            tracing::warn!("{}", remark(log));
         }
         done
     }
@@ -430,14 +429,32 @@ fn last_recovery(file: &FileHealth) -> Option<Recovery> {
 /// What there is to say of a database that is in use: nothing, as a rule.
 fn remarks(file: &FileHealth) -> String {
     let lost = file.without_log.then(|| LAST_CHANGES_LOST.to_owned());
-    let foreign = file
-        .foreign_logs
-        .iter()
-        .map(|log| format!("{FOREIGN_LOG}: {}", log.display()));
     lost.into_iter()
-        .chain(foreign)
+        .chain(file.foreign_logs.iter().map(remark))
         .collect::<Vec<_>>()
         .join("; ")
+}
+
+fn remark(log: &SetAsideLog) -> String {
+    let (path, until) = (log.path.display(), day(log.until_ms));
+    format!("{FOREIGN_LOG}; it is kept as {path} until {until} (UTC) and then deleted")
+}
+
+/// The day of a time in Unix milliseconds, in the calendar that everybody uses.
+fn day(at_ms: i64) -> String {
+    // Years that begin in March, so that the day that is not in every year is their last.
+    let days = at_ms.div_euclid(24 * 60 * 60 * 1000) + 719_468;
+    let (era, day) = (days.div_euclid(146_097), days.rem_euclid(146_097));
+    let year = (day - day / 1460 + day / 36_524 - day / 146_096) / 365;
+    let day = day - (365 * year + year / 4 - year / 100);
+    let month = (5 * day + 2) / 153;
+    let day = day - (153 * month + 2) / 5 + 1;
+    let (month, next) = if month < 10 {
+        (month + 3, 0)
+    } else {
+        (month - 9, 1)
+    };
+    format!("{:04}-{month:02}-{day:02}", era * 400 + year + next)
 }
 
 /// Whether it is only being opened, or checked and then opened: nothing to tell anybody
@@ -486,6 +503,28 @@ fn offer(request: Request) -> Option<Choice> {
         Request::StartEmpty => Some(Choice::StartEmpty),
         Request::TryAgain => Some(Choice::TryAgain),
         Request::DeleteAndStartEmpty => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::day;
+
+    #[test]
+    fn a_time_is_told_as_its_day() {
+        const DAY: i64 = 24 * 60 * 60 * 1000;
+        for (at_ms, told) in [
+            (0, "1970-01-01"),
+            (-1, "1969-12-31"),
+            (951_782_400_000 - 1, "2000-02-28"),
+            (951_782_400_000, "2000-02-29"),
+            (951_782_400_000 + DAY, "2000-03-01"),
+            (1_798_761_599_999, "2026-12-31"),
+            (1_798_761_600_000, "2027-01-01"),
+            (4_107_542_400_000, "2100-03-01"),
+        ] {
+            assert_eq!(day(at_ms), told);
+        }
     }
 }
 

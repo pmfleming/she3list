@@ -208,7 +208,8 @@ or for good if the database is deleted. The store never looks inside, so the dae
 - They are in no snapshot. After a restore, a row can name a file that is gone: treat that
   entry as lost.
 - To wipe, delete the rows and then every file in the directory, and everything that
-  `health().set_aside` lists: a damaged database that was kept aside. The files are gone then.
+  `health().set_aside` lists: a damaged database that was kept aside, and logs that were not its
+  own. The files are gone then.
   What was in rows stays in unused parts of the database until something is written over it;
   see "A wipe" in [DECISIONS.md](DECISIONS.md#a-namespace-without-copies).
 
@@ -331,10 +332,12 @@ It never repairs a database, and never replaces one unasked, except as just said
 files stay beside the new one until somebody removes them:
 `she3list.<namespace>.db.unreadable-<time>`, and with the same beginning its log,
 `...-wal`. To look at one, copy both and open the copy; the last transactions may be in the
-log only. It deletes one thing on its own: what a namespace may not keep, which is snapshots
-for all but the default setting, and with `Copies::Never` the rejected files too. A log that
-lay beside a database and was not its own, `she3list.<namespace>.db.foreign-<time>-wal`, it never
-deletes: `FileHealth::foreign_logs` has the names.
+log only. It deletes two things on its own. One is what a namespace may not keep, which is
+snapshots for all but the default setting, and with `Copies::Never` the rejected files too. The
+other is a log that lay beside a database and was not its own, seven days after it was set aside as
+`she3list.<namespace>.db.foreign-<time>-wal`. `FileHealth::foreign_logs` has the names, and until
+when each is there. They go at once when somebody chooses to delete the database, and with
+`Copies::Never` whenever the database that they lay beside does.
 
 If the engine crashes on the file every time, nobody can tell whether the file is damaged.
 The health calls that `Unclear`. It is never given up without a person, whatever `copies`

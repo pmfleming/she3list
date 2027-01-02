@@ -28,8 +28,8 @@ use std::{
 use store_logic::{
     lifecycle::Waiting,
     recovery::{
-        About, Action, Begun, Check, Chosen, Damage, EngineRule, MainFile, Request, Session,
-        choice_now, deletes, deletes_now, engine_rule, is_over, on_damage, open_action,
+        About, Action, Begun, Check, Chosen, Copies, Damage, EngineRule, MainFile, Request,
+        Session, choice_now, deletes, deletes_now, engine_rule, is_over, on_damage, open_action,
     },
     snapshot::{Choice, Snapshot, Verdict, choose},
 };
@@ -566,7 +566,11 @@ enum LogBeside {
     Fits,
     /// That of another one, which was there before, or one that somebody has put
     /// there. The engine would read it into this one, and put old pages over new ones.
-    Strange(&'static str),
+    Strange {
+        why: &'static str,
+        /// The database that it belonged to is known to be gone.
+        gone: bool,
+    },
     /// Its own one is not there, and nobody has written down that it was empty.
     Missing,
 }
@@ -590,31 +594,37 @@ fn log_of(layout: &Layout, main: Mark) -> io::Result<LogBeside> {
     let same = opened == Some(main.identity) && !written_over;
     let log = log_beside(layout);
     let another = with.is_some_and(|with| Identity::of(&layout.log()).ok() != Some(with));
-    let given_up = given_up(layout)?;
+    let given_up = noted_logs(layout, GIVEN_UP)?;
+    let before = noted_logs(layout, BEFORE)?;
     let found = if same {
         written::look(layout, main)?
     } else {
         Found::Unknown
     };
+    let foreign = |log: Mark| LogBeside::Strange {
+        why: FOREIGN_LOG,
+        gone: before.contains(&log.identity),
+    };
     Ok(match log {
-        Some(log) if given_up.contains(&log.identity) => LogBeside::Strange(FOREIGN_LOG),
+        Some(log) if given_up.contains(&log.identity) => foreign(log),
         Some(log)
             if (opened.is_some_and(|opened| opened != main.identity)
                 && with.is_none_or(|with| with == log.identity))
                 || (written_over && asked_with == Some(log)) =>
         {
-            LogBeside::Strange(STRANGE_LOG)
+            LogBeside::Strange {
+                why: STRANGE_LOG,
+                gone: true,
+            }
         }
         // Somebody may have copied another one over it, and it is the same file.
-        Some(_) if found == Found::Other => LogBeside::Strange(FOREIGN_LOG),
-        Some(_) if same && another && emptied.is_none_or(|emptied| emptied == main) => {
-            LogBeside::Strange(FOREIGN_LOG)
+        Some(log) if found == Found::Other => foreign(log),
+        Some(log) if same && another && emptied.is_none_or(|emptied| emptied == main) => {
+            foreign(log)
         }
         // There was nothing in it when the store closed it. But if the power failed then, the
         // log may be back as it was before.
-        Some(_) if same && emptied == Some(main) && found != Found::Whole => {
-            LogBeside::Strange(FOREIGN_LOG)
-        }
+        Some(log) if same && emptied == Some(main) && found != Found::Whole => foreign(log),
         None if found == Found::Lost => LogBeside::Missing,
         None if found == Found::Empty => LogBeside::Fits,
         None if same && another && emptied.is_none() => LogBeside::Missing,
@@ -622,19 +632,32 @@ fn log_of(layout: &Layout, main: Mark) -> io::Result<LogBeside> {
     })
 }
 
-/// The logs without which the store has opened this database, or one before it.
-fn given_up(layout: &Layout) -> io::Result<Vec<Identity>> {
+/// The logs that `.engine` has under this name (`GIVEN_UP`, `BEFORE`).
+fn noted_logs(layout: &Layout, name: &str) -> io::Result<Vec<Identity>> {
     let known = files::read_record(&layout.engine())?;
-    let named = known.iter().filter(|(name, _)| name == GIVEN_UP);
+    let named = known.iter().filter(|(known, _)| known == name);
     Ok(named.filter_map(|(_, log)| log.parse().ok()).collect())
 }
 
-/// Whether the log beside the database, or where that was, is known not to be the one that
-/// the store has written. Who deletes the database must not delete that one with it.
-fn has_foreign_log(layout: &Layout) -> io::Result<bool> {
-    let with = files::read_line::<Identity>(&layout.engine(), "log")?;
-    let log = log_beside(layout).map(|log| log.identity);
-    Ok(log.is_some() && with.is_some() && log != with)
+/// Take a log away that is not read, so that the database can be looked at by itself.
+///
+/// It is set aside. It is deleted if somebody has heard of this very log and has chosen to
+/// delete, and then the earlier ones go too, or if it belonged to a database that is gone and
+/// of which nothing may be kept.
+fn take_log_away(layout: &Layout, gone: bool, choice: Option<Chose>) -> io::Result<()> {
+    let main = &layout.main();
+    let asked_about = files::read_line::<Mark>(&layout.asked(), "log")?;
+    let heard = asked_about.is_some() && asked_about == log_beside(layout);
+    if heard
+        && choice
+            .is_some_and(|choice| choice.deletes && choice.answers == Some(Diagnosis::ForeignLog))
+    {
+        files::delete_foreign_logs(layout)?;
+    } else if !(gone && layout.copies == Copies::Never) {
+        return files::part(main);
+    }
+    tracing::warn!("a log that is not the one of the database is deleted");
+    files::delete_beside(main)
 }
 
 /// The database has everything, nothing is missing if its log is not there at the next
@@ -697,8 +720,10 @@ pub(crate) fn marked(layout: &Layout) -> bool {
 const UNFINISHED: &str = "a writer was killed; waiting until a process that has the database \
                           open has cleaned up after it";
 const READING: &str = "waiting until nobody reads the database";
-/// The name of a line in `.engine`, one for each of them.
+/// The names of lines in `.engine`, one for each of them: the logs without which the store has
+/// opened this database or one before it, and those of the databases before this one.
 const GIVEN_UP: &str = "given_up";
+const BEFORE: &str = "before";
 const REPLACED: &str = "another file took the place of the database while it was being opened";
 const LOG_REPLACED: &str = "the log that the others have open was deleted or replaced";
 const STRANGE_LOG: &str = "another file was put in the place of the database, and the log of \
@@ -918,15 +943,17 @@ pub(crate) fn open(
         _ => Ok(LogBeside::Fits),
     };
     let mut log = look_beside()?;
-    if matches!(log, LogBeside::Strange(_)) && !matches!(chosen, Chosen::Nothing | Chosen::Keep) {
+    if let LogBeside::Strange { gone, .. } = log
+        && !matches!(chosen, Chosen::Nothing | Chosen::Keep)
+    {
         // Nobody has looked at this database without that log yet. It may be sound, and then
         // it stays, whatever was chosen. Its own log may be missing as well.
-        files::part(&main)?;
+        take_log_away(layout, gone, choice)?;
         config
             .faults
             .replace(Fault::LogAfterParting, &layout.log())?;
         log = look_beside()?;
-        if matches!(log, LogBeside::Strange(_)) {
+        if matches!(log, LogBeside::Strange { .. }) {
             // Somebody has put another one there meanwhile, and nobody has answered
             // for that.
             return Err(NotOpened::new(Waiting::Opening, REPLACED));
@@ -938,7 +965,7 @@ pub(crate) fn open(
     // store looks again by itself, it keeps asking.
     let heard = request == Some(Request::TryAgain) && wish.answers == Some(Diagnosis::MissingLog);
     let mut missing = matches!(log, LogBeside::Missing);
-    if let LogBeside::Strange(strange) = log {
+    if let LogBeside::Strange { why: strange, .. } = log {
         (check, diagnosis, why) = (Check::Unclear, Diagnosis::ForeignLog, strange.into());
     } else if let Some(unread) = meet_engine(layout, session, version)? {
         (check, diagnosis, why) = (Check::Unclear, Diagnosis::OtherEngine, unread);
@@ -1304,13 +1331,25 @@ fn settle_in(
     lines.extend(note.iter().map(|_| (written::NOTED, "1".into())));
     let named = BESIDE.into_iter().zip(beside);
     lines.extend(named.filter_map(|(name, file)| Some((name, file?.to_string()))));
-    let mut logs = given_up(layout)?;
+    let (mut given_up, mut before) = (noted_logs(layout, GIVEN_UP)?, noted_logs(layout, BEFORE)?);
+    let last = files::read_line::<Identity>(&layout.engine(), "log")?;
     if without_log {
-        logs.extend(files::read_line::<Identity>(&layout.engine(), "log")?);
-        // If this is not the first attempt, that one is the new log by now.
-        logs.retain(|log| Some(*log) != beside[0]);
+        given_up.extend(last);
     }
-    lines.extend(logs.iter().map(|log| (GIVEN_UP, log.to_string())));
+    if files::read_line(&layout.engine(), "file")?.is_some_and(|known: Identity| known != file) {
+        before.extend(given_up.iter().copied().chain(last));
+        before.sort();
+        before.dedup();
+        if layout.copies == Copies::Never {
+            // Before it is written down that this is another database.
+            files::delete_foreign_logs(layout)?;
+        }
+    }
+    for (name, logs) in [(GIVEN_UP, given_up), (BEFORE, before)] {
+        // If this is not the first attempt, the last one is the new log by now.
+        let logs = logs.iter().filter(|log| Some(**log) != beside[0]);
+        lines.extend(logs.map(|log| (name, log.to_string())));
+    }
     files::write_record(&layout.engine(), &lines)?;
     if !known {
         if let Some(note) = &note {
@@ -1496,10 +1535,8 @@ fn clear_the_place(
         return Err(EngineError::Other(REPLACED.into()));
     };
     if delete {
-        if has_foreign_log(layout)? {
-            files::part(main)?;
-        }
         files::delete_taken(main, stamp, contents_too, faults)?;
+        files::delete_foreign_logs(layout)?;
         for path in &report.record.moved_aside {
             files::remove_member(path)?;
         }
@@ -1559,7 +1596,6 @@ fn put_in_place(layout: &Layout, snapshot: &Path) -> Result<(), EngineError> {
 mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
-    use store_logic::recovery::Copies;
 
     fn layout(root: &Path) -> Layout {
         Layout {

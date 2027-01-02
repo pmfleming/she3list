@@ -183,8 +183,9 @@ details; `app/src/persistence.rs`, `app/src/service/persistence.rs` and
   the database is sound. Where the daemon answers for the person, the answer to this one is
   `TryAgain`, and never an empty start. Whether the changes are really lost is in
   `FileHealth::without_log`, and not in the answer: the log may be back by then.
-* **A log that is not the one of the database** is never read or deleted. `FileHealth::foreign_logs`
-  has the names, and `detail` should say them, also when the state is `Ready`.
+* **A log that is not the one of the database** is never read. It is set aside for seven days.
+  `FileHealth::foreign_logs` has the names and the times, and `detail` should say them, also when
+  the state is `Ready`. A daemon that wipes deletes them: they are in `health().set_aside`.
 * **`EXPLAIN` is refused** by the store. A test of query plans opens a copy of the schema
   with `turso` as a development dependency.
 * **The unoptimised engine is too slow** for the store's time limits. Run the tests with

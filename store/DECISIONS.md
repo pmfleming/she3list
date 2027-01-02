@@ -284,11 +284,20 @@ it checks the file, or while it replaces it. This is what the store does about i
   neither and asks. If the person then chooses anything but to try again, only the log is set
   aside, and the file is checked by itself. A log that the store does not know came with the
   file, and is read.
-- **A foreign log is kept, always.** It is renamed to `she3list.<namespace>.db.foreign-<time>-wal`,
-  a name that nothing opens, and the store deletes none, with `Copies::Never` neither: what is in it
-  may be nowhere else, and who chose an empty start has chosen it for the database. Also if that is
-  deleted in the same recovery. `FileHealth::foreign_logs` names them, and `set_aside` does too, so
-  whoever wipes deletes them with the rest. How long they stay has not been decided.
+- **A foreign log is kept for seven days.** Decided by the owner on 2 January 2027. It is renamed to
+  `she3list.<namespace>.db.foreign-<time>-wal`, a name that nothing opens, because what is in it may
+  be nowhere else. The store deletes it seven days after that time, by the clock of the computer,
+  at a start, while the database is open and while a question about it is. `FileHealth::foreign_logs`
+  says where each lies and until when, and `set_aside` has the names too. What the engine keeps beside a
+  log (`-shm`, `-tshm`) is made from it and holds nothing else, so that is deleted at once.
+- **Who deletes, deletes all of it.** Decided by the owner on the same day. If a person chooses to
+  delete the database, every log that was set aside for it goes in the same act. If the question was
+  about the log itself, that log and the earlier ones are deleted and the database stays if it is sound. A log
+  that came after the question is set aside, because nobody has answered for that. A service that wipes
+  deletes what `set_aside` lists. And with `Copies::Never` nothing that was set aside outlives its
+  database: the logs go when that is deleted, and when another file has taken its place. The store knows
+  whose log it is by the log that it has written beside each database (`before` in `.engine`); one that it has
+  never seen counts as one of the present database, and goes after seven days at the latest.
 - **A log without which the store has gone on is never read again.** `.engine` keeps which one it was
   (`given_up`). If it comes back, the database has been written since, and the log would put old pages
   over new ones, so it is foreign, also if the database looks as if the two had been put back together.
@@ -418,7 +427,7 @@ is what each of them promises:
 | `DeleteAndStartEmpty` | refused | refused | refused | deletes the old file, and what this recovery had already moved aside |
 | `RestoreSnapshot` | if there is a good one | only if there is a good one from before | the same | the same |
 | `TryAgain` | looks, and replaces nothing that is there | the same | the same | the same |
-| A log beside it that is not its own | is set aside and never deleted | the same | the same | the same |
+| A log beside it that is not its own | is set aside for seven days | the same | the same, but not longer than the database | is set aside for seven days, or deleted with `DeleteAndStartEmpty` |
 | For | preferences, and all that is not listed on the right | data that can be lost but may be worth a look | data that can be lost: the usage figures of applications | the clipboard's history |
 
 - **`AskEachTime` decides nothing in advance.** No look at the file, no restart, and no
@@ -451,7 +460,7 @@ long ones (`canary_deleted_contents_stay_in_the_file`). Only a new file is rid o
 owner decided on 31 December 2026 that deleting one entry of the clipboard need not go that
 far, and that "Wipe everything" starts a new file. The store has no operation for that yet:
 a new file is made only for a database that cannot be opened. And a damaged database that was
-kept aside still holds the text: whoever wipes has to delete the files in
+kept aside still holds the text, and so does a log that was: whoever wipes has to delete the files in
 `health().set_aside` too. The store never opens them again, so the service may.
 
 **Large contents.** `Registration::with_contents()` gives a namespace a private directory
@@ -852,7 +861,8 @@ log is emptied.
 - **Import.** Nothing is carried over from the earlier daemons (decided by the owner on 31
   December 2026). The crate never touches their files.
 - **Deleting rejected files.** They pile up until somebody removes them;
-  `health().set_aside` lists them. The exception is a namespace that may keep nothing.
+  `health().set_aside` lists them. The exceptions are a namespace that may keep nothing, and
+  logs, which go after seven days.
 - **The program that copies every namespace into one file.** Wanted if Turso becomes
   reliable there; not now.
 

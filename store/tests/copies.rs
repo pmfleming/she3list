@@ -23,6 +23,7 @@ const REQUESTS: [Request; 4] = [
     Request::TryAgain,
 ];
 const SECRET: &str = "a password that was copied";
+const NOTHING: [PathBuf; 0] = [];
 
 fn alpha(copies: Copies) -> Vec<Registration> {
     vec![notes("alpha", Overflow::Refuse).copies(copies)]
@@ -1671,12 +1672,16 @@ async fn the_log_of_another_database_is_not_read() {
                         std::fs::remove_file(&log).unwrap();
                     }
                     Some(request) => {
+                        let index = PathBuf::from(format!("{}-shm", main.display()));
+                        std::fs::write(index, INDEX).unwrap();
                         let done = answer(&store, "alpha", found.found_ms, request).await;
                         assert_eq!(done, Ok(()), "{case}");
-                        // It was theirs, so the store keeps it, also where it keeps no database.
+                        // Where an empty start deletes the database, it deletes the log too.
                         let kept = holding(root.path(), SECRET);
-                        assert_eq!(kept.len(), 1, "{case}: {kept:?}");
-                        assert_eq!(store.health().files[0].foreign_logs, kept, "{case}");
+                        let keeps = usize::from(copies != Copies::Never);
+                        assert_eq!(kept.len(), keeps, "{case}: {kept:?}");
+                        assert_eq!(foreign_logs(&store), kept, "{case}");
+                        assert_eq!(holding(root.path(), INDEX), NOTHING, "{case}");
                     }
                 }
                 let handle = ready(&store, "alpha").await;
@@ -2076,12 +2081,21 @@ async fn one_a_directory_in_the_way_is_left_alone(copies: Copies, side: &'static
     }
 }
 
+/// What the engine keeps beside a log holds nothing that is not in that.
+const INDEX: &str = "what the engine has made for that log";
+
+/// Where the logs are that the store has set aside.
+fn foreign_logs(store: &Store) -> Vec<PathBuf> {
+    let logs = store.health().files.remove(0).foreign_logs;
+    logs.into_iter().map(|log| log.path).collect()
+}
+
 /// The log is moved away after a kill, somebody goes on without it, and then it comes back.
 /// By now it belongs to an earlier state of the database. It is not read, and as it holds
-/// what is nowhere else, it is never deleted either: it gets another name, whatever may be
-/// kept of a database, and whatever becomes of that later.
+/// what is nowhere else, it gets another name, and stays when a database is set aside later.
+/// But who chooses to delete deletes it too, at once or with the next database.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_log_that_comes_back_too_late_is_neither_read_nor_deleted() {
+async fn a_log_that_comes_back_too_late_is_not_read_and_kept_until_somebody_deletes() {
     for (copies, answer_with) in [
         (Copies::Snapshots, Request::StartEmpty),
         (Copies::OnlyDamaged, Request::StartEmpty),
@@ -2098,6 +2112,7 @@ async fn a_log_that_comes_back_too_late_is_neither_read_nor_deleted() {
             (true, false, true),
         ] {
             let case = format!("{copies:?} {answer_with:?} {writes} {killed_again} {touched}");
+            let deletes = copies == Copies::Never || answer_with == Request::DeleteAndStartEmpty;
             let root = tempfile::tempdir().unwrap();
             killed(root.path(), copies).await;
             let main = main_file(root.path());
@@ -2144,29 +2159,45 @@ async fn a_log_that_comes_back_too_late_is_neither_read_nor_deleted() {
             assert_eq!(bodies(&handle, "alpha").await, there, "{case}");
             assert_eq!(store.health().last_recovery, None, "{case}");
             let kept = holding(root.path(), SECRET);
-            assert_eq!(kept.len(), 1, "{case}: {kept:?}");
-            assert!(std::fs::read(&kept[0]).unwrap() == old, "{case}");
+            assert_eq!(kept.len(), usize::from(!deletes), "{case}: {kept:?}");
+            if let Some(kept) = kept.first() {
+                assert!(std::fs::read(kept).unwrap() == old, "{case}");
+            }
             assert_eq!(store.health().set_aside, kept, "{case}");
-            assert_eq!(store.health().files[0].foreign_logs, kept, "{case}");
+            assert_eq!(foreign_logs(&store), kept, "{case}");
             assert!(store.shutdown(SOON).await);
+            if deletes {
+                continue;
+            }
 
-            // Nor at the next start, nor with a database that is replaced.
+            // It is there at the next start too, and when a database is replaced that is kept.
+            let asks = matches!(copies, Copies::Snapshots | Copies::AskEachTime);
             damage_file(&main).unwrap();
             let store = start(root.path(), alpha(copies));
-            if matches!(copies, Copies::Snapshots | Copies::AskEachTime) {
+            if asks {
                 choose(&store, "alpha", answer_with).await;
             }
             ready(&store, "alpha").await;
             assert!(store.health().last_recovery.is_some(), "{case}");
             assert_eq!(holding(root.path(), SECRET), kept, "{case}");
+            assert!(store.shutdown(SOON).await);
+
+            // And not any more when somebody chooses to delete.
+            if copies == Copies::AskEachTime {
+                damage_file(&main).unwrap();
+                let store = start(root.path(), alpha(copies));
+                choose(&store, "alpha", Request::DeleteAndStartEmpty).await;
+                assert_eq!(holding(root.path(), SECRET), NOTHING, "{case}");
+                assert_eq!(foreign_logs(&store), NOTHING, "{case}");
+            }
         }
     }
 }
 
 /// The same when the database beside it is damaged or gone by then, and begins empty with or
-/// without a question. Whoever may keep nothing of the database deletes that, and not the log.
+/// without a question. Where the database is deleted, nothing that was in the log is left.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_foreign_log_is_not_deleted_with_the_database() {
+async fn a_foreign_log_is_deleted_with_the_database() {
     for (copies, wrong) in [Copies::Never, Copies::AskEachTime]
         .into_iter()
         .flat_map(|copies| ["damaged", "missing"].map(|wrong| (copies, wrong)))
@@ -2177,7 +2208,6 @@ async fn a_foreign_log_is_not_deleted_with_the_database() {
         let main = main_file(root.path());
         let away = root.path().join("away");
         std::fs::rename(log_of(&main), &away).unwrap();
-        let old = std::fs::read(&away).unwrap();
         let store = start(root.path(), alpha(copies));
         choose(&store, "alpha", Request::TryAgain).await;
         assert!(store.shutdown(SOON).await);
@@ -2206,9 +2236,101 @@ async fn a_foreign_log_is_not_deleted_with_the_database() {
         .await;
         let health = store.health();
         assert!(health.last_recovery.unwrap().deleted, "{case}");
-        let kept = &health.files[0].foreign_logs;
-        assert_eq!(kept.len(), 1, "{case}");
-        assert!(std::fs::read(&kept[0]).unwrap() == old, "{case}");
+        assert_eq!(holding(root.path(), SECRET), NOTHING, "{case}");
+        assert_eq!(foreign_logs(&store), NOTHING, "{case}");
+    }
+}
+
+/// What a log is called that was set aside so long ago.
+fn set_aside_before(main: &Path, age: Duration) -> PathBuf {
+    let now = std::time::SystemTime::now() - age;
+    let since = now.duration_since(std::time::UNIX_EPOCH).unwrap();
+    PathBuf::from(format!(
+        "{}.foreign-{}-wal",
+        main.display(),
+        since.as_millis()
+    ))
+}
+
+/// Where nothing may be kept, a log that was set aside goes with the database that it lay
+/// beside, whatever takes the place of that, and nobody is asked.
+#[tokio::test(flavor = "multi_thread")]
+async fn nothing_set_aside_outlives_a_database_that_may_not_be_kept() {
+    let copies = Copies::Never;
+    let theirs = a_backup(copies).await;
+    for wrong in ["damaged", "missing", "another one"] {
+        let root = tempfile::tempdir().unwrap();
+        let main = main_file(root.path());
+        with_secret(root.path(), copies).await;
+        let aside = set_aside_before(&main, Duration::from_secs(60));
+        std::fs::write(&aside, SECRET).unwrap();
+        let store = start(root.path(), alpha(copies));
+        ready(&store, "alpha").await;
+        assert_eq!(
+            foreign_logs(&store),
+            std::slice::from_ref(&aside),
+            "{wrong}"
+        );
+        assert!(store.shutdown(SOON).await);
+        match wrong {
+            "damaged" => damage_file(&main).unwrap(),
+            "missing" => std::fs::remove_file(&main).unwrap(),
+            _ => put(Some(Fault::ByDeletingAndCopying), &theirs, &main),
+        }
+        let store = start(root.path(), alpha(copies));
+        ready(&store, "alpha").await;
+        assert_eq!(holding(root.path(), SECRET), NOTHING, "{wrong}");
+    }
+}
+
+/// A log that was set aside stays for seven days. Then the store deletes it, at a start or
+/// while it runs or waits for an answer. Nothing else that has such a name goes.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_log_that_was_set_aside_goes_after_seven_days() {
+    const WEEK: Duration = Duration::from_secs(7 * 24 * 60 * 60);
+    let copies = Copies::Snapshots;
+    for sound in [true, false] {
+        let root = tempfile::tempdir().unwrap();
+        let main = main_file(root.path());
+        with_secret(root.path(), copies).await;
+        if !sound {
+            damage_file(&main).unwrap();
+        }
+        let named = |name: &str| PathBuf::from(format!("{}.foreign-{name}", main.display()));
+        let beta = root.path().join("she3list.beta.db");
+        let old = set_aside_before(&main, WEEK);
+        let soon = set_aside_before(&main, WEEK - Duration::from_secs(3));
+        let young = set_aside_before(&main, WEEK - Duration::from_secs(3600));
+        let index = named("1700000000000-shm");
+        let others = [
+            set_aside_before(&beta, WEEK * 2),
+            named("x-wal"),
+            named("1700000000000-wal.txt"),
+            named("-wal"),
+        ];
+        for path in [&old, &soon, &young, &index].into_iter().chain(&others) {
+            std::fs::write(path, "a log").unwrap();
+        }
+        let store = start(root.path(), alpha(copies));
+        if sound {
+            ready(&store, "alpha").await;
+        } else {
+            broken(&store, "alpha").await;
+        }
+        assert!(!old.exists() && !index.exists(), "{sound}");
+        assert!(soon.exists() && young.exists(), "{sound}");
+        until(&format!("{sound}: its time is over"), || !soon.exists()).await;
+        let left = store.health().files.remove(0).foreign_logs;
+        assert_eq!(left.len(), 1, "{sound}: {left:?}");
+        assert_eq!(left[0].path, young, "{sound}");
+        // The store says until when, and that is an hour from now.
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap();
+        let hour = left[0].until_ms - i64::try_from(now.as_millis()).unwrap();
+        assert!((3_500_000..=3_600_000).contains(&hour), "{sound}: {hour}");
+        assert!(young.exists(), "{sound}");
+        assert!(others.iter().all(|path| path.exists()), "{sound}");
     }
 }
 
@@ -2560,7 +2682,9 @@ async fn a_second_foreign_log_is_set_aside_as_well() {
         assert_eq!(store.health().last_recovery, None, "{copies:?}");
         assert!(std::fs::read(&main).unwrap() == before, "{copies:?}");
         ready(&store, "alpha").await;
-        let kept = &store.health().files[0].foreign_logs;
-        assert_eq!(kept.len(), 2, "{copies:?}: {kept:?}");
+        // The first is what he was asked about. Nobody has answered for the second.
+        let kept = foreign_logs(&store);
+        let keeps = if copies == Copies::Never { 1 } else { 2 };
+        assert_eq!(kept.len(), keeps, "{copies:?}: {kept:?}");
     }
 }

@@ -298,7 +298,7 @@ impl Shared {
         std::mem::replace(&mut *locked(&self.live), live)
     }
 
-    fn changed(&self) {
+    pub(crate) fn changed(&self) {
         self.changes
             .send_modify(|version| *version = version.wrapping_add(1));
     }

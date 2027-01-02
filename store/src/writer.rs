@@ -22,6 +22,7 @@ use crate::{
     written::LogNote,
 };
 use std::{
+    cell::Cell,
     panic::{AssertUnwindSafe, catch_unwind},
     path::PathBuf,
     sync::{Arc, OnceLock, mpsc},
@@ -47,6 +48,8 @@ const DYING: Duration = Duration::from_secs(1);
 /// How often the pause between two attempts to open an unclear file doubles.
 /// Each of them reads the whole file.
 const DOUBLINGS: u32 = 5;
+/// The longest time between two looks for logs that were set aside.
+const EXPIRY: Duration = Duration::from_secs(60 * 60);
 
 /// What is said of a file that is no longer the one that was opened.
 const REPLACED: &str = "the database file was deleted or replaced";
@@ -163,6 +166,8 @@ pub(crate) struct Writer {
     /// Where the same is written down, and how the log ends.
     note: Option<LogNote>,
     false_alarms: u32,
+    /// When to look for logs that were set aside and whose time is over.
+    next_expiry: Cell<Instant>,
     /// How long to wait for the owner's lock of a file of its own.
     patience: Duration,
 }
@@ -194,6 +199,7 @@ impl Writer {
             emptied: None,
             note: None,
             false_alarms: 0,
+            next_expiry: Cell::new(Instant::now()),
             patience: DYING,
         }
     }
@@ -342,12 +348,37 @@ impl Writer {
         });
         self.tries = self.tries.saturating_add(1);
         let main = shared.layout.main();
-        shared.await_choice(until, || Mark::of(&main) != finding.mark);
+        shared.await_choice(until, || {
+            self.expire();
+            Mark::of(&main) != finding.mark
+        });
         let tried_again =
             shared.inner().asked.as_ref().map(|asked| asked.request) == Some(Request::TryAgain);
         if tried_again || Mark::of(&main) != finding.mark {
             (self.tries, self.false_alarms) = (0, 0);
         }
+    }
+
+    /// Delete the logs that were set aside and whose time is over: at the start, and then
+    /// when that of the next one is, whether the database is open or a question about it.
+    fn expire(&self) {
+        let (now, clock) = (Instant::now(), files::now_ms());
+        if now < self.next_expiry.get() {
+            return;
+        }
+        let found = files::expire_foreign_logs(&self.shared.layout, clock);
+        let (deleted, next) = found.unwrap_or_else(|error| {
+            tracing::warn!(%error, "the logs that were set aside cannot be looked at");
+            (false, None)
+        });
+        if deleted {
+            // Who shows where they lie looks again.
+            self.shared.changed();
+        }
+        let left = next.map_or(EXPIRY, |until| {
+            Duration::from_millis(u64::try_from(until - clock).unwrap_or_default())
+        });
+        self.next_expiry.set(now + left.min(EXPIRY));
     }
 
     /// When the newest good snapshot was taken, and how many are no use.
@@ -452,6 +483,7 @@ impl Writer {
             None => session::enter(config, &shared.layout)?,
             Some(name) => self.own_file(name)?,
         }
+        self.expire();
         // Without a question, the file was opened for him, and closed again
         // before his namespace could be used. Whatever is wrong with it now, he
         // has seen nothing of it. To look again is still what he wants.
@@ -673,6 +705,7 @@ impl Writer {
                 Err(error) => Leave::Reopen(error.to_string()),
             });
         }
+        self.expire();
         let limit = self.shared.config.busy_wait;
         let relieved = turns::relieve(connection, &self.shared.layout, limit);
         if let Some(leave) = Self::maintained(relieved) {

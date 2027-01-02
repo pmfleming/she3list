@@ -44,9 +44,19 @@ pub struct FileHealth {
     /// about it chose to try again. The changes that were only in there are lost. This is so
     /// until another database takes its place.
     pub without_log: bool,
-    /// Logs that lay beside it and were not its own. None of them was read, and the store
-    /// keeps them all, whatever `copies` says, because what is in them may be nowhere else.
-    pub foreign_logs: Vec<PathBuf>,
+    /// Logs that lay beside it and were not its own. None of them was read, and what is in
+    /// them may be nowhere else, so the store keeps each for seven days. All of them go
+    /// at once when somebody chooses to delete the database, and where nothing may be
+    /// kept ([`Copies::Never`]), with the database that they lay beside.
+    pub foreign_logs: Vec<SetAsideLog>,
+}
+
+/// A log that was set aside because it is not the one of the database.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SetAsideLog {
+    pub path: PathBuf,
+    /// When the store deletes it, in Unix milliseconds.
+    pub until_ms: i64,
 }
 
 /// The state of what this process uses. If every namespace has a file of its
@@ -68,8 +78,9 @@ pub struct StoreHealth {
     /// The latest recovery by any process, and what it lost.
     pub last_recovery: Option<RecoveryRecord>,
     /// Rejected files kept for inspection. The store does not delete them, except
-    /// for a namespace that may keep nothing ([`Copies::Never`]). There it still keeps
-    /// [`FileHealth::foreign_logs`].
+    /// for a namespace that may keep nothing ([`Copies::Never`]). Those of
+    /// [`FileHealth::foreign_logs`] are named here too, and go after seven days. Whoever
+    /// wipes deletes all of these.
     pub set_aside: Vec<PathBuf>,
     /// One for each file: one, or as many as there are namespaces.
     pub files: Vec<FileHealth>,
@@ -118,16 +129,16 @@ pub(crate) fn of(parts: &[Arc<Shared>]) -> StoreHealth {
         (_, Some(closed)) => closed.detail.clone(),
         (Some(first), None) => first.detail.clone(),
     };
+    let logs = files.iter().flat_map(|file| &file.foreign_logs);
     let mut set_aside: Vec<PathBuf> = parts
         .iter()
         .map(|part| &part.layout)
         .flat_map(|layout| {
             [layout.directory.clone(), layout.snapshots()]
                 .map(|place| files::set_aside_in(layout, &place).unwrap_or_default())
-                .into_iter()
-                .chain([files::parted(layout).unwrap_or_default()])
         })
         .flatten()
+        .chain(logs.map(|log| log.path.clone()))
         .collect();
     set_aside.sort();
     set_aside.dedup();

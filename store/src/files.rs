@@ -2,6 +2,7 @@
 use crate::{
     error::EngineError,
     faults::{Fault, Faults},
+    health::SetAsideLog,
 };
 use std::{
     fmt,
@@ -33,9 +34,12 @@ pub(crate) struct Layout {
 pub(crate) const SET_ASIDE: &str = ".unreadable-";
 
 /// Part of the name of a log that lay beside a database and was not its own. It never has the
-/// name of a log of anything that is there, so nothing reads it, and the store deletes none:
-/// what is in it may be nowhere else.
+/// name of a log of anything that is there, so nothing reads it. After it comes the time.
 const FOREIGN: &str = ".foreign-";
+const LOG: &str = SIDE_FILES[0];
+/// How long the store keeps such a log: what is in it may be nowhere else. Decided by the
+/// owner on 2 January 2027.
+const KEPT_ASIDE_MS: i64 = 7 * 24 * 60 * 60 * 1000;
 
 /// Beside a database while it is being moved aside: under which name.
 const MOVING: &str = ".moving";
@@ -222,7 +226,7 @@ pub(crate) fn entries(directory: &Path) -> io::Result<Vec<PathBuf>> {
 ///
 /// The device is left out. It can have another number after a restart of the
 /// machine.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct Identity {
     number: u64,
     /// In nanoseconds since 1970. 0 where the file system does not know it.
@@ -775,48 +779,88 @@ pub(crate) fn delete_taken(
     Ok(())
 }
 
-/// Move aside the log that lies beside a database and does not belong to it, and what the
-/// engine has made for that log.
+/// Move aside the log that lies beside a database and does not belong to it. What the engine
+/// has made for that log holds nothing that is not in there, and is deleted.
 pub(crate) fn part(main: &Path) -> io::Result<()> {
-    let name = |stamp: i64, suffix| beside(main, &format!("{FOREIGN}{stamp}{suffix}"));
+    let name = |stamp: i64| beside(main, &format!("{FOREIGN}{stamp}{LOG}"));
     let mut stamp = now_ms();
-    while !only_present(&SIDE_FILES.map(|suffix| name(stamp, suffix)))?.is_empty() {
+    while present(&name(stamp))? {
         stamp += 1;
     }
+    let log = name(stamp);
+    rename_new(&beside(main, LOG), &log)?;
+    tracing::warn!(log = %log.display(), "a log that is not the one of the database is set aside");
+    delete_beside(main)
+}
+
+/// Delete the log that lies beside a database, and what the engine has made for it.
+pub(crate) fn delete_beside(main: &Path) -> io::Result<()> {
     for suffix in SIDE_FILES {
-        let source = beside(main, suffix);
-        if present(&source)? {
-            rename_new(&source, &name(stamp, suffix))?;
-        }
+        remove_member(&beside(main, suffix))?;
     }
-    let log = name(stamp, SIDE_FILES[0]);
-    tracing::warn!(log = %log.display(), "a log that is not the one of the database is kept apart");
     main.parent().map_or(Ok(()), sync_directory)
 }
 
-/// What `part` has moved, now or earlier, and is still there.
-pub(crate) fn parted(layout: &Layout) -> io::Result<Vec<PathBuf>> {
+/// What an earlier version of `part` has moved as well, and when.
+fn parted(layout: &Layout) -> io::Result<Vec<(PathBuf, i64)>> {
     let main = beside(&layout.main(), FOREIGN);
-    let known = |path: &PathBuf| {
+    let known = |path: &Path| {
         let rest = path.to_str()?.strip_prefix(main.to_str()?)?;
         let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
-        (digits > 0 && SIDE_FILES.contains(&&rest[digits..])).then_some(())
+        let (stamp, suffix) = rest.split_at(digits);
+        SIDE_FILES.contains(&suffix).then_some(stamp)?.parse().ok()
     };
-    let mut found = entries(&layout.directory)?;
-    found.retain(|path| known(path).is_some());
+    let found = entries(&layout.directory)?.into_iter();
+    let mut found: Vec<_> = found
+        .filter_map(|path| known(&path).map(|stamp| (path, stamp)))
+        .collect();
     found.sort();
     Ok(found)
 }
 
-/// Of these only the logs.
-pub(crate) fn foreign_logs(layout: &Layout) -> io::Result<Vec<PathBuf>> {
-    let mut found = parted(layout)?;
-    found.retain(|path| {
-        path.as_os_str()
-            .as_encoded_bytes()
-            .ends_with(SIDE_FILES[0].as_bytes())
+/// The logs that `part` has moved, now or earlier, and that are still there.
+pub(crate) fn foreign_logs(layout: &Layout) -> io::Result<Vec<SetAsideLog>> {
+    let logs = parted(layout)?.into_iter().filter(|(path, _)| {
+        let name = path.as_os_str().as_encoded_bytes();
+        name.ends_with(LOG.as_bytes())
     });
-    Ok(found)
+    Ok(logs
+        .map(|(path, stamp)| SetAsideLog {
+            path,
+            until_ms: stamp.saturating_add(KEPT_ASIDE_MS),
+        })
+        .collect())
+}
+
+/// Delete every log that was set aside, with the database or the contents that somebody has
+/// chosen to delete.
+pub(crate) fn delete_foreign_logs(layout: &Layout) -> io::Result<()> {
+    let found = parted(layout)?;
+    for (path, _) in &found {
+        remove_member(path)?;
+        tracing::warn!(path = %path.display(), "what was set aside is deleted with its database");
+    }
+    if found.is_empty() {
+        return Ok(());
+    }
+    sync_directory(&layout.directory)
+}
+
+/// Delete the logs whose time is over. Say whether there were any, and when the time of the
+/// next one is over.
+pub(crate) fn expire_foreign_logs(layout: &Layout, now: i64) -> io::Result<(bool, Option<i64>)> {
+    let logs = foreign_logs(layout)?;
+    let mut deleted = false;
+    for (path, _) in parted(layout)? {
+        let log = logs.iter().find(|log| log.path == path);
+        if log.is_none_or(|log| log.until_ms <= now) {
+            remove_member(&path)?;
+            deleted = true;
+            tracing::info!(path = %path.display(), "a log that was set aside is deleted");
+        }
+    }
+    let left = logs.iter().map(|log| log.until_ms);
+    Ok((deleted, left.filter(|until| *until > now).min()))
 }
 
 /// What a move that was not finished has moved. Its name was free when it was
