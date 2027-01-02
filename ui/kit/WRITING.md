@@ -124,6 +124,31 @@ reason was kept back, is found by `frame::unsaid::nothing_unsaid`, which the tes
 panel ask after every step. Nothing finds a picture that is no field and comes as
 `Pictured::nothing()`, or a value that says something else than the picture shows. Read those.
 
+## Nothing is saved by a button
+
+Nothing is saved by a button: a value is saved when it is confirmed or left. What somebody has
+entered must never be lost.
+
+| What it is | When it is saved |
+|---|---|
+| a switch, an option that is pressed, the − and + of a number | At once, with the press. |
+| a value that is dragged | When the hand lets go. |
+| a number, a text, an address, and whatever the arrow keys have moved | With Enter, Tab or Shift Tab. |
+
+Esc gives the value up. So a page has no "Save", no "Apply" and no "Done", and no button that
+says it in other words.
+
+- **A button does something**: it locks, connects, plays or removes. It is named after that.
+- **A guard is no save button.** A question before something that is hard to take back, or a much
+  louder level that waits for Enter, stands only where that danger is.
+- **The fields of a question are one form.** They are not saved one by one: what the question is
+  about needs them all, as a code and a name are needed to pair. A question that would only store
+  them is a page with fields.
+
+One thing does not keep to this yet: whoever leaves an open field in another way, as by a press
+somewhere else, gets the old value back, and the status line says "Name unchanged" (EDIT-4 in
+[ENGINE.md](../kit-core/ENGINE.md)).
+
 ## The rules, and what holds them
 
 | Rule | What holds it |
@@ -141,6 +166,7 @@ panel ask after every step. Nothing finds a picture that is no field and comes a
 | A reason is made with `because!`. | The compiler, and Clippy for what the macro and the frame call. |
 | The reason is the panel's own, and a proper one. | `what_sleeps_in_a_scene_says_why` in `ui/gallery/tests/told.rs`. The tests of each panel ask the same after every step, with `frame::unsaid::nothing_unsaid`. |
 | A field that is on the screen is told of, with its reason, also if the panel draws it. | `nothing_unsaid`, after every step of a panel's tests |
+| Nothing is saved by a button: a value is saved when it is confirmed or left. | That Enter, Tab, a press on the value and the hand that lets go save it: the engine. That no button does: nothing. Read what the buttons are called, and what they do. |
 | A secret gives no letter away. | The compiler: a `Typed::Secret` holds a number. That a secret comes as one, `a_secret_note_gives_no_letter_away` in `ui/frame/tests/asleep.rs` asks of the frame, and nothing asks it of a picture of the panel's own. |
 | A sign on a row says what it is. | The compiler asks for the words, and a debug build stops if they are empty. |
 | What is told is what was put on, and nothing else, one for one and in all its parts. | `what_is_told_is_what_was_put_on` in `ui/gallery/tests/told.rs`, and `tree::apart` after every step of a panel's tests |
@@ -158,7 +184,7 @@ the tests read from [drawn.rs](src/drawn.rs). Nothing is kept there unless a tes
   the id of an element around it, and its own in its id.
 - **Two things with one name.** Who only hears them cannot tell them apart. What tells a row
   from another one of that name is in its `note`, and is told with its name. The buttons on it
-  name the thing: "Save Lisbon, Portugal". An option goes by what is chosen and its own name.
+  name the thing: "Remove Lisbon, Portugal". An option goes by what is chosen and its own name.
 - **A component inside another** is no part of it. A button on a row describes itself. A
   part is what the component draws by itself, such as the tick of a row.
 - **What reports presses does so while it sleeps.** What a press on it does is for the engine

@@ -190,7 +190,7 @@ The three-part widths of Calendar and Storage (853 and 1440) are not in the engi
 
 ## 14. Where the engine departs from `kit.js`
 
-Decided by the owner, the first four on 31 December 2026 and the next six on 1 January 2027. The last two follow from the tenth, and the owner is asked about them. `kit.js` still does the old thing in all twelve. `tests/departures.rs` plays each case.
+Decided by the owner, the first four on 31 December 2026, the next six on 1 January 2027 and the last two on 2 January 2027. `kit.js` still does the old thing in all twelve. `tests/departures.rs` plays each case.
 
 | Where | `kit.js` | The engine |
 |---|---|---|
