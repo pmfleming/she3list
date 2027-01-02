@@ -34,8 +34,9 @@ the same way there is no status or state of another shape, and none for another 
 stream than the one that was asked for. Duplicate/older observations are ignored. Accepted
 work that was not confirmed stays unconfirmed and is not replayed. The request and its
 connection supply identity across a reconnect: an operation belongs to the connection that
-began it and is cancelled when that ends, and a new connection that asks for an old request
-gets `Unknown`, for the status and for the stream. Revisions alone never establish identity.
+began it and is cancelled when that ends. A new connection that asks for the status of an old
+request gets `Unknown`, and one that asks for its stream is refused with
+`NoOperation::NotKnown`. Revisions alone never establish identity.
 Revision exhaustion is not converted into success: the last revision is for a terminal
 state, and a connect that would need it for progress is cancelled and has `Failed`.
 
