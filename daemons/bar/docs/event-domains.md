@@ -1,49 +1,29 @@
-# Bar event domains (architecture P5)
+# What the daemons tell, and when
 
-## Delivery and compatibility
+## How a state reaches its callers
 
-There is no shared all-domain event ring. `StateStore` keeps a source for each
-registered stream. Subscribers register only their requested sources, under the
-same snapshot lock used by commits, before receiving initial state. Duplicate
-stream names are deduplicated. Owner cancellation drops the forwarding JoinSet
-and all its domain receivers. A watch of the work areas holds the token of their demand, and lets
-go of it when it ends.
+`StateStore` in `bar-daemon-core` has the state of every stream, and no ring that they share. A watch
+is registered under the lock that every change needs, together with the reading of the state it
+begins with, so nothing falls between the two. A watch of the work areas or of the lights of the
+keyboard holds the token of their demand, and lets go of it when it ends.
 
-* Battery, power-sleep and hardware OSD retain bounded 128-entry broadcasts:
-  operation phases and hardware edges can matter. A lag signal names only that
-  receiver's stream.
-* The other streams are complete, replaceable state on watch channels. Slow
-  readers receive the latest state; skipped intermediate snapshots are measured
-  as **coalescing**, not an operation-history gap.
-* Watch cursors are internal `u64` revisions, not timestamps or JSON numbers.
-  Cross-domain ordering is intentionally unspecified. Each domain's initial
-  state precedes its changes.
+* Of the battery, of sleep and of the lights of the keyboard the last 128 states are kept for a slow
+  caller, because the steps themselves matter: the phases of an operation, a key that was pressed.
+  One that is slower than that hears how many it has missed, and then goes on.
+* The other streams are complete states where only the newest counts. A slow caller gets that one,
+  and a state between is no loss.
+* A state is written once for all who watch it, and not at all while nobody does.
+* There is no order between streams. Within one, the first state comes before its changes.
 
-The v2 event envelope is preserved. `bar.snapshot {}` returns only the serving
-process's owned domains. The
-additive `bar.snapshot {"streams":["battery.changed"]}` option returns the
-usual `data.snapshot`, containing only the requested fields. Invalid stream
-lists fail validation. The registry documents delivery and recovery semantics.
-Clients must address the matching owner; foreign stream requests are rejected.
-Shelllist also projects replies locally.
-
-`BarDaemonBackend` is shared by bar, battery, activity, notifications, display and
-work-area/compositor consumers. It admits at most one snapshot read per domain
-per consumer. Repeated gaps during a read invalidate that read and queue at most
-one subsequent read, never a parallel full-snapshot storm. A newer full-state
-push satisfies recovery. Local per-domain event epochs fence startup and resync
-replies; the existing session transport fences generations. This is conservative
-v1 fencing, not a claim of a new durable server cursor or cross-restart history.
-Recovery emits a synthetic subscribed projection, never a user-change OSD or a
-replayed effect. Read failures release the flight and log failure without a tight
-retry loop; a later gap, explicit refresh or reconnect retries the read.
+Every state has a number, see [the sockets](../README.md#the-sockets). The answer of a method has
+none. Who reads the snapshot and watches too can compare the two; who only watches needs no snapshot.
 
 ## Health and failure policy
 
-The 18 top-level monitor futures are supervised for panic and early return.
+The top-level monitor futures are supervised for panic and early return.
 Failure logs the monitor name and marks its owned domains unavailable, preserving
 last observations and adding an error. This overlays events, initial state and
-snapshot/projection reads, including late action completions; a dead monitor
+snapshots and answers, including late action completions; a dead monitor
 cannot silently become healthy again. Other domains remain alive.
 
 Failure is **sticky until daemon restart**. Do not blindly restart a policy
@@ -52,40 +32,28 @@ have unknown outcomes. Normal shutdown cancels and joins tasks without falsely
 reporting failure. Monitor-running telemetry is not proof of fresh hardware data,
 and this is not a heartbeat detector for hung futures or nested/native workers.
 Their existing source-specific availability/reconnect logic remains authoritative.
-Process/bridge loss is separate: QML marks subscribed domains unavailable and
-reconciles in a new transport generation without replaying effects.
+The end of the process is something else: its callers are told `Closing` or lose the connection,
+and a new one begins with the whole state. Nothing is done again by itself.
 
-## Measurements and checks
+When a monitor has failed and its states say so, `bar-daemon`, `notification-daemon` and
+`activity-daemon` end with an error, so that the user manager starts them again. `power-daemon` and
+`compositor-daemon` go on with the others, because an effect of theirs may have an end that nobody
+knows.
 
-Structured tracing records domain publication count and payload bytes (including
-cumulative totals), skipped/coalesced snapshots, subscription lag, snapshot request
-count, request domains, reply bytes, latency, and monitor availability. Enable
-`bar_daemon=trace` for publication counters or `bar_daemon=debug` for recovery and
-coalescing measurements. QML exposes per-consumer snapshot request/failure, gap
-and discarded-reply counts on `requestPolicy` and logs read latency/errors.
-Counters describe in-process publication/delivery, not total D-Bus wire overhead.
+## Checks
 
-The deterministic paused-receiver baseline publishes 1,024 audio values: the old
-capacity-128 shared ring reports 896 lost events; the watch reader coalesces 1,023
-values to the latest, while battery receivers receive neither audio nor gaps. A separate 256-event battery burst reports 128 lost transitions only
-on battery. This is a saturation experiment, **not** a claim that ordinary audio
-or workspace use overflows a channel. Real peer-D-Bus signal tests exercise the
-production domain forwarder; the tests of the older QML shell exercised generation loss,
-stale reads and 100 repeated gaps.
-
-Shared D-Bus/JSONL/bridge capacity and the snapshot commit lock remain shared
-resources. Global congestion is still possible and must retain the bridge's
-existing observable failure/reconnect behavior. Domain isolation does not promise
-zero shared backpressure or bounded notification payload bytes.
+`state/publication_tests.rs` has what callers are told: one number for a state wherever it is told,
+another epoch for another start, what a slow caller misses, and a monitor that has stopped.
+`daemon/tasks.rs` has the supervision of the monitors. The tests in `daemons/bar/tests/session` ask
+the real programs.
 
 ## Process ownership
 
 Notifications, power, compositor integration and activity run in separate session
-processes. Media/audio/brightness, hardware OSD, theme, updates and search remain
+processes. Media/audio/brightness, hardware OSD, theme and search remain
 in bar-daemon. Each process has a distinct socket, service lifetime,
-monitor set, publication clocks and subscription registry. See the executable and
-bus-name table in README.md. Owner assembly crates select their service, dispatch
-and monitor constructors. Policy remains in the native-free
+monitor set and publication clocks. See the table in README.md. Owner assembly
+crates select their providers. Policy remains in the native-free
 `bar-daemon-core`; health/publication and transport capacity are local to each
 process. Provider crates implement `bar-native-api`: audio and notification
 sharing use PipeWire, and power events use udev. Compositor and activity link

@@ -10,15 +10,14 @@ repository.workspace = true
 # Nothing that runs, waits or opens anything: the shell depends on this crate too.
 # tests/neutral.rs checks it.
 [dependencies]
-schemars = "1.2.3"
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
 shelllist-daemon-core = { path = "../../framework/crates/shelllist-daemon-core" }
 
 [build-dependencies]
 shelllist-daemon-core = { path = "../../framework/crates/shelllist-daemon-core" }
 
 [dev-dependencies]
+serde_json = "1"
 shelllist-daemon-core = { path = "../../framework/crates/shelllist-daemon-core", features = ["rules"] }
 
 [lints.rust]

@@ -6,12 +6,18 @@ All notable changes to bar-daemon are documented here. The project follows Keep 
 
 ### Changed
 
-- Speak typed messages on a binary socket in `power-daemon`, `activity-daemon`,
-  `notification-daemon` and `compositor-daemon`, without JSON, and without names of their own on the
-  bus. Old callers of their lines, of `org.laufan.BarPowerDaemon`, of
-  `org.laufan.BarActivityDaemon`, of `org.laufan.BarNotificationDaemon` and of
-  `org.laufan.BarCompositorDaemon` get nothing. `org.freedesktop.Notifications` is as it was.
-  `bar-daemon workspace` prints a sentence, where it printed JSON.
+- Speak typed messages on a binary socket in all five daemons, without JSON, and without names of
+  their own on the bus. Old callers of their lines and of `org.laufan.BarStatusDaemon`,
+  `org.laufan.BarPowerDaemon`, `org.laufan.BarActivityDaemon`, `org.laufan.BarNotificationDaemon` and
+  `org.laufan.BarCompositorDaemon` get nothing, and the command `client` is gone.
+  `org.freedesktop.Notifications` is as it was. `bar-daemon workspace` and `bar-daemon debug` print
+  text, where they printed JSON.
+
+- Ask the update daemon about updates. The methods `updates.*`, the stream `updates.changed` and
+  `bar-daemon debug update-history` are gone here.
+
+- Say with methods of their own which player the bar shows and what its buttons do:
+  `media.choose` and `media.setMode`. `media.operation` only asks a player.
 
 - Take the types of most messages from the new crate `bar-api`, which callers in Rust
   use too. Nothing on the wire changes.

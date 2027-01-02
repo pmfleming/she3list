@@ -14,7 +14,7 @@ use shelllist_daemon_tokio::{
 use zbus::fdo::{RequestNameFlags, RequestNameReply};
 
 use super::{tasks::MonitorTasks, work::Work};
-use crate::{activity::ActivityService, component::Component, state::StateStore};
+use crate::{activity::ActivityService, state::StateStore};
 
 mod agenda;
 mod calendar;
@@ -79,7 +79,7 @@ impl api::Handler for ActivityDaemon {
     }
 }
 
-pub(super) async fn run(native: bar_native_api::NativeProviders) -> Result<()> {
+pub(crate) async fn run(native: bar_native_api::NativeProviders) -> Result<()> {
     let shutdown = Shutdown::register()?;
     // First of all: a second daemon ends here, before it has touched anything.
     let listener =
@@ -89,8 +89,7 @@ pub(super) async fn run(native: bar_native_api::NativeProviders) -> Result<()> {
         .await
         .context("connect to the session bus")?;
     reserve_legacy_name(&connection).await?;
-    let mut state = StateStore::for_component(Component::Activity);
-    state.native = native;
+    let state = StateStore::with(native);
     let activity = ActivityService::new(state.clone()).await;
     let tasks = MonitorTasks::activity(state.clone(), Arc::clone(&activity));
     let daemon = Arc::new(ActivityDaemon::new(state, activity));

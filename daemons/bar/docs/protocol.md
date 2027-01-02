@@ -1,49 +1,27 @@
-# bar-api, version 2
+# What the messages do not say themselves
 
-The messages are types in `api/bar`, with their fields and limits; this file has what the
-types do not say. Every method answers with its result or with a refusal. A refusal has a
-stable `code` (`ErrorCode`) and a `message` for a person, whose words may change.
+The messages are types in `api/bar`, with their fields, their limits and the words of every refusal.
+How a daemon is asked is in [the sockets](../README.md#the-sockets), and how states reach their
+callers in [`event-domains.md`](event-domains.md).
 
-This is what `bar-daemon` speaks. The methods and streams of the other four daemons are on the [binary socket](../README.md#the-sockets). [`battery.md`](battery.md) and [`power-sleep.md`](power-sleep.md) say what `power-daemon` does, [`notifications.md`](notifications.md) what `notification-daemon` does, [`display-layouts.md`](display-layouts.md) and [`display-focus.md`](display-focus.md) with [the two sections](#workspaces) here what `compositor-daemon` does, and what `activity-daemon` does is [below](#the-state-of-activity-daemon).
+[`battery.md`](battery.md) and [`power-sleep.md`](power-sleep.md) say what `power-daemon` does,
+[`notifications.md`](notifications.md) what `notification-daemon` does,
+[`display-layouts.md`](display-layouts.md) and [`display-focus.md`](display-focus.md) with
+[the two sections](#workspaces) here what `compositor-daemon` does, and what `activity-daemon` does
+is [below](#the-state-of-activity-daemon). The rest is `bar-daemon`.
 
-## JSONL transport
+## Media
 
-Requests accepted by `bar-daemon client`:
+`media.operation` asks one player to do something: the one with `player_id`, or else the active one.
+A seek is from where it is, by at most a day either way, and never by nothing. It is the relative
+`Seek` of MPRIS.
 
-```json
-{"op":"call","id":"1","method":"bar.snapshot","params":{}}
-{"op":"subscribe","id":"2","streams":["audio.changed"]}
-{"op":"cancel","id":"3","request_id":"subscription-1"}
-{"op":"shutdown","id":"4"}
-```
+`media.choose` says which player the bar shows, and no player hears of it: one of those that are
+there, the next one, or `Automatic`, which takes the choice back. `media.setMode` says what the
+buttons beside the play button do for one player. Both refuse a player that is gone with `NoPlayer`.
 
-The client emits correlated `response` records and asynchronous `event` records. Stream events carry the embedded versioned event envelope under `event`. A daemon restart emits `transport-error`; supervisors must restart the client and restore calls and subscriptions.
-
-## Methods
-
-- `bar.snapshot`
-
-- `media.operation`
-- `audio.adjust`
-- `audio.setMuted`
-- `audio.setInputMuted`
-- `brightness.adjust`
-- `brightness.set`
-- `updates.refresh`
-
-The `example` of every method is in `api/bar`; `bar-daemon debug protocol-registry` prints them. `media.operation` accepts `play-pause`, `play`, `pause`, `stop`, `next`, `previous`, `cycle`, `seek`, `select`, `automatic`, and `set-mode`. `cycle` selects the next discovered MPRIS player without invoking playback. `seek` requires a nonzero `offset_seconds` between -86400 and 86400 and calls the MPRIS relative `Seek` method. Playback and seek operations target `player_id` when supplied and otherwise use the daemon's current active-player policy.
-
-`select` requires a currently discovered `player_id` and pins it without invoking
-playback. `automatic` clears the pin. `set-mode` requires a current `player_id`
-and `mode` of `automatic`, `tracks` or `seek`; it also invokes no playback.
-`media` state adds nullable `pinned_player`; players add `control_mode` and
-`content_type` (`unknown`, `music`, `podcast`, `audiobook`, `video`). Players also
-carry nullable `source: {url, service}` and `content_type_source`
-(`unknown`, `mpris`, `url`). The source URL is validated player-supplied metadata,
-not a fetch/open instruction; service keys are nullable presentation hints.
-See [media source metadata](media.md)
-for recognition rules, URL privacy and compatibility. Unknown mode values and
-disappeared player IDs are rejected.
+The source URL of a player is metadata that it gave and that was checked, and no instruction to open
+or fetch anything. See [media source metadata](media.md) for what is recognized, and for privacy.
 
 Automatic selection tracks observed transitions into playing, not list order:
 newest currently playing first, then newest retained player, then deterministic
@@ -79,20 +57,22 @@ subprocesses. This is independent of display-control permissions.
 UI environment overrides, animation choice and scoped layer-window rules remain
 frontend-owned. Clients must not fall back to their own compositor-option parser.
 
-## Streams
+## Sleep and the lights of the keyboard
 
+`power-sleep.changed` has what logind can do, the inhibitors there are, and whether the computer is
+about to sleep. The inhibitors are read again when logind says that something changed, and by the
+recovery poll. Only `what` with the word `sleep` between its colons matters for sleep. Those with
+`delay` are normal preparation and block nothing. Lock and sleep refuse to run side by side, and
+suspend and hibernate refuse a system that is already about to sleep. The screen has to be locked,
+and the compositor has to say so, before sleep is asked for.
 
-- `media.changed`
-- `audio.changed`
-- `brightness.changed`
-- `osd-hardware.changed`
-- `updates.changed`
+`osd-hardware.changed` has what the LED class of the kernel says about Caps Lock, Num Lock, the
+light of the keyboard and the privacy lights of microphone and camera. How long something of it is
+shown is for the shell.
 
-`power-sleep.changed` includes systemd-logind capabilities, current inhibitors, and the live `PreparingForSleep` state. Inhibitors refresh on logind property changes as well as the recovery poll. Only `what` containing the colon-delimited `sleep` token is relevant to explicit sleep actions; `delay` handlers are normal preparation, not blockers. Lock/sleep requests reject concurrent operations, and Suspend/Hibernate reject a system already preparing to sleep. Confirmed screen locking is still required before invoking sleep; failure responses retain the underlying error chain. `osd-hardware.changed` publishes native LED-class state for Caps Lock, Num Lock, keyboard backlight, and microphone/camera privacy indicators; presentation and timeout policy remain owned by Shelllist.
+## Media metadata
 
-A subscription first receives `subscribed` with the current complete domain state. Later events are `changed`; a slow subscriber receives `lagged` and should request `bar.snapshot` to recover all domains atomically.
-
-`media.changed` player entries include artwork plus MPRIS duration, observed position, observation time, and playback rate. Optional YouTube enrichment adds a default-empty `metadata_sources` map identifying only filled fields (`title`, `artist`, `art_url`) as `youtube-oembed`; supplied MPRIS values are never overwritten. Enriched artwork is a private temporary local-file URL, not a remote fetch instruction. See [media metadata](media.md) for opt-in and cache lifetimes. Clients can animate progress between observations while playing; `Seeked` and property changes publish corrected observations.
+A player of `media.changed` has its artwork, the duration, the observed position, when that was, and the playback rate. What the optional lookup at YouTube filled in is named in `looked_up`; what the player gave is never overwritten. Artwork from there is a private temporary local-file URL, not a remote fetch instruction. See [media metadata](media.md) for opt-in and cache lifetimes. Clients can animate progress between observations while playing; `Seeked` and property changes publish corrected observations.
 
 ## The state of `activity-daemon`
 

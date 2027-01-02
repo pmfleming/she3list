@@ -18,7 +18,7 @@ async fn the_work_areas_are_looked_for_while_somebody_watches() -> Result<()> {
     std::fs::set_permissions(folder.path(), std::fs::Permissions::from_mode(0o700))?;
     let listener = FrameListener::bind(folder.path(), api::CompositorDaemon::SOCKET).await?;
     let socket = listener.path().to_owned();
-    let state = StateStore::for_component(Component::Compositor);
+    let state = StateStore::default();
     let mut wanted = state.work_area_demand();
     let daemon = Arc::new(CompositorDaemon::new(state));
     let (stop, stopped) = tokio::sync::oneshot::channel::<()>();

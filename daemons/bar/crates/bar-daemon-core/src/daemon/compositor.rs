@@ -27,7 +27,6 @@ use shelllist_daemon_tokio::{
 use super::{tasks::MonitorTasks, work::Work};
 use crate::{
     activity::refusal::refused,
-    component::Component,
     display_policy::{self, LayoutAction, published},
     state::StateStore,
     workspace::Service,
@@ -242,13 +241,12 @@ impl displays::Handler for CompositorDaemon {
     }
 }
 
-pub(super) async fn run(native: bar_native_api::NativeProviders) -> Result<()> {
+pub(crate) async fn run(native: bar_native_api::NativeProviders) -> Result<()> {
     let shutdown = Shutdown::register()?;
     // First of all: a second daemon ends here, before it has touched anything.
     let listener =
         FrameListener::bind(&crate::paths::runtime_dir()?, api::CompositorDaemon::SOCKET).await?;
-    let mut state = StateStore::for_component(Component::Compositor);
-    state.native = native;
+    let state = StateStore::with(native);
     let tasks = MonitorTasks::compositor(state.clone());
     let daemon = Arc::new(CompositorDaemon::new(state.clone()));
     tracing::info!(socket = %listener.path().display(), "compositor-daemon started");

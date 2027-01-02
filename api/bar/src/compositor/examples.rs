@@ -16,10 +16,10 @@ use super::{
         Workspace, WorkspaceState,
     },
 };
-use crate::{examples::ERROR, published::Published};
+use crate::published::Published;
 
 fn error() -> Option<String> {
-    Some(ERROR.into())
+    Some("Example \"é\" 🦀\n\t\\ \u{1} </x>".into())
 }
 
 pub fn snapshot() -> CompositorSnapshot {

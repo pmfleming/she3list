@@ -16,10 +16,12 @@ use bar_api::{
         sleep::{PowerSleepChanged, SleepPolicyChanged},
     },
     published::Published,
+    status::{
+        HardwareChanged, StatusSnapshot, audio::AudioChanged, brightness::BrightnessChanged,
+        media::MediaChanged, theme::ThemeChanged,
+    },
 };
 use futures::StreamExt as _;
-use serde::Serialize;
-use serde_json::Value;
 use shelllist_daemon_core::{api::Watch, socket::Answer};
 use shelllist_daemon_tokio::frames::States;
 use std::collections::BTreeMap;
@@ -27,71 +29,18 @@ use std::sync::Mutex;
 use tokio::sync::RwLock;
 
 mod changes;
-mod events;
 mod feeds;
 mod health;
 pub(crate) mod publication;
 pub(crate) use changes::Changes;
-pub(crate) use events::DomainReceivers;
-use events::Source;
 pub(crate) use feeds::Stated;
 
 use crate::activity::notifications::model::{NotificationActiveState, NotificationState};
 use crate::model::{
     ActivityState, AudioState, BarSnapshot, BatteryState, BrightnessState, MediaState,
     OsdHardwareState, PowerProfileState, PowerSleepState, PreferenceState, SleepOperation,
-    TimezoneState, UpdateState, WorkAreaState, WorkspaceState,
+    ThemeRoles, TimezoneState, WorkAreaState, WorkspaceState,
 };
-
-#[derive(Debug, Clone, PartialEq)]
-pub(crate) struct DomainEvent {
-    pub stream: String,
-    /// Shared by every receiver of this publication.
-    pub data: Arc<DomainData>,
-}
-
-/// One publication's domain data. Subscribers that write it share a single
-/// encoding, made by the first of them, outside the snapshot lock.
-#[derive(Debug)]
-pub(crate) struct DomainData {
-    value: Value,
-    encoded: std::sync::OnceLock<Arc<serde_json::value::RawValue>>,
-    #[cfg(test)]
-    pub(crate) encodings: std::sync::atomic::AtomicUsize,
-}
-impl DomainData {
-    pub(crate) fn new(value: Value) -> Arc<Self> {
-        Arc::new(Self {
-            value,
-            encoded: std::sync::OnceLock::new(),
-            #[cfg(test)]
-            encodings: std::sync::atomic::AtomicUsize::new(0),
-        })
-    }
-    /// The data as JSON text, encoded on first use and shared by all subscribers.
-    pub(crate) fn encoded(&self) -> Arc<serde_json::value::RawValue> {
-        self.encoded
-            .get_or_init(|| {
-                #[cfg(test)]
-                self.encodings.fetch_add(1, Ordering::Relaxed);
-                serde_json::value::to_raw_value(&self.value)
-                    .expect("serializable domain data")
-                    .into()
-            })
-            .clone()
-    }
-}
-impl std::ops::Deref for DomainData {
-    type Target = Value;
-    fn deref(&self) -> &Value {
-        &self.value
-    }
-}
-impl PartialEq for DomainData {
-    fn eq(&self, other: &Self) -> bool {
-        self.value == other.value
-    }
-}
 
 /// Subscription-scoped demand belongs to the store, not the worker it gates.
 /// Dropping the last token lets an in-flight geometry read be cancelled, and
@@ -111,12 +60,9 @@ impl Drop for Interest {
 
 #[derive(Clone)]
 pub(crate) struct StateStore {
-    component: Option<crate::component::Component>,
     pub(crate) native: bar_native_api::NativeProviders,
     pub(crate) workspace_lifecycle: Arc<crate::workspace::Service>,
     snapshot: Arc<RwLock<BarSnapshot>>,
-    /// Of the streams that still go out as lines of JSON.
-    events: Arc<BTreeMap<&'static str, Source>>,
     feeds: Arc<BTreeMap<&'static str, feeds::Feed>>,
     changes: Arc<changes::Counts>,
     failed_monitors: Arc<Mutex<BTreeMap<&'static str, String>>>,
@@ -132,24 +78,17 @@ pub(crate) struct StateStore {
 
 impl Default for StateStore {
     fn default() -> Self {
-        let events = crate::protocol::STREAMS
-            .iter()
-            .map(|stream| (*stream, Source::new(stream)))
-            .collect();
         let feeds = feeds::all();
-        let streams = || crate::protocol::STREAMS.iter().chain(feeds.keys()).copied();
-        let changes = changes::Counts::of(streams());
-        let publications = streams().map(|name| (name, publication::first()));
+        let changes = changes::Counts::of(feeds.keys().copied());
+        let publications = feeds.keys().map(|name| (*name, publication::first()));
         let publications = publications.collect();
         Self {
-            component: None,
             native: Default::default(),
             workspace_lifecycle: Arc::new(crate::workspace::Service::default()),
             snapshot: Arc::new(RwLock::new(BarSnapshot {
                 publications,
                 ..Default::default()
             })),
-            events: Arc::new(events),
             feeds: Arc::new(feeds),
             changes: Arc::new(changes),
             failed_monitors: Arc::default(),
@@ -176,20 +115,12 @@ macro_rules! state_updates {
 }
 
 impl StateStore {
-    pub(crate) fn for_component(component: crate::component::Component) -> Self {
+    /// For a daemon with what its program links.
+    pub(crate) fn with(native: bar_native_api::NativeProviders) -> Self {
         Self {
-            component: Some(component),
+            native,
             ..Self::default()
         }
-    }
-    pub(crate) fn component(&self) -> crate::component::Component {
-        self.component.unwrap_or(crate::component::Component::Bar)
-    }
-    pub(crate) fn owns_stream(&self, stream: &str) -> bool {
-        self.component.is_none_or(|c| c.owns_stream(stream))
-    }
-    pub(crate) fn owns_method(&self, method: &str) -> bool {
-        self.component.is_none_or(|c| c.owns_method(method))
     }
 
     /// Read a projection under the snapshot lock without cloning unrelated domains.
@@ -205,28 +136,6 @@ impl StateStore {
     #[cfg(test)]
     pub(crate) async fn snapshot(&self) -> BarSnapshot {
         self.healthy_snapshot(&*self.snapshot.read().await)
-    }
-
-    /// Receiver registration and initial state share the commit lock. No update
-    /// can fall between the initial projection and domain source registration.
-    #[cfg(test)]
-    pub(crate) async fn snapshot_and_subscribe(&self) -> (BarSnapshot, DomainReceivers) {
-        self.snapshot_and_subscribe_domains(crate::protocol::STREAMS)
-            .await
-    }
-
-    pub(crate) async fn snapshot_and_subscribe_domains(
-        &self,
-        streams: &[&str],
-    ) -> (BarSnapshot, DomainReceivers) {
-        let snapshot = self.snapshot.read().await;
-        let events = self.subscribe_domains(streams);
-        (self.healthy_snapshot(&snapshot), events)
-    }
-
-    #[cfg(test)]
-    pub(crate) fn subscribe(&self) -> DomainReceivers {
-        self.subscribe_domains(crate::protocol::STREAMS)
     }
 
     /// For what works inside the daemon.
@@ -281,6 +190,18 @@ impl StateStore {
         }
     }
 
+    /// What `bar-daemon` has, all at one moment.
+    pub(crate) async fn status_snapshot(&self) -> StatusSnapshot {
+        let snapshot = self.snapshot.read().await;
+        StatusSnapshot {
+            media: self.published_in::<MediaChanged>(&snapshot),
+            audio: self.published_in::<AudioChanged>(&snapshot),
+            brightness: self.published_in::<BrightnessChanged>(&snapshot),
+            osd_hardware: self.published_in::<HardwareChanged>(&snapshot),
+            theme: self.published_in::<ThemeChanged>(&snapshot),
+        }
+    }
+
     fn published_in<W: Stated>(&self, snapshot: &BarSnapshot) -> Published<W::Value> {
         let failures = self.failed_monitors.lock().unwrap();
         let failed = failures.get(W::NAME).map(String::as_str);
@@ -314,50 +235,29 @@ impl StateStore {
             .await
     }
 
-    pub(crate) fn subscribe_domains(&self, streams: &[&str]) -> DomainReceivers {
-        DomainReceivers(
-            streams
-                .iter()
-                .map(|stream| self.events[stream].subscribe())
-                .collect(),
-        )
-    }
-
-    fn unhealthy(&self, stream: &str, data: &mut Value) {
-        if let Some(reason) = self.failed_monitors.lock().unwrap().get(stream) {
-            data["available"] = Value::Bool(false);
-            data["error"] = Value::String(reason.clone());
-        }
-    }
-
-    /// Preserve effect receipts verbatim, but capture any live-state observation
-    /// separately, under the publication lock. Never stamp the earlier receipt.
-    pub(crate) async fn reconcile_reply(&self, response: Value) -> Value {
-        if response["ok"] != true {
-            return response;
-        }
-        self.read(|snapshot| crate::protocol::read_wire::reconcile_reply(response, snapshot))
+    /// The same for the lights of the keyboard.
+    pub(crate) async fn watch_osd_hardware(
+        &self,
+    ) -> Answer<States<HardwareChanged>, <HardwareChanged as Watch>::Refused> {
+        self.watch_while(Interest::register(&self.osd_hardware_demand))
             .await
     }
 
-    pub(crate) fn fence_reply(&self, mut response: Value) -> Value {
-        if self.failed_monitors.lock().unwrap().is_empty() {
-            return response;
-        }
-        if let Some(data) = response.get_mut("data") {
-            for stream in bar_api::stream::all() {
-                if let Some(value) = data.get_mut(stream.snapshot_key) {
-                    self.unhealthy(stream.name, value);
-                }
-                if let Some(value) = data
-                    .get_mut("snapshot")
-                    .and_then(|snapshot| snapshot.get_mut(stream.snapshot_key))
-                {
-                    self.unhealthy(stream.name, value);
-                }
-            }
-        }
-        response
+    /// What a watch is told from now on, as its caller reads it.
+    #[cfg(test)]
+    pub(crate) fn told<W: Stated>(&self) -> futures::stream::BoxStream<'static, W::State> {
+        use shelllist_daemon_core::socket::Event;
+        use shelllist_daemon_tokio::frames::Change;
+        let read = |change| {
+            let Change::Event(body) = change else {
+                panic!("no event");
+            };
+            let Ok(Event::State(state)) = W::read_event(&body) else {
+                panic!("no state");
+            };
+            state
+        };
+        self.feeds[W::NAME].listen().map(read).boxed()
     }
 
     fn healthy_snapshot(&self, snapshot: &BarSnapshot) -> BarSnapshot {
@@ -396,31 +296,22 @@ impl StateStore {
     }
 
     state_updates! {
-        update_theme(crate::theme::ThemeRoles) => theme, crate::protocol::stream::THEME;
-        update_activity(ActivityState) => activity, crate::protocol::stream::ACTIVITY;
-        update_workspaces(WorkspaceState) => workspaces, crate::protocol::stream::WORKSPACES;
-        update_work_area(WorkAreaState) => workarea, crate::protocol::stream::WORKAREA;
-        update_preferences(PreferenceState) => compositor, crate::protocol::stream::COMPOSITOR;
-        update_timezone(TimezoneState) => timezone, crate::protocol::stream::TIMEZONE;
-        update_updates(UpdateState) => updates, crate::protocol::stream::UPDATES;
-        update_notification_active(NotificationActiveState) => notification_active, crate::protocol::stream::NOTIFICATION_ACTIVE;
-        update_notifications(NotificationState) => notifications, crate::protocol::stream::NOTIFICATIONS;
-        update_power_profile(PowerProfileState) => power_profile, crate::protocol::stream::POWER_PROFILE;
-        update_display_policy(crate::display_policy::DisplayPolicyState) => display_policy, crate::protocol::stream::DISPLAY_POLICY;
-        update_osd_hardware(OsdHardwareState) => osd_hardware, crate::protocol::stream::OSD_HARDWARE;
-        update_battery(BatteryState) => battery, crate::protocol::stream::BATTERY;
-        update_brightness(BrightnessState) => brightness, crate::protocol::stream::BRIGHTNESS;
-        update_audio(AudioState) => audio, crate::protocol::stream::AUDIO;
-        update_media(MediaState) => media, crate::protocol::stream::MEDIA;
-    }
+        update_theme(ThemeRoles) => theme, crate::stream::THEME;
+        update_activity(ActivityState) => activity, crate::stream::ACTIVITY;
+        update_workspaces(WorkspaceState) => workspaces, crate::stream::WORKSPACES;
+        update_work_area(WorkAreaState) => workarea, crate::stream::WORKAREA;
+        update_preferences(PreferenceState) => compositor, crate::stream::COMPOSITOR;
+        update_timezone(TimezoneState) => timezone, crate::stream::TIMEZONE;
 
-    /// The Updates catalog changed without changing the worker's current state.
-    /// A `Changed` signal from the update owner may also change history that
-    /// this snapshot does not carry, so it always publishes, but exactly once.
-    pub(crate) async fn replace_updates(&self, value: UpdateState) {
-        let mut snapshot = self.snapshot.write().await;
-        snapshot.updates = value;
-        self.publish(&mut snapshot, crate::protocol::stream::UPDATES);
+        update_notification_active(NotificationActiveState) => notification_active, crate::stream::NOTIFICATION_ACTIVE;
+        update_notifications(NotificationState) => notifications, crate::stream::NOTIFICATIONS;
+        update_power_profile(PowerProfileState) => power_profile, crate::stream::POWER_PROFILE;
+        update_display_policy(crate::display_policy::DisplayPolicyState) => display_policy, crate::stream::DISPLAY_POLICY;
+        update_osd_hardware(OsdHardwareState) => osd_hardware, crate::stream::OSD_HARDWARE;
+        update_battery(BatteryState) => battery, crate::stream::BATTERY;
+        update_brightness(BrightnessState) => brightness, crate::stream::BRIGHTNESS;
+        update_audio(AudioState) => audio, crate::stream::AUDIO;
+        update_media(MediaState) => media, crate::stream::MEDIA;
     }
 
     /// Lid ownership is independently observed; policy I/O must not overwrite it.
@@ -433,7 +324,7 @@ impl StateStore {
         value.critical_battery = snapshot.sleep_policy.critical_battery.clone();
         if snapshot.sleep_policy != value {
             snapshot.sleep_policy = value;
-            self.publish(&mut snapshot, crate::protocol::stream::SLEEP_POLICY);
+            self.publish(&mut snapshot, crate::stream::SLEEP_POLICY);
         }
     }
 
@@ -458,7 +349,7 @@ impl StateStore {
         let current = field(&mut snapshot.sleep_policy);
         if *current != value {
             *current = value;
-            self.publish(&mut snapshot, crate::protocol::stream::SLEEP_POLICY);
+            self.publish(&mut snapshot, crate::stream::SLEEP_POLICY);
         }
     }
 
@@ -497,20 +388,10 @@ impl StateStore {
         self.compositor_changed.notify_one();
     }
 
-    /// Demand held for as long as a subscription to these streams lives.
-    pub(crate) fn stream_interests(&self, streams: &[String]) -> Vec<Interest> {
-        let subscribed = |name: &str| streams.iter().any(|stream| stream == name);
-        let mut interests = Vec::new();
-
-        if subscribed(crate::protocol::stream::OSD_HARDWARE) {
-            interests.push(self.osd_hardware_interest());
-        }
-        interests
-    }
-
     pub(crate) fn work_area_demand(&self) -> tokio::sync::watch::Receiver<usize> {
         self.work_area_demand.subscribe()
     }
+    #[cfg(test)]
     pub(crate) fn osd_hardware_interest(&self) -> Interest {
         Interest::register(&self.osd_hardware_demand)
     }
@@ -538,7 +419,7 @@ impl StateStore {
             return;
         }
         snapshot.power_sleep.operation = operation;
-        self.publish(&mut snapshot, crate::protocol::stream::POWER_SLEEP);
+        self.publish(&mut snapshot, crate::stream::POWER_SLEEP);
     }
 
     pub(crate) async fn record_resume(&self) {
@@ -572,13 +453,13 @@ impl StateStore {
             return true;
         }
         *current = next;
-        self.publish(&mut snapshot, crate::protocol::stream::POWER_SLEEP);
+        self.publish(&mut snapshot, crate::stream::POWER_SLEEP);
         true
     }
 
     async fn update<T, F>(&self, value: T, stream: &str, field: F)
     where
-        T: PartialEq + Serialize,
+        T: PartialEq,
         F: for<'a> FnOnce(&'a mut BarSnapshot) -> &'a mut T,
     {
         let mut snapshot = self.snapshot.write().await;
@@ -590,34 +471,16 @@ impl StateStore {
         self.publish(&mut snapshot, stream);
     }
 
-    // Called under the snapshot write lock: subscription and commit order agree.
-    // The projection is taken here; its text is encoded later, once, by the
-    // first subscriber that writes it.
+    // Called under the snapshot write lock: what is told and what is committed have one order.
     fn publish(&self, snapshot: &mut BarSnapshot, stream: &str) {
         let publication = snapshot.publications.get_mut(stream);
         let publication = publication.expect("registered publication");
         publication.revision += 1;
+        let publication = publication.clone();
         self.changes.count(stream);
-        if let Some(feed) = self.feeds.get(stream) {
-            let publication = publication.clone();
-            let failures = self.failed_monitors.lock().unwrap();
-            let failed = failures.get(stream).map(String::as_str);
-            feed.tell(snapshot, &publication, failed);
-            return;
-        }
-        let source = &self.events[stream];
-        // With no receiver (subscriptions register under this lock) nobody
-        // can observe the data, so it is not even projected.
-        if !source.has_receivers() {
-            source.skip();
-            return;
-        }
-        let mut data = crate::protocol::read_wire::initial_stream_data(stream, snapshot);
-        self.unhealthy(stream, &mut data);
-        source.send(DomainEvent {
-            stream: stream.into(),
-            data: DomainData::new(data),
-        });
+        let failures = self.failed_monitors.lock().unwrap();
+        let failed = failures.get(stream).map(String::as_str);
+        self.feeds[stream].tell(snapshot, &publication, failed);
     }
 }
 

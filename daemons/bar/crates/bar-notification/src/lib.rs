@@ -9,6 +9,5 @@ pub async fn run() -> anyhow::Result<()> {
 }
 /// Run the command line for this owner.
 pub async fn main() -> anyhow::Result<()> {
-    bar_daemon_core::component::serve(bar_daemon_core::component::Component::Notifications, run)
-        .await
+    bar_daemon_core::component::serve("notification-daemon", run).await
 }

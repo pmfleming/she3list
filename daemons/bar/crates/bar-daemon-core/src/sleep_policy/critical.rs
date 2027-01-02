@@ -380,10 +380,7 @@ pub(crate) async fn monitor(store: StateStore, notifications: NotificationSink) 
         ..Default::default()
     };
     let mut actions = tokio::task::JoinSet::new();
-    let mut changes = store.changes(&[
-        crate::protocol::stream::BATTERY,
-        crate::protocol::stream::SLEEP_POLICY,
-    ]);
+    let mut changes = store.changes(&[crate::stream::BATTERY, crate::stream::SLEEP_POLICY]);
     let started = std::time::Instant::now();
     let mut next = tokio::time::Instant::now();
     loop {
@@ -392,7 +389,7 @@ pub(crate) async fn monitor(store: StateStore, notifications: NotificationSink) 
             stream = changes.next() => {
                 // Only a changed critical-battery policy needs a refresh; the
                 // stream also carries this monitor's own state publications.
-                if stream == crate::protocol::stream::SLEEP_POLICY {
+                if stream == crate::stream::SLEEP_POLICY {
                     let policy = store.read(|s| s.sleep_policy.policy.critical_battery).await;
                     if engine.policy == Some(policy) {
                         continue;

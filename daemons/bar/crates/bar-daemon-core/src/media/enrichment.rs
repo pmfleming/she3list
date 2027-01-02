@@ -9,11 +9,12 @@ use std::{
 
 use tokio::task::JoinSet;
 
+use bar_api::status::media::{LookedUp, MediaPlayer, MediaSource};
+
 use super::{
-    source,
+    Found, source,
     youtube::{Fetcher, Metadata},
 };
-use crate::model::{MediaPlayer, MediaSource};
 
 const MAX_REQUESTS: usize = 4;
 const MAX_CACHE: usize = 32;
@@ -22,10 +23,10 @@ const FAILURE_TTL: Duration = Duration::from_secs(5 * 60);
 
 // Compare borrowed content, not timing/capability updates. Retain a raw snapshot
 // only when content changes rather than copying all its strings on every signal.
-fn content_key(player: &MediaPlayer) -> ([&str; 5], Option<&MediaSource>, u64) {
+fn content_key(Found { owner, player }: &Found) -> ([&str; 5], Option<&MediaSource>, u64) {
     (
         [
-            &player.owner,
+            owner,
             &player.title,
             &player.artist,
             &player.album,
@@ -37,7 +38,7 @@ fn content_key(player: &MediaPlayer) -> ([&str; 5], Option<&MediaSource>, u64) {
 }
 #[derive(Default)]
 struct Session {
-    observed: MediaPlayer,
+    observed: Found,
     generation: u64,
     // Keep displayed temporary artwork alive even after cache eviction.
     metadata: Option<Arc<Metadata>>,
@@ -79,7 +80,7 @@ impl Enrichment {
         }
     }
 
-    pub fn prepare(&mut self, players: &mut [MediaPlayer]) {
+    pub fn prepare(&mut self, players: &mut [Found]) {
         let Some(fetcher) = self.fetcher.clone() else {
             return;
         };
@@ -93,7 +94,7 @@ impl Enrichment {
         }
         self.cache.retain(|_, entry| entry.expires > now);
         self.sessions
-            .retain(|id, _| players.iter().any(|player| &player.id == id));
+            .retain(|id, _| players.iter().any(|it| &it.player.id == id));
         let mut requests: HashMap<String, Vec<Ticket>> = HashMap::new();
         for player in players {
             if let Some((video, ticket)) = self.prepare_player(player, now) {
@@ -119,22 +120,19 @@ impl Enrichment {
         }
     }
 
-    fn prepare_player(
-        &mut self,
-        player: &mut MediaPlayer,
-        now: Instant,
-    ) -> Option<(String, Ticket)> {
-        let session = self.sessions.entry(player.id.clone()).or_default();
-        if session.generation == 0 || content_key(&session.observed) != content_key(player) {
+    fn prepare_player(&mut self, found: &mut Found, now: Instant) -> Option<(String, Ticket)> {
+        let id = &found.player.id;
+        let session = self.sessions.entry(id.clone()).or_default();
+        if session.generation == 0 || content_key(&session.observed) != content_key(found) {
             self.generation += 1;
             *session = Session {
-                observed: player.clone(),
+                observed: found.clone(),
                 generation: self.generation,
                 metadata: None,
             };
         }
         let mut request = None;
-        if let Some(video) = lookup_video(player) {
+        if let Some(video) = lookup_video(found) {
             if let Some(entry) = self.cache.get_mut(&video) {
                 entry.used = now;
                 if let Some(metadata) = &entry.metadata {
@@ -144,20 +142,20 @@ impl Enrichment {
                 request = Some((
                     video,
                     Ticket {
-                        player: player.id.clone(),
+                        player: id.clone(),
                         generation: session.generation,
                     },
                 ));
             }
         }
         if let Some(metadata) = &session.metadata {
-            apply_metadata(metadata, player);
+            apply_metadata(metadata, &mut found.player);
         }
         request
     }
 
     // Called only after a fresh MPRIS read and prepare(), including owner lookup.
-    pub fn complete(&mut self, result: Completed, players: &mut [MediaPlayer]) {
+    pub fn complete(&mut self, result: Completed, players: &mut [Found]) {
         self.pending.remove(&result.video);
         let now = Instant::now();
         let ttl = if result
@@ -173,10 +171,9 @@ impl Enrichment {
             for ticket in &result.tickets {
                 if let Some(session) = self.sessions.get_mut(&ticket.player)
                     && session.generation == ticket.generation
-                    && let Some(player) =
-                        players.iter_mut().find(|player| player.id == ticket.player)
+                    && let Some(found) = players.iter_mut().find(|it| it.player.id == ticket.player)
                 {
-                    apply_metadata(metadata, player);
+                    apply_metadata(metadata, &mut found.player);
                     session.metadata = Some(Arc::clone(metadata));
                 }
             }
@@ -223,14 +220,12 @@ fn cache_result(
 // Provider data is independent of MPRIS; only the coordinator owns publication.
 fn apply_metadata(metadata: &Metadata, player: &mut MediaPlayer) {
     for (field, target, value) in [
-        ("title", &mut player.title, &metadata.title),
-        ("artist", &mut player.artist, &metadata.artist),
+        (LookedUp::Title, &mut player.title, &metadata.title),
+        (LookedUp::Artist, &mut player.artist, &metadata.artist),
     ] {
         if target.trim().is_empty() && !value.is_empty() {
             target.clone_from(value);
-            player
-                .metadata_sources
-                .insert(field.into(), "youtube-oembed".into());
+            player.looked_up.push(field);
         }
     }
     if player.art_url.trim().is_empty()
@@ -238,15 +233,13 @@ fn apply_metadata(metadata: &Metadata, player: &mut MediaPlayer) {
         && let Ok(url) = reqwest::Url::from_file_path(file.path())
     {
         player.art_url = url.to_string();
-        player
-            .metadata_sources
-            .insert("art_url".into(), "youtube-oembed".into());
+        player.looked_up.push(LookedUp::Artwork);
     }
 }
 
-fn lookup_video(player: &MediaPlayer) -> Option<String> {
+fn lookup_video(Found { owner, player }: &Found) -> Option<String> {
     // Unknown owners and complete MPRIS metadata cannot authorize a lookup.
-    if player.owner.is_empty()
+    if owner.is_empty()
         || [&player.title, &player.artist, &player.art_url]
             .iter()
             .all(|value| !value.trim().is_empty())

@@ -2,8 +2,8 @@
 
 //! Session integration, policy, and action service for a Quickshell desktop bar.
 //!
-//! Most implementation modules are private. The supported library surface is limited to
-//! process entry points and the versioned protocol registry.
+//! The modules are private: what a program gets from here is how to start a daemon or a
+//! command. What the daemons say to their callers is in `bar-api`.
 
 use std::time::Duration;
 
@@ -13,12 +13,10 @@ use shelllist_daemon_core::BlockingCaller;
 
 mod activity;
 mod agenda_maintenance;
-mod api;
 mod audio;
 mod battery;
 mod brightness;
 mod bus;
-mod client;
 pub mod component;
 mod compositor;
 mod daemon;
@@ -32,12 +30,12 @@ mod osd_hardware;
 mod paths;
 mod power;
 mod presentation;
-/// The methods and streams of the protocol, their refusals, and what is sent.
-pub mod protocol;
+
 mod session_sleep;
 mod sleep;
 mod sleep_policy;
 mod state;
+mod stream;
 mod theme;
 mod time;
 mod timezone;
@@ -46,8 +44,6 @@ mod updates;
 mod work_area;
 mod workspace;
 
-#[cfg(test)]
-mod examples;
 #[cfg(test)]
 mod test_support;
 
@@ -59,14 +55,9 @@ pub async fn run_agenda_maintenance(command: AgendaMaintenance) -> anyhow::Resul
     command.run().await
 }
 
-/// Runs the session D-Bus daemon until it receives a termination signal.
+/// Runs `bar-daemon` until it receives a termination signal.
 pub async fn run_daemon(native: bar_native_api::NativeProviders) -> anyhow::Result<()> {
-    daemon::run_component(component::Component::Bar, native).await
-}
-
-/// Runs the JSON Lines bridge between standard I/O and the session daemon.
-pub async fn run_client() -> anyhow::Result<()> {
-    client::run().await
+    daemon::status::run(native).await
 }
 
 /// Generates the selected sleep profile and replaces this process with hypridle.
@@ -98,44 +89,33 @@ pub async fn run_idle_sleep(
     Ok(())
 }
 
-/// Read the same bounded update catalog as the UI without sending notifications.
-pub async fn update_history() -> anyhow::Result<serde_json::Value> {
-    let reply =
-        shelllist_update_session::client::call("updates.queryHistory", serde_json::json!({}))
-            .await?;
-    anyhow::ensure!(reply["ok"] == true, "{}", reply["error"]["message"]);
-    Ok(reply["data"].clone())
+/// Reports read-only kernel, swap and Lenovo/ThinkPad sleep diagnostics, a line for each.
+pub fn sleep_diagnostics() -> String {
+    sleep::diagnostics::report(&sleep::diagnostics::system())
 }
 
-/// Reports read-only kernel, swap and Lenovo/ThinkPad sleep diagnostics.
-pub fn sleep_diagnostics() -> serde_json::Value {
-    serde_json::to_value(sleep::diagnostics::system()).expect("sleep diagnostics are serializable")
-}
-
-/// Reads the compositor's lock-notification state without changing it.
-pub async fn inspect_lock() -> anyhow::Result<serde_json::Value> {
-    Ok(
-        serde_json::json!({"source": "hyprland-lock-notify-v1", "locked": sleep::inspect_lock().await?}),
-    )
+/// Whether the compositor says that the session is locked. It changes nothing.
+pub async fn inspect_lock() -> anyhow::Result<bool> {
+    sleep::inspect_lock().await
 }
 
 /// Run the power owner with a statically selected policy assembly.
 pub async fn run_power_daemon(native: bar_native_api::NativeProviders) -> anyhow::Result<()> {
-    daemon::run_component(component::Component::Power, native).await
+    daemon::power::run(native).await
 }
 /// Run the compositor owner without unrelated native providers.
 pub async fn run_compositor_daemon(native: bar_native_api::NativeProviders) -> anyhow::Result<()> {
-    daemon::run_component(component::Component::Compositor, native).await
+    daemon::compositor::run(native).await
 }
 /// Run the activity owner without unrelated native providers.
 pub async fn run_activity_daemon(native: bar_native_api::NativeProviders) -> anyhow::Result<()> {
-    daemon::run_component(component::Component::Activity, native).await
+    daemon::activity::run(native).await
 }
 /// Run the notification owner with its native sharing provider.
 pub async fn run_notification_daemon(
     native: bar_native_api::NativeProviders,
 ) -> anyhow::Result<()> {
-    daemon::run_component(component::Component::Notifications, native).await
+    daemon::notifications::run(native).await
 }
 
 /// Pure native-provider interfaces consumed by the owner libraries.

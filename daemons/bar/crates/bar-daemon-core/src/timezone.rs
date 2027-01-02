@@ -563,7 +563,7 @@ async fn not_changed(
 /// Hand a freshly read snapshot to the monitor and wait (briefly) until the
 /// published timezone state carries it.
 async fn publish_controlled(store: &StateStore, snapshot: LocationSnapshot) {
-    let mut changes = store.changes(&[crate::protocol::stream::TIMEZONE]);
+    let mut changes = store.changes(&[crate::stream::TIMEZONE]);
     let revision = snapshot.revision();
     controlled().send_replace(Some(snapshot));
     let published = async {

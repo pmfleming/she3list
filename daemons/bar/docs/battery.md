@@ -4,7 +4,7 @@ The native battery module replaces UPower for bar-daemon's laptop use case. It r
 
 ## State and behavior
 
-`battery.changed` and `bar.snapshot` include:
+`battery.changed` and `power.snapshot` include:
 
 - aggregate charge, charging state, external-power state, power rate, time estimates, health, and cycle count;
 - lightweight history metadata under `history`; full seven-day charge/power/time-to-full samples are fetched on demand with `battery.history` to keep frequent state events small;

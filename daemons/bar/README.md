@@ -1,19 +1,17 @@
 # bar-daemon
 
-The session service is split into independently restartable processes. Each has a socket of
-its own and accepts only its own methods and streams. All but one are on the binary socket
-([below](#the-sockets)). `bar-daemon` still speaks bar-api version 2, lines of JSON, with the
-existing object path and interface; there `bar.snapshot {}` returns its state.
+The session service is split into independently restartable processes. Each has a socket of its
+own, the [binary one](#the-sockets), and answers only its own methods and streams.
 
 | Executable / user service | Responsibilities | Session bus name |
 | --- | --- | --- |
-| `bar-daemon` | Media, audio, brightness, hardware OSD, theme, updates, search | `org.laufan.BarStatusDaemon` |
+| `bar-daemon` | Media, audio, brightness, hardware OSD, theme, search | none |
 | `notification-daemon` | Notification server, history, privacy and toast routing | `org.freedesktop.Notifications`, for all programs |
 | `power-daemon` | Battery, profiles, sleep, lid and critical-battery policy | none |
 | `compositor-daemon` | Workspace lifecycle, display policy, geometry and preferences | none |
 | `activity-daemon` | Agenda, locations, weather, clocks and timezone | none of its own |
 
-Each executable supports `daemon`, and `bar-daemon` also `client`. Each owns a
+Each executable supports `daemon`. Each owns a
 correspondingly named socket in `XDG_RUNTIME_DIR`. Shelllist connects directly to each owner. Enabling
 `services.bar-daemon.enable` installs and starts all five services under the
 configured session target, with separate failure/restart lifetimes. A service
@@ -23,17 +21,11 @@ The idle service does the same. Only the
 compositor process exits on compositor session replacement. Display and activity
 processes observe logind sleep transitions independently of power policy.
 
-The extracted executables, user services and sockets use the names above without
-the former `bar-` prefix. Deploy the matching Shelllist and restart the session
-to replace the old user services. D-Bus identities, configuration variables and
-persistent data paths retain their existing names for compatibility.
-
 Deploy the matching package and Shelllist together, stop the old monolithic
 service, and start the five new services. Persistent paths and helper/polkit IDs
 are unchanged; no data copy is needed. The activity owner refuses agenda startup
 while a legacy monolith is still running and holds its old bus name until
-shutdown, excluding later legacy startups. The status endpoint uses the distinct
-`org.laufan.BarStatusDaemon` name. For offline agenda maintenance, stop
+shutdown, excluding later legacy startups. For offline agenda maintenance, stop
 `activity-daemon.service` and prevent its activation during maintenance.
 Workspace shortcuts and maintenance commands remain `bar-daemon workspace ...`
 and `bar-daemon agenda ...`; idle callbacks address the power owner.
@@ -55,41 +47,15 @@ contract crate and the daemon framework, excluding PipeWire and Turso. Build and
 test the complete distribution with `cargo build --workspace` and
 `cargo test --workspace --all-targets`.
 
-## Shelllist Updates
+## Updates
 
-The desktop update monitor exports a genuine `shelllist-updates` StatusNotifierItem
-(with native menu and watcher recovery), reads the worker's bounded per-run ledger,
-and sends meaningful outcome notifications. `updates.queryHistory` supplies
-revision-fenced, searchable pages; `updates.readLog` supplies a bounded read-only
-worker journal or private manual rebuild log. `updates.getOverview` reads the
-installed worker's bounded, unprivileged status report for deployment/baseline,
-installed versions, successful checks and timer schedules, plus unresolved
-history issues. Recovery annotations never rewrite historical failures. See
-[worker status](docs/update-worker.md) for deadlines and executable configuration.
-The catalog also imports the existing
-user-owned `nixos-rebuild/history.jsonl` ledger and live markers under XDG state;
-`BAR_DAEMON_REBUILD_STATE_DIR` can override that directory. Explicit rebuild
-completion notifies even when unchanged; automatic no-change checks stay silent.
-Old successful rebuilds import without a popup backlog. No new update execution
-API is exposed. `bar-daemon debug update-history` diagnoses these reads without
-sending notifications or changing the running system.
+Everything about updates is asked at the [update daemon](../update/README.md). It hands a
+notification over with `notifications.notifyUpdate`, and a click on that one asks it to show the
+run. That is all that is left here.
 
-Install the matching Shelllist application for the launcher/icon/viewer and the
-matching update-worker with `notificationOwner = "desktop"`. Old/legacy records
-do not trigger desktop delivery. `BAR_DAEMON_UPDATE_DESKTOP=0` disables the tray and
-publisher for rollback; coordinate the worker's switch back to legacy ownership.
-`BAR_DAEMON_SHELLLIST` optionally supplies the absolute launcher executable when
-it is not on the user service's PATH. Native notifications have transactional
-idempotency keys; external notification backends receive summary-only messages
-without a claim of exactly-once delivery or retained action support.
+## What is whose
 
-Behavior, coverage, migration and evidence are in `docs/updates.md`
-in the repository of the older QML shell, which is not part of this one.
-
-
-Rust status, policy, and action service for a Quickshell desktop bar.
-
-Quickshell owns layout, rendering, animation, input, and system-tray menu hosting. `bar-daemon` owns session/system integration, normalized state, policy, and effects. It exposes `bar-api` version 2 over session D-Bus and through the retained JSON Lines client.
+The shell owns layout, rendering, animation, input, and system-tray menu hosting. The daemons own session/system integration, normalized state, policy, and effects.
 
 ## Current domains
 
@@ -102,7 +68,6 @@ Quickshell owns layout, rendering, animation, input, and system-tray menu hostin
 - power-profiles-daemon state, driver metadata, degradation state, and validated profile changes
 - systemd-logind sleep capabilities, active inhibitors, confirmed lock-before-suspend/hibernate actions, shared/separate idle profiles, and read-only ThinkPad sleep diagnostics
 - Native Freedesktop notification server with expiry, actions, DND, active state, and embedded Turso 0.8.4 history; resilient SwayNC fallback adapter
-- Event-driven NixOS delayed-update readiness and read-only worker job status
 - systemd-timedated timezone, city, abbreviation, and current UTC offset
 
 Notification storage now uses typed relational rows in `notifications-turso-v2.db`;
@@ -144,31 +109,11 @@ See [Building and testing the daemons](../README.md).
 ```sh
 bar-daemon daemon
 BAR_DAEMON_NOTIFICATION_BACKEND=swaync bar-daemon daemon # temporary fallback
-bar-daemon client
-bar-daemon debug protocol-registry
 bar-daemon debug sleep-diagnostics # read-only kernel/swap/ThinkPad evidence
 bar-daemon debug lock-state        # read-only Hyprland lock-notification probe
 ```
 
-JSONL example:
-
-```json
-{"op":"call","id":"snapshot","method":"bar.snapshot","params":{}}
-{"op":"subscribe","id":"subscribe","streams":["audio.changed","media.changed"]}
-{"op":"call","id":"media","method":"media.operation","params":{"operation":"play-pause"}}
-{"op":"call","id":"media-cycle","method":"media.operation","params":{"operation":"cycle"}}
-{"op":"call","id":"media-rewind","method":"media.operation","params":{"operation":"seek","offset_seconds":-30}}
-
-{"op":"shutdown","id":"shutdown"}
-```
-
-See [`docs/architecture.md`](docs/architecture.md) for ownership and recovery boundaries, [`docs/quality-policy.md`](docs/quality-policy.md) for metric baselines, [`docs/battery.md`](docs/battery.md) for ThinkPad setup, policy, and migration details, [`docs/power-sleep.md`](docs/power-sleep.md) for logind and Hyprland sleep integration, [`docs/activity-module-plan.md`](docs/activity-module-plan.md) for the Activity roadmap and configuration, and [`docs/protocol.md`](docs/protocol.md) for the complete transport contract.
-
-D-Bus endpoint:
-
-- Bus: `org.laufan.BarStatusDaemon`
-- Path: `/org/laufan/BarDaemon`
-- Interface: `org.laufan.BarDaemon1`
+See [`docs/architecture.md`](docs/architecture.md) for ownership and recovery boundaries, [`docs/quality-policy.md`](docs/quality-policy.md) for metric baselines, [`docs/battery.md`](docs/battery.md) for ThinkPad setup, policy, and migration details, [`docs/power-sleep.md`](docs/power-sleep.md) for logind and Hyprland sleep integration, [`docs/activity-module-plan.md`](docs/activity-module-plan.md) for the Activity roadmap and configuration, and [`docs/protocol.md`](docs/protocol.md) for what the messages do not say themselves.
 
 ## Offline Agenda export and restore
 
@@ -192,20 +137,25 @@ selecting it and restarting. See [the recovery runbook and isolated checks](test
 
 ## The sockets
 
-`power-daemon`, `activity-daemon`, `notification-daemon` and `compositor-daemon` listen on a socket
-of their name in `$XDG_RUNTIME_DIR`, such as `power-daemon.sock`, and speak the frames of the
-framework, see
+Each of the five daemons listens on a socket of its name in `$XDG_RUNTIME_DIR`, such as
+`power-daemon.sock`, and speaks the frames of the framework, see
 [how both sides behave](../../framework/contracts/socket-connection.md). The folder and the socket
 must be private (`0700`), and a caller must have the same user id. If it cannot listen, the daemon
 ends. A second daemon ends too, before it has touched anything. Both ends are the same build, and
 another one is turned away at the opening. The daemon does not start by being called: the target of
 the session starts it.
 
-`power.snapshot`, `activity.snapshot`, `notifications.snapshot` and `compositor.snapshot` have the
-state of all streams of their daemon, read at one moment. Every state has a `publication`, an `epoch` and a `revision`: a
-higher revision of the same epoch is newer, and another epoch is another start of the daemon. A
-watch begins with the whole state. Of the battery and of sleep every step is told, and a caller that
-is too slow hears how many it has missed; of the others it gets the newest.
+`bar.snapshot`, `power.snapshot`, `activity.snapshot`, `notifications.snapshot` and
+`compositor.snapshot` have the state of all streams of their daemon, read at one moment. Every state
+has a `publication`, an `epoch` and a `revision`: a higher revision of the same epoch is newer, and
+another epoch is another start of the daemon. What a method answers has none, because it is what
+this one call did and not what there is now. A state that is equal to the one before is not told. A
+watch begins with the whole state. Of the battery, of sleep and of the lights of the keyboard every
+step is told, and a caller that is too slow hears how many it has missed; of the others it gets the
+newest.
+
+When what observes a state has stopped, the state says so with `available` and `error`, and stays so
+until the daemon is started again.
 
 A longer change of the battery belongs to the connection that began it. Nobody else can see or
 cancel it. When the connection ends it is cancelled, and no other one begins before it is
@@ -224,57 +174,15 @@ while somebody watches `workarea.changed`. `compositor-daemon` belongs to one se
 compositor: when that is gone, the daemon ends with an error, and the next one is for the next
 session.
 
-## Direct Unix JSONL ingress
+Of the players, the sound, the screen and the colours it is the same once more. A player has two
+seconds to say that it has done something, and after that the answer is `Unconfirmed`. The lights of
+the keyboard are only looked for while somebody watches `osd-hardware.changed`. `theme.resolve` only
+shows colours, and `theme.configure` tells them to everybody. A list for `search.query` belongs to
+the connection that gave it, and goes with it.
 
-What follows is about `bar-daemon`, which is not on the binary socket yet.
-
-The shared listener serves `$XDG_RUNTIME_DIR/bar-daemon.sock`. Runtime directory
-and socket must be private `0700`, canonical and owned by this UID; the framework
-checks kernel peer identity. Listener failure fails the daemon, also for D-Bus
-users. The socket invokes the same exported in-process service boundary, domain
-coordinators and state store. It does not proxy D-Bus or start another set of
-state monitors. Event destinations are transport-neutral and each subscription
-retains its existing independent domain workers and bounded/coalesced sources.
-
-Ownership follows socket lifetime, never a frontend-supplied string. Subscription
-loss releases the demand for the hardware state and forwarders only for that owner. D-Bus ownership uses the
-shared connection monitor.
-
-Shelllist independently selects this listener with `SHELLLIST_BAR_SOCKET=1`.
-The bridge remains the default; a rebuild alone does not select the socket.
-Matching producer/frontend builds and an already-running daemon are required.
-There is no automatic bridge fallback after uncertain dispatch. Atomic read/event
-ordering and cached current-state recovery apply on both transports. Startup
-activation, maximum payload, sustained load, matched release performance,
-installed-session and OS-process-crash acceptance remain open.
-
-Private producer tests exercise actual Unix/D-Bus dispatch and validation parity,
-mixed subscriptions, unrelated audio bursts, foreign cancellation and independent
-cleanup of what is only observed on demand. These are not tests of the full desktop.
-
-## Atomic state publications
-
-Each stream projection carries `_publication: {epoch, revision, previous_epoch?}`.
-The same projection is used by `bar.snapshot`, initial subscription and changed
-events, captured with its per-domain clock under the state-store lock. Revisions
-are positive and at most 2^53 - 1; rollover starts a fresh random epoch and
-retains its predecessor through coalescing. Unchanged state does not advance;
-explicit history invalidations do. Health failures advance the affected domain's
-publication too, without stamping previously captured payloads.
-
-Effect receipts remain unchanged. Successful replies containing a domain also
-include a separately captured `data.snapshot` for that domain. Do not treat the
-original receipt as current state.
-`theme.resolve` is a pure preview; only `theme.configure` publishes live roles.
-Consumers remove `_publication` before interpreting domain-only payloads (notably
-the string-valued theme role map). Matching frontend/producer builds are required.
-
-Replacement watches may skip revisions. The bounded hardware-OSD stream still
-loses historical edges when lagged; a fresh cached read
-recovers only current state and must not replay effects. Tests cover atomic
-captured reads, health failure, independent clocks, rollover lineage, coalescing,
-receipt reconciliation and transition overflow. This is not periodic liveness,
-installed-session or release-performance acceptance.
+The tests start the real programs, on a private bus and in folders of their own. Where hardware is
+looked for, a variable says another place: `BAR_DAEMON_BACKLIGHT_ROOT`,
+`BAR_DAEMON_POWER_SUPPLY_ROOT` and `BAR_DAEMON_LED_ROOT`.
 
 ## Browser media sources
 

@@ -65,9 +65,11 @@ independent capabilities:
 
 | Module | Responsibility | Outbound baseline | Minimum locality |
 | --- | --- | ---: | ---: |
-| `api` | Route protocol methods to capability handlers | 12 | 79 |
-| `daemon` | Build the D-Bus service and process lifetime | 8 | 91 |
+| `daemon` | Answer on the socket of each daemon, and its process lifetime; a module for each | not measured | not measured |
 | `daemon::tasks` | Own and cancel domain monitor tasks | 9 | 88 |
+
+The numbers of `daemon` were 8 and 91 when its methods were routed in another module. Nobody has
+measured it since each daemon has its module there.
 
 An increase above these outbound baselines requires architecture review. Do not move dependencies
 behind a pass-through facade solely to lower a score. A valid change should instead keep domain
@@ -92,7 +94,7 @@ system effects.
 
 The earlier architecture baseline ran `measure architecture-rules` and `check`
 with RustQualityLens's generated-symbol fix. At that revision, all **774 references**
-resolve locally; the three configured rules have **zero violations**, complete
+resolve locally; the rules that were configured then have **zero violations**, complete
 evidence, and a passing policy check. The previous 14 unresolved Wayland references
 were analyzer limitations, not exemptions. `rust.identity_build_macros = true`
 explicitly trusts this checkout and dependencies to execute build-time code;

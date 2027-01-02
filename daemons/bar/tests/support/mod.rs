@@ -89,6 +89,7 @@ impl Session {
                 "BAR_DAEMON_POWER_SUPPLY_ROOT",
                 self.root.path().join("power-supply"),
             )
+            .env("BAR_DAEMON_LED_ROOT", self.root.path().join("leds"))
             .env("BAR_DAEMON_UPDATE_DESKTOP", "0")
             .env("DBUS_SESSION_BUS_ADDRESS", &self.address)
             .env("DBUS_SYSTEM_BUS_ADDRESS", &self.address)

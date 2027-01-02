@@ -64,8 +64,7 @@ let
       "bar-sharing-native"
       "bar-status"
     ];
-    # The update worker is a test-only dependency for real
-    # publisher/reader checks; bar also links its session and status crates.
+    # bar links the session and status crates of the updates.
     members = [
       "api/app"
       "api/bar"

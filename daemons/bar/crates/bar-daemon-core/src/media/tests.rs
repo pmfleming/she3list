@@ -1,4 +1,6 @@
 use super::*;
+use crate::activity::refusal::refused;
+use shelllist_daemon_core::socket::{Refused, Unknown};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 #[derive(Default)]
@@ -49,23 +51,129 @@ async fn raise_uses_root_capability_without_playback_and_propagates_failure() {
     let service = MediaService::default();
     *service.connection.write().await = Some(connection.clone());
     let id = "org.mpris.MediaPlayer2.browser";
-    let snapshot = read_player(&connection, id).await.unwrap();
+    let snapshot = read_player(&connection, id).await.unwrap().player;
     assert!(snapshot.can_raise);
     assert!(!snapshot.can_control);
-    assert_eq!(service.operation(Some(id), "raise").await.unwrap(), id);
+    let store = StateStore::default();
+    let raise = async |id: &str| {
+        let player_id = Some(id.into());
+        let action = Action::Raise;
+        let raised = service.operate(&store, Operation { player_id, action });
+        raised.await.map_err(refused::<NotOperated>)
+    };
+    assert_eq!(raise(id).await.unwrap(), id);
     assert_eq!(activation.calls.load(Ordering::SeqCst), 1);
 
     activation.supported.store(false, Ordering::SeqCst);
-    assert!(!read_player(&connection, id).await.unwrap().can_raise);
-    assert!(service.operation(Some(id), "raise").await.is_err());
+    let read = read_player(&connection, id).await.unwrap();
+    assert!(!read.player.can_raise);
+    assert_eq!(raise(id).await, Err(Refused::Said(NotOperated::NotAble)));
     assert_eq!(activation.calls.load(Ordering::SeqCst), 1);
 
     activation.supported.store(true, Ordering::SeqCst);
     activation.fail.store(true, Ordering::SeqCst);
-    assert!(service.operation(Some(id), "raise").await.is_err());
+    assert_eq!(raise(id).await, Err(Refused::Said(NotOperated::Rejected)));
     assert_eq!(activation.calls.load(Ordering::SeqCst), 2, "no retry");
-    assert!(service.operation(Some("invalid"), "raise").await.is_err());
+    for wrong in [
+        "invalid",
+        "org.mpris.MediaPlayer2.",
+        "org.mpris.MediaPlayer2.a b",
+    ] {
+        let (field, rule) = (field_name!("player_id"), Rule::Form);
+        assert_eq!(raise(wrong).await, Err(Refused::Invalid { field, rule }));
+    }
     assert_eq!(activation.calls.load(Ordering::SeqCst), 2);
+}
+
+/// What somebody else owns now, and a player that never answers.
+#[test]
+fn a_call_that_failed_says_whether_it_can_have_been_done() {
+    use zbus::fdo::Error as Said;
+    let of = |error: Said| refused::<NotOperated>(failed(error.into()));
+    let text = || "sentence".to_owned();
+    let said = Refused::Said;
+    assert_eq!(
+        of(Said::ServiceUnknown(text())),
+        said(NotOperated::NoPlayer)
+    );
+    assert_eq!(of(Said::UnknownMethod(text())), said(NotOperated::NotAble));
+    assert_eq!(of(Said::AccessDenied(text())), said(NotOperated::Rejected));
+    let unconfirmed = Refused::Unknown(Unknown::Unconfirmed);
+    assert_eq!(of(Said::NoReply(text())), unconfirmed);
+    let broken = failed(zbus::Error::InvalidReply);
+    assert_eq!(refused::<NotOperated>(broken), unconfirmed);
+}
+
+/// A player moves by seconds, and nobody is asked for what no player can do.
+#[tokio::test]
+async fn a_player_is_moved_by_a_day_at_most_and_never_by_nothing() {
+    let store = StateStore::default();
+    let service = MediaService::default();
+    for seconds in [0, DAY + 1, -DAY - 1, i64::MIN, i64::MAX] {
+        let operation = Operation {
+            player_id: Some(format!("{PREFIX}a")),
+            action: Action::Seek { seconds },
+        };
+        let error = service.operate(&store, operation).await.unwrap_err();
+        let Refused::Invalid { field, rule } = refused::<NotOperated>(error) else {
+            panic!("{seconds}");
+        };
+        assert_eq!(field, SECONDS);
+        let (least, most) = (-DAY, DAY);
+        let expected = match seconds {
+            0 => Rule::Form,
+            _ => Rule::Range { least, most },
+        };
+        assert_eq!(rule, expected, "{seconds}");
+    }
+}
+
+/// One player after the other, one that somebody has chosen, and what each of them does with its
+/// buttons. None of it asks a player.
+#[tokio::test]
+async fn a_choice_stays_as_long_as_its_player_is_there() {
+    let store = StateStore::default();
+    let service = MediaService::default();
+    let player = |name: &str| MediaPlayer {
+        id: format!("{PREFIX}{name}"),
+        ..MediaPlayer::default()
+    };
+    let choose = async |choice| service.choose(&store, choice).await;
+    let no_other = Refused::Said(NotChosen::NoOther);
+    service.publish(&store, vec![player("a")]).await;
+    let refusal = choose(Choice::Next).await.unwrap_err();
+    assert_eq!(refused::<NotChosen>(refusal), no_other);
+
+    service
+        .publish(&store, vec![player("a"), player("b")])
+        .await;
+    let state = choose(Choice::Next).await.unwrap();
+    assert_eq!(state.pinned_player, Some(player("b").id));
+    assert_eq!(state.active_player, state.pinned_player);
+    assert_eq!(store.snapshot().await.media, state);
+    let state = choose(Choice::Next).await.unwrap();
+    assert_eq!(state.active_player, Some(player("a").id), "round and round");
+    let state = choose(Choice::Player(player("b").id)).await.unwrap();
+    assert_eq!(state.active_player, Some(player("b").id));
+    let request = |name: &str, mode| ModeRequest {
+        player_id: player(name).id,
+        mode,
+    };
+    let seek = request("b", MediaControlMode::Seek);
+    let state = service.set_mode(&store, seek).await.unwrap();
+    assert_eq!(state.players[1].control_mode, MediaControlMode::Seek);
+
+    service.publish(&store, vec![player("a")]).await;
+    let state = store.snapshot().await.media;
+    assert_eq!((state.pinned_player, state.players.len()), (None, 1));
+    let gone = Refused::Said(NotChosen::NoPlayer);
+    let refusal = choose(Choice::Player(player("b").id)).await.unwrap_err();
+    assert_eq!(refused::<NotChosen>(refusal), gone);
+    let tracks = request("b", MediaControlMode::Tracks);
+    let refusal = service.set_mode(&store, tracks).await.unwrap_err();
+    assert_eq!(refused::<NotChosen>(refusal), gone);
+    let state = choose(Choice::Automatic).await.unwrap();
+    assert_eq!(state.active_player, Some(player("a").id));
 }
 
 #[tokio::test]
@@ -75,15 +183,9 @@ async fn missing_raise_capability_fails_closed() {
             .await
             .unwrap();
     let id = "org.mpris.MediaPlayer2.legacy";
-    assert!(!read_player(&connection, id).await.unwrap().can_raise);
+    let read = read_player(&connection, id).await.unwrap();
+    assert!(!read.player.can_raise);
     assert!(raise_player(&connection, id).await.is_err());
-    let mut old_snapshot = serde_json::to_value(MediaPlayer::default()).unwrap();
-    old_snapshot.as_object_mut().unwrap().remove("can_raise");
-    assert!(
-        !serde_json::from_value::<MediaPlayer>(old_snapshot)
-            .unwrap()
-            .can_raise
-    );
 }
 
 #[test]

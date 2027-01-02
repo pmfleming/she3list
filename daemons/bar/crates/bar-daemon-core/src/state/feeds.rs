@@ -2,7 +2,8 @@
 //!
 //! A state is written once for all who watch, and only when somebody does. Of most streams
 //! only the newest state counts. Of the others, where a caller wants to see every step, 128 are
-//! kept for a slow one.
+//! kept here until its connection takes them, and the connection keeps some too. A caller that
+//! falls behind further is told that it missed some, and gets the newest state.
 use std::{collections::BTreeMap, sync::Arc};
 
 use bar_api::{
@@ -25,6 +26,13 @@ use bar_api::{
         sleep::{PowerSleepChanged, PowerSleepState, SleepPolicyChanged, SleepPolicyState},
     },
     published::{Publication, Published},
+    status::{
+        HardwareChanged, OsdHardwareState,
+        audio::{AudioChanged, AudioState},
+        brightness::{BrightnessChanged, BrightnessState},
+        media::{MediaChanged, MediaState},
+        theme::{ThemeChanged, ThemeRoles},
+    },
 };
 use futures::{StreamExt as _, stream};
 use shelllist_daemon_core::{
@@ -78,6 +86,11 @@ stated! {
     PowerProfileChanged is PowerProfileState: newest, |s| s.power_profile.clone();
     PowerSleepChanged is PowerSleepState: every, |s| s.power_sleep.clone();
     SleepPolicyChanged is SleepPolicyState: newest, |s| s.sleep_policy.clone();
+    MediaChanged is MediaState: newest, |s| s.media.clone();
+    AudioChanged is AudioState: newest, |s| s.audio.clone();
+    BrightnessChanged is BrightnessState: newest, |s| s.brightness.clone();
+    HardwareChanged is OsdHardwareState: every, |s| s.osd_hardware.clone();
+    ThemeChanged is ThemeRoles: newest, |s| s.theme.clone();
 }
 
 /// The state of a stream as its callers get it: also an answer and a snapshot have this one.

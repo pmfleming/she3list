@@ -38,7 +38,9 @@ const DISCOVERY_FALLBACK: Duration = Duration::from_secs(600);
 const DISCOVERY_FALLBACK_WITHOUT_UDEV: Duration = Duration::from_secs(30);
 
 pub(crate) async fn monitor(state: StateStore) {
-    monitor_with(state, PathBuf::from(LED_ROOT), led_uevents()).await;
+    // A test says where its own are.
+    let root = std::env::var_os("BAR_DAEMON_LED_ROOT").unwrap_or_else(|| LED_ROOT.into());
+    monitor_with(state, PathBuf::from(root), led_uevents()).await;
 }
 
 /// LED class hotplug from kernel uevents (netlink group 1, readable without

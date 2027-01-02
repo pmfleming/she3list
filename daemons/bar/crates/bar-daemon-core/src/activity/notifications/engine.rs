@@ -1098,7 +1098,7 @@ impl NotificationEngine {
     }
 
     pub(crate) async fn run_routes(self: Arc<Self>) {
-        let mut changes = self.state.changes(&[crate::protocol::stream::WORKSPACES]);
+        let mut changes = self.state.changes(&[crate::stream::WORKSPACES]);
         loop {
             changes.next().await;
             let _mutation = self.mutations.lock().await;

@@ -321,10 +321,9 @@ impl ActivityService {
     }
 
     async fn monitor_sources(self: Arc<Self>) {
-        let mut changes = self.state.changes(&[
-            crate::protocol::stream::TIMEZONE,
-            crate::protocol::stream::POWER_SLEEP,
-        ]);
+        let mut changes = self
+            .state
+            .changes(&[crate::stream::TIMEZONE, crate::stream::POWER_SLEEP]);
         // Provider I/O (calendars, forecasts) runs beside this loop: a timezone
         // change must publish now, not after the next forecast timeout.
         self.spawn_refresh();
@@ -334,7 +333,7 @@ impl ActivityService {
             tokio::select! {
                 _ = refresh.tick() => self.spawn_refresh(),
                 stream = changes.next() => {
-                    if stream == crate::protocol::stream::TIMEZONE {
+                    if stream == crate::stream::TIMEZONE {
                         self.record_accepted().await;
                         self.publish_state(None).await;
                         // A new unsaved current location needs its own forecast.
@@ -1023,7 +1022,7 @@ mod tests {
             .create_todo("Keep endpoint".into(), None, Some("2030-10-30".into()), 0)
             .await
             .unwrap();
-        let mut events = service.state.changes(&[crate::protocol::stream::ACTIVITY]);
+        let mut events = service.state.changes(&[crate::stream::ACTIVITY]);
         let monitor = tokio::spawn(std::sync::Arc::clone(&service).monitor_sources());
         tokio::time::timeout(std::time::Duration::from_secs(3), async {
             loop {
@@ -1524,7 +1523,7 @@ mod tests {
         let revision = || {
             service.state.read(|s| {
                 (
-                    s.publications[crate::protocol::stream::ACTIVITY].revision,
+                    s.publications[crate::stream::ACTIVITY].revision,
                     s.activity.syncing,
                 )
             })

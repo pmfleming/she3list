@@ -14,7 +14,7 @@ use shelllist_daemon_tokio::{
 };
 
 use super::{tasks::MonitorTasks, work::Work};
-use crate::{component::Component, state::StateStore};
+use crate::state::StateStore;
 
 mod battery;
 mod operations;
@@ -83,13 +83,12 @@ impl api::Handler for PowerDaemon {
     }
 }
 
-pub(super) async fn run(native: bar_native_api::NativeProviders) -> Result<()> {
+pub(crate) async fn run(native: bar_native_api::NativeProviders) -> Result<()> {
     let shutdown = Shutdown::register()?;
     // First of all: a second daemon ends here, before it has touched anything.
     let listener =
         FrameListener::bind(&crate::paths::runtime_dir()?, api::PowerDaemon::SOCKET).await?;
-    let mut state = StateStore::for_component(Component::Power);
-    state.native = native;
+    let state = StateStore::with(native);
     let notifications = crate::activity::notifications::service::NotificationService::remote();
     let tasks = MonitorTasks::power(state.clone(), &notifications);
     let daemon = Arc::new(PowerDaemon::new(state));

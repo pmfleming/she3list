@@ -8,7 +8,25 @@ pub enum AudioCommand {
     SetMuted(Option<bool>),
     SetInputMuted(Option<bool>),
 }
-pub type AudioReply = Option<oneshot::Sender<Result<AudioState, String>>>;
+/// Why a change of the sound has no result. Each has a sentence for the journal.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AudioFailure {
+    /// Nobody answered before anything was changed.
+    Unavailable(String),
+    /// There is nothing to change.
+    NoDevice(String),
+    /// It was sent, and nobody knows what became of it.
+    Unconfirmed(String),
+}
+impl std::fmt::Display for AudioFailure {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let (Self::Unavailable(sentence) | Self::NoDevice(sentence) | Self::Unconfirmed(sentence)) =
+            self;
+        formatter.write_str(sentence)
+    }
+}
+impl std::error::Error for AudioFailure {}
+pub type AudioReply = Option<oneshot::Sender<Result<AudioState, AudioFailure>>>;
 pub type Work<'a> = Pin<Box<dyn Future<Output = ()> + Send + 'a>>;
 pub trait AudioPublisher: Send + Sync {
     fn update_audio(&self, value: AudioState) -> Work<'_>;
@@ -24,15 +42,16 @@ impl AudioControl {
     pub fn from_sender(sender: mpsc::Sender<(AudioCommand, AudioReply)>) -> Self {
         Self { sender }
     }
-    pub async fn execute(&self, command: AudioCommand) -> Result<AudioState, String> {
+    pub async fn execute(&self, command: AudioCommand) -> Result<AudioState, AudioFailure> {
         let (reply, response) = oneshot::channel();
         self.sender
             .send((command, Some(reply)))
             .await
-            .map_err(|_| "audio controller stopped".to_string())?;
+            .map_err(|_| AudioFailure::Unavailable("audio controller stopped".into()))?;
+        let stopped = "audio controller stopped before replying";
         response
             .await
-            .map_err(|_| "audio controller stopped before replying".to_string())?
+            .map_err(|_| AudioFailure::Unconfirmed(stopped.into()))?
     }
 }
 #[derive(Default, Clone)]

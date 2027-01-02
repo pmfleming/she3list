@@ -30,7 +30,6 @@ use crate::{
         },
         refusal::Words,
     },
-    component::Component,
     state::StateStore,
 };
 
@@ -140,7 +139,7 @@ impl api::Handler for NotificationDaemon {
     }
 }
 
-pub(super) async fn run(native: bar_native_api::NativeProviders) -> Result<()> {
+pub(crate) async fn run(native: bar_native_api::NativeProviders) -> Result<()> {
     let shutdown = Shutdown::register()?;
     // First of all: a second daemon ends here, before it has touched anything.
     let listener = FrameListener::bind(
@@ -152,8 +151,7 @@ pub(super) async fn run(native: bar_native_api::NativeProviders) -> Result<()> {
         .build()
         .await
         .context("connect to the session bus")?;
-    let mut state = StateStore::for_component(Component::Notifications);
-    state.native = native;
+    let state = StateStore::with(native);
     let external = env::var("BAR_DAEMON_NOTIFICATION_BACKEND")
         .is_ok_and(|backend| backend.eq_ignore_ascii_case("swaync"));
     let notifications = if external {

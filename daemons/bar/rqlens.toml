@@ -43,15 +43,9 @@ fuzz_seconds = 30
 sanitizers = [] # address, leak, memory, or thread
 miri = false
 
-# Cargo-qualified architecture constraints keep protocol and domain code
-# independent from transport orchestration. api, daemon, and daemon::tasks are
-# intentional composition roots; docs/quality-policy.md owns their fan-out baseline.
-[[architecture.rules]]
-id = "protocol-does-not-depend-on-api"
-from = ["bar-daemon-core::shared::protocol"]
-deny = ["bar-daemon-core::shared::api", "bar-daemon-core::shared::api::**"]
-level = "error"
-
+# Cargo-qualified architecture constraints keep domain code independent from
+# transport orchestration. daemon and daemon::tasks are intentional composition
+# roots; docs/quality-policy.md owns their fan-out baseline.
 [[architecture.rules]]
 id = "domains-do-not-depend-on-transport"
 from = [
@@ -77,11 +71,8 @@ from = [
   "bar-daemon-core::shared::work_area",
 ]
 deny = [
-  "bar-daemon-core::shared::api",
-  "bar-daemon-core::shared::api::**",
   "bar-daemon-core::shared::daemon",
   "bar-daemon-core::shared::daemon::**",
-  "bar-daemon-core::shared::client",
 ]
 level = "error"
 

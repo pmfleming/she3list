@@ -1,7 +1,7 @@
 //! One PipeWire control thread; publish before completing admitted effects.
 use super::{AudioConnection, AudioState, StateStore};
 pub(crate) use bar_native_api::AudioCommand;
-use bar_native_api::{AudioControl, AudioReply};
+use bar_native_api::{AudioControl, AudioFailure, AudioReply};
 use tokio::sync::mpsc;
 
 pub(crate) fn new(state: StateStore) -> AudioControl {
@@ -44,7 +44,7 @@ fn run(
 fn execute_audio(
     connection: &mut Option<AudioConnection>,
     command: AudioCommand,
-) -> Result<AudioState, String> {
+) -> Result<AudioState, AudioFailure> {
     let result = (|| {
         let connection = match &mut *connection {
             Some(connection) => connection,
@@ -61,7 +61,13 @@ fn execute_audio(
         // adjustment/toggle after a disconnect or verification failure.
         *connection = None;
     }
-    result.map_err(|error: anyhow::Error| error.to_string())
+    // What does not say more about itself failed before anything was sent.
+    result.map_err(
+        |error: anyhow::Error| match error.downcast::<AudioFailure>() {
+            Ok(failure) => failure,
+            Err(error) => AudioFailure::Unavailable(format!("{error:#}")),
+        },
+    )
 }
 
 fn batch(commands: &[(AudioCommand, AudioReply)], first: AudioCommand) -> (usize, AudioCommand) {
@@ -90,7 +96,7 @@ fn batch(commands: &[(AudioCommand, AudioReply)], first: AudioCommand) -> (usize
 async fn publish_audio_result(
     state: &StateStore,
     commands: &mut [(AudioCommand, AudioReply)],
-    result: Result<AudioState, String>,
+    result: Result<AudioState, AudioFailure>,
 ) {
     if let Ok(audio) = &result {
         state.update_audio(audio.clone()).await;
@@ -106,6 +112,7 @@ async fn publish_audio_result(
 mod tests {
     use super::{AudioCommand, publish_audio_result};
     use crate::{AudioState, StateStore};
+    use bar_native_api::AudioFailure;
     use tokio::sync::oneshot;
 
     #[derive(Default)]
@@ -135,16 +142,9 @@ mod tests {
         let changes = memory.changes.load(std::sync::atomic::Ordering::SeqCst);
         let (reply, response) = oneshot::channel();
         let mut commands = [(AudioCommand::SetMuted(None), Some(reply))];
-        publish_audio_result(
-            &state,
-            &mut commands,
-            Err("PipeWire disconnected before readback".into()),
-        )
-        .await;
-        assert_eq!(
-            response.await.unwrap(),
-            Err("PipeWire disconnected before readback".into())
-        );
+        let failure = AudioFailure::Unconfirmed("PipeWire disconnected before readback".into());
+        publish_audio_result(&state, &mut commands, Err(failure.clone())).await;
+        assert_eq!(response.await.unwrap(), Err(failure));
         assert_eq!(memory.value.read().await.clone(), before);
         assert_eq!(
             memory.changes.load(std::sync::atomic::Ordering::SeqCst),

@@ -18,7 +18,7 @@ use pw::{
 };
 use tokio::{sync::mpsc, time::sleep};
 
-use bar_native_api::{AudioPublisher, AudioState};
+use bar_native_api::{AudioFailure, AudioPublisher, AudioState};
 type StateStore = Arc<dyn AudioPublisher>;
 
 pub(crate) mod controller;
@@ -192,7 +192,7 @@ impl AudioConnection {
         let (sink, _) = probe_default(self)?;
         let volume = adjusted_volume(sink.volume, delta_percent);
         set_node(self, &sink, Some(volume), Some(false), "sink")?;
-        self.snapshot()
+        self.verified()
     }
 
     fn set_muted(&self, muted: Option<bool>) -> Result<AudioState> {
@@ -204,12 +204,14 @@ impl AudioConnection {
             Some(requested_mute(sink.muted, muted)),
             "sink",
         )?;
-        self.snapshot()
+        self.verified()
     }
 
     fn set_input_muted(&self, muted: Option<bool>) -> Result<AudioState> {
         let (_, source) = probe_default(self)?;
-        let source = source.context("no PipeWire audio source is available")?;
+        let source = source.ok_or_else(|| {
+            AudioFailure::NoDevice("no PipeWire audio source is available".into())
+        })?;
         set_node(
             self,
             &source,
@@ -217,13 +219,23 @@ impl AudioConnection {
             Some(requested_mute(source.muted, muted)),
             "source",
         )?;
-        self.snapshot()
+        self.verified()
+    }
+
+    /// What a change has led to.
+    fn verified(&self) -> Result<AudioState> {
+        Ok(self.snapshot().map_err(unconfirmed)?)
     }
 
     fn snapshot(&self) -> Result<AudioState> {
         let (sink, source) = probe_default(self)?;
         Ok(audio_state(sink, source))
     }
+}
+
+/// For what fails after a change was sent.
+fn unconfirmed(error: anyhow::Error) -> AudioFailure {
+    AudioFailure::Unconfirmed(format!("{error:#}"))
 }
 
 fn adjusted_volume(current: f32, delta_percent: i16) -> f32 {
@@ -481,7 +493,7 @@ fn probe_default(connection: &AudioConnection) -> Result<(SinkProbe, Option<Sink
     let default_sink_name = state.default_sink_name.borrow();
     let default_source_name = state.default_source_name.borrow();
     let mut sink = preferred_node(&sinks, &default_sink_name)
-        .context("no PipeWire audio sink is available")?;
+        .ok_or_else(|| AudioFailure::NoDevice("no PipeWire audio sink is available".into()))?;
     let mut source = preferred_node(&sources, &default_source_name);
     let routes = state.routes.borrow();
     apply_route(&mut sink, &routes, pw::spa::sys::SPA_DIRECTION_OUTPUT);
@@ -836,13 +848,18 @@ fn set_parameter<P: ProxyT + 'static>(
             }
         })
         .register();
-    pipewire_roundtrip(main_loop, core)?;
+    let answered = pipewire_roundtrip(main_loop, core);
     if !applied.get() {
-        bail!("default PipeWire {node_kind} disappeared");
+        answered?;
+        let sentence = format!("default PipeWire {node_kind} disappeared");
+        return Err(AudioFailure::NoDevice(sentence).into());
     }
     // set_param is issued inside the registry callback, after the first sync.
     // Flush/acknowledge it before dropping the proxy and verifying the result.
-    pipewire_roundtrip(main_loop, core)
+    answered
+        .and_then(|()| pipewire_roundtrip(main_loop, core))
+        .map_err(unconfirmed)?;
+    Ok(())
 }
 
 fn set_route(
@@ -1165,12 +1182,17 @@ mod tests {
             id: u32::MAX,
             ..Default::default()
         };
-        assert!(super::set_node(&connection, &missing, None, Some(true), "sink").is_err());
+        let refused = super::set_node(&connection, &missing, None, Some(true), "sink");
+        let gone = |error: anyhow::Error| {
+            matches!(error.downcast_ref(), Some(super::AudioFailure::NoDevice(_)))
+        };
+        assert!(refused.is_err_and(gone));
         let missing = super::RouteProbe {
             device_id: u32::MAX,
             ..Default::default()
         };
-        assert!(super::set_route(&connection, &missing, None, Some(true), "sink").is_err());
+        let refused = super::set_route(&connection, &missing, None, Some(true), "sink");
+        assert!(refused.is_err_and(gone));
         assert_eq!(connection.snapshot().unwrap().sink_name, "osd-test-output");
         assert!(connection.set_muted(Some(true)).unwrap().muted);
         assert!(!connection.set_muted(None).unwrap().muted);

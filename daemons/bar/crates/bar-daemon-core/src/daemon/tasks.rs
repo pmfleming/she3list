@@ -9,27 +9,28 @@ use crate::{
     brightness::BrightnessService,
     hyprland,
     media::{self, MediaService},
-    osd_hardware, power,
-    protocol::stream::{
+    osd_hardware, power, sleep,
+    state::StateStore,
+    stream::{
         ACTIVITY, AUDIO, BATTERY, BRIGHTNESS, COMPOSITOR, DISPLAY_POLICY, MEDIA,
         NOTIFICATION_ACTIVE, NOTIFICATIONS, OSD_HARDWARE, POWER_PROFILE, POWER_SLEEP, SLEEP_POLICY,
-        TIMEZONE, UPDATES, WORKAREA, WORKSPACES,
+        TIMEZONE, WORKAREA, WORKSPACES,
     },
-    sleep,
-    state::StateStore,
-    timezone, updates,
+    timezone,
 };
 
-/// What the monitors of `bar-daemon` need.
-pub(super) struct Inputs {
-    pub(super) state: StateStore,
-    pub(super) media: MediaService,
-    pub(super) brightness: BrightnessService,
+/// What a daemon does when one of its monitors stops.
+enum Then {
+    /// It ends, and the user manager starts it again.
+    Restart,
+    /// The others go on. An effect of this one may have an end that nobody knows, so it is not
+    /// started again without somebody who looks at it.
+    GoOn,
 }
 
 pub(super) struct MonitorTasks {
     group: TaskGroup,
-    component: crate::component::Component,
+    then: Then,
     failure: tokio::sync::watch::Sender<Option<String>>,
     state: StateStore,
 }
@@ -65,12 +66,7 @@ impl MonitorTasks {
         domains: &'static [&'static str],
         future: impl Future<Output = ()> + Send + 'static,
     ) {
-        let restart = matches!(
-            self.component,
-            crate::component::Component::Bar
-                | crate::component::Component::Notifications
-                | crate::component::Component::Activity
-        );
+        let restart = matches!(self.then, Then::Restart);
         self.group.spawn(
             name,
             supervise(
@@ -83,35 +79,32 @@ impl MonitorTasks {
         );
     }
 
-    fn empty(state: StateStore) -> Self {
+    fn empty(state: StateStore, then: Then) -> Self {
         Self {
             group: TaskGroup::default(),
             failure: tokio::sync::watch::channel(None).0,
-            component: state.component(),
+            then,
             state,
         }
     }
     pub(super) fn bar(
-        Inputs {
-            state,
-            media,
-            brightness,
-        }: Inputs,
+        state: StateStore,
+        media: MediaService,
+        brightness: BrightnessService,
     ) -> Self {
-        let tasks = Self::empty(state.clone());
+        let tasks = Self::empty(state.clone(), Then::Restart);
         tasks.add("media", &[MEDIA], media::monitor(state.clone(), media));
         tasks.add("audio", &[AUDIO], audio::monitor(state.clone()));
         tasks.add("brightness", &[BRIGHTNESS], brightness.monitor());
         tasks.add(
             "osd-hardware",
             &[OSD_HARDWARE],
-            osd_hardware::monitor(state.clone()),
+            osd_hardware::monitor(state),
         );
-        tasks.add("updates", &[UPDATES], updates::monitor(state));
         tasks
     }
     pub(super) fn power(state: StateStore, notifications: &NotificationService) -> Self {
-        let tasks = Self::empty(state.clone());
+        let tasks = Self::empty(state.clone(), Then::GoOn);
         tasks.add(
             "battery",
             &[BATTERY],
@@ -137,7 +130,7 @@ impl MonitorTasks {
         tasks
     }
     pub(super) fn compositor(state: StateStore) -> Self {
-        let tasks = Self::empty(state.clone());
+        let tasks = Self::empty(state.clone(), Then::GoOn);
         tasks.add("hyprland", &[WORKSPACES], hyprland::monitor(state.clone()));
         tasks.add(
             "work-area",
@@ -170,7 +163,7 @@ impl MonitorTasks {
         tasks
     }
     pub(super) fn activity(state: StateStore, activity: Arc<ActivityService>) -> Self {
-        let tasks = Self::empty(state.clone());
+        let tasks = Self::empty(state.clone(), Then::Restart);
         tasks.add("activity", &[ACTIVITY], activity.monitor());
         tasks.add("timezone", &[TIMEZONE], timezone::monitor(state.clone()));
         tasks.add(
@@ -185,7 +178,7 @@ impl MonitorTasks {
         notifications: Arc<NotificationService>,
         connection: zbus::Connection,
     ) -> Self {
-        let tasks = Self::empty(state.clone());
+        let tasks = Self::empty(state.clone(), Then::Restart);
         if notifications.native_engine().is_some() {
             tasks.add(
                 "notification-routing",
@@ -220,7 +213,10 @@ impl MonitorTasks {
 #[cfg(test)]
 mod tests {
     use super::supervise;
-    use crate::{model::AudioState, protocol::stream, state::StateStore};
+    use bar_api::status::{audio::AudioChanged, brightness::BrightnessChanged};
+    use futures::{FutureExt as _, StreamExt as _};
+
+    use crate::{model::AudioState, state::StateStore, stream};
 
     #[tokio::test]
     async fn safe_owner_failure_requests_restart_after_publishing_unavailable() {
@@ -256,28 +252,23 @@ mod tests {
                     ..Default::default()
                 })
                 .await;
-            let mut audio = state.subscribe_domains(&[stream::AUDIO]);
-            let mut other = state.subscribe_domains(&[stream::BRIGHTNESS]);
+            let mut audio = state.told::<AudioChanged>();
+            let mut other = state.told::<BrightnessChanged>();
             supervise(state.clone(), "audio", &[stream::AUDIO], None, async move {
                 assert!(!panic, "injected monitor panic");
             })
             .await;
-            let unavailable = audio.recv().await.unwrap();
-            assert_eq!(unavailable.data["available"], false);
+            let unavailable = audio.next().await.unwrap().state;
+            assert!(!unavailable.available);
+            let reason = if panic { "panicked" } else { "exited" };
+            assert!(unavailable.error.unwrap().contains(reason));
             assert!(
-                unavailable.data["error"]
-                    .as_str()
-                    .unwrap()
-                    .contains(if panic { "panicked" } else { "exited" })
+                other.next().now_or_never().is_none(),
+                "unrelated domain is untouched"
             );
-            assert!(other.try_recv().is_err(), "unrelated domain is untouched");
             assert!(!state.snapshot().await.audio.available);
             assert!(!state.read(|s| s.audio.available).await);
-            let reply = state.fence_reply(crate::api::success(serde_json::json!({
-                "audio": {"available": true}, "operation": {"completed": true}
-            })));
-            assert_eq!(reply["data"]["audio"]["available"], false);
-            assert_eq!(reply["data"]["operation"]["completed"], true);
+
             // A late action completion must not claim the dead monitor recovered.
             state
                 .update_audio(AudioState {
@@ -286,9 +277,8 @@ mod tests {
                     ..Default::default()
                 })
                 .await;
-            assert_eq!(audio.recv().await.unwrap().data["available"], false);
-            let (snapshot, _) = state.snapshot_and_subscribe_domains(&[stream::AUDIO]).await;
-            assert!(!snapshot.audio.available);
+            assert!(!audio.next().await.unwrap().available);
+            assert!(!state.status_snapshot().await.audio.available);
         }
     }
 }

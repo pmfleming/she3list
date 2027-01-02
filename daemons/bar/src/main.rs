@@ -1,7 +1,7 @@
 use std::io::IsTerminal;
 
 use anyhow::Result;
-use bar_daemon::{protocol, run_client, run_daemon};
+use bar_daemon::run_daemon;
 use clap::{Parser, Subcommand};
 use tracing_subscriber::EnvFilter;
 
@@ -14,10 +14,8 @@ struct Cli {
 
 #[derive(Debug, Subcommand)]
 enum Command {
-    /// Run the session D-Bus service.
+    /// Run the daemon of this session.
     Daemon,
-    /// Bridge JSON Lines on stdin/stdout to the session service.
-    Client,
     /// Capture the invoking monitor and run a serialized workspace command.
     Workspace {
         #[arg(value_enum)]
@@ -52,7 +50,7 @@ enum Command {
         #[command(subcommand)]
         command: bar_daemon::AgendaMaintenance,
     },
-    /// Print protocol metadata or local diagnostics.
+    /// Print what this computer says about sleep and the lock.
     Debug {
         #[command(subcommand)]
         command: DebugCommand,
@@ -61,9 +59,6 @@ enum Command {
 
 #[derive(Debug, Subcommand)]
 enum DebugCommand {
-    ProtocolRegistry,
-    /// Read worker/manual rebuild history without updating or notifying.
-    UpdateHistory,
     /// Read kernel/swap/ThinkPad sleep evidence without initiating sleep.
     SleepDiagnostics,
     /// Observe compositor lock confirmation without requesting a lock or sleep.
@@ -87,7 +82,7 @@ async fn main() -> Result<()> {
 async fn dispatch(command: Command) -> Result<()> {
     match command {
         Command::Daemon => run_daemon().await,
-        Command::Client => run_client().await,
+
         Command::Workspace {
             command,
             monitor,
@@ -102,13 +97,12 @@ async fn dispatch(command: Command) -> Result<()> {
             episode,
         } => bar_daemon::run_idle_sleep(sleep_minutes, &generation, episode).await,
         Command::Debug { command } => {
-            let value = match command {
-                DebugCommand::ProtocolRegistry => protocol::registry(),
-                DebugCommand::UpdateHistory => bar_daemon::update_history().await?,
+            let found = match command {
                 DebugCommand::SleepDiagnostics => bar_daemon::sleep_diagnostics(),
-                DebugCommand::LockState => bar_daemon::inspect_lock().await?,
+                DebugCommand::LockState if bar_daemon::inspect_lock().await? => "locked".into(),
+                DebugCommand::LockState => "not locked".into(),
             };
-            println!("{}", serde_json::to_string_pretty(&value)?);
+            println!("{found}");
             Ok(())
         }
     }
@@ -196,12 +190,7 @@ mod tests {
                 .command,
             Command::Daemon
         ));
-        assert!(matches!(
-            Cli::try_parse_from(["bar-daemon", "client"])
-                .unwrap()
-                .command,
-            Command::Client
-        ));
+        assert!(Cli::try_parse_from(["bar-daemon", "client"]).is_err());
     }
 
     #[tokio::test]

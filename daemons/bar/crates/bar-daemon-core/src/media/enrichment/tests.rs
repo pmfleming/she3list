@@ -1,18 +1,15 @@
 use super::{Completed, Enrichment, Ticket};
-use crate::{
-    media::{
-        source,
-        youtube::{Fetcher, Metadata},
-    },
-    model::MediaPlayer,
+use crate::media::{
+    Found, source,
+    youtube::{Fetcher, Metadata},
 };
+use bar_api::status::media::{LookedUp, MediaPlayer, PlaybackStatus};
 use std::sync::Arc;
 
-fn player(id: &str, video: &str) -> MediaPlayer {
-    MediaPlayer {
+fn player(id: &str, video: &str) -> Found {
+    let player = MediaPlayer {
         id: id.into(),
-        owner: ":1.42".into(),
-        playback_status: "playing".into(),
+        playback_status: PlaybackStatus::Playing,
         can_control: true,
         can_play: true,
         can_pause: true,
@@ -23,7 +20,9 @@ fn player(id: &str, video: &str) -> MediaPlayer {
         )
         .source,
         ..MediaPlayer::default()
-    }
+    };
+    let owner = ":1.42".into();
+    Found { owner, player }
 }
 fn enabled() -> Enrichment {
     Enrichment {
@@ -31,7 +30,7 @@ fn enabled() -> Enrichment {
         ..Enrichment::default()
     }
 }
-fn result(state: &Enrichment, player: &MediaPlayer) -> Completed {
+fn result(state: &Enrichment, Found { player, .. }: &Found) -> Completed {
     Completed {
         video: source::youtube_video_id(&player.source.as_ref().unwrap().url).unwrap(),
         tickets: vec![Ticket {
@@ -57,7 +56,7 @@ async fn disabled_is_offline_and_success_fills_only_missing_fields_with_provenan
     assert!(disabled.tasks.is_empty());
     assert_eq!(players[0], raw);
     let mut state = enabled();
-    players[0].title = "Browser title".into();
+    players[0].player.title = "Browser title".into();
     let original = players[0].clone();
     state.prepare(&mut players);
     assert_eq!(state.tasks.len(), 1);
@@ -75,19 +74,19 @@ async fn disabled_is_offline_and_success_fills_only_missing_fields_with_provenan
         .unwrap()
         .path()
         .to_owned();
-    players[0].position_us = 1_000_000;
-    players[0].can_pause = false;
+    players[0].player.position_us = 1_000_000;
+    players[0].player.can_pause = false;
     state.prepare(&mut players); // Timing/capability signals must not invalidate the ticket.
     state.complete(completed, &mut players);
-    assert_eq!(players[0].title, "Browser title");
-    assert_eq!(players[0].artist, "Channel");
-    assert!(players[0].art_url.starts_with("file:"));
-    assert_eq!(players[0].metadata_sources.len(), 2);
-    assert_eq!(players[0].metadata_sources["artist"], "youtube-oembed");
-    assert_eq!(players[0].source, raw.source);
-    assert_eq!(players[0].id, raw.id);
-    assert_eq!(players[0].playback_status, raw.playback_status);
-    assert!(players[0].can_seek);
+    let (shown, raw) = (&players[0].player, &raw.player);
+    assert_eq!(shown.title, "Browser title");
+    assert_eq!(shown.artist, "Channel");
+    assert!(shown.art_url.starts_with("file:"));
+    assert_eq!(shown.looked_up, [LookedUp::Artist, LookedUp::Artwork]);
+    assert_eq!(shown.source, raw.source);
+    assert_eq!(shown.id, raw.id);
+    assert_eq!(shown.playback_status, raw.playback_status);
+    assert!(shown.can_seek);
     state.cache.clear();
     assert!(path.exists(), "current artwork outlives cache eviction");
     drop(state);
@@ -98,22 +97,12 @@ async fn disabled_is_offline_and_success_fills_only_missing_fields_with_provenan
 
     let mut state = enabled();
     let mut supplied = original;
-    supplied.artist = "Browser channel".into();
-    supplied.art_url = "https://browser.example/cover.jpg".into();
+    supplied.player.artist = "Browser channel".into();
+    supplied.player.art_url = "https://browser.example/cover.jpg".into();
     let before = supplied.clone();
     state.prepare(std::slice::from_mut(&mut supplied));
     assert!(state.tasks.is_empty(), "complete metadata needs no request");
     assert_eq!(supplied, before);
-    let legacy = serde_json::to_value(&supplied).unwrap();
-    assert!(legacy.get("owner").is_none());
-    let mut legacy = legacy;
-    legacy.as_object_mut().unwrap().remove("metadata_sources");
-    assert!(
-        serde_json::from_value::<MediaPlayer>(legacy)
-            .unwrap()
-            .metadata_sources
-            .is_empty()
-    );
 }
 
 #[tokio::test]
@@ -129,10 +118,10 @@ async fn late_results_cannot_follow_owner_content_generation_or_removal() {
         match change {
             "url" | "aba" => players[0] = player("browser", "abcdefghijk"),
             "owner" => players[0].owner = ":1.99".into(),
-            "title" => players[0].title = "New browser metadata".into(),
-            "album" => players[0].album = "New album".into(),
-            "length" => players[0].length_us = 1_000_000,
-            "clear" => players[0].source = None,
+            "title" => players[0].player.title = "New browser metadata".into(),
+            "album" => players[0].player.album = "New album".into(),
+            "length" => players[0].player.length_us = 1_000_000,
+            "clear" => players[0].player.source = None,
             "removed" => players.clear(),
             _ => unreachable!(),
         }
@@ -145,7 +134,7 @@ async fn late_results_cannot_follow_owner_content_generation_or_removal() {
         assert!(
             players
                 .iter()
-                .all(|p| p.art_url.is_empty() && p.artist.is_empty()),
+                .all(|it| it.player.art_url.is_empty() && it.player.artist.is_empty()),
             "{change}"
         );
     }

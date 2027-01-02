@@ -50,9 +50,9 @@
 //!
 //! ```compile_fail,E0277
 //! # use std::time::Duration;
-//! # fn ask(bar: &client::Client<bar_api::BarDaemon>) {
+//! # fn ask(bluetooth: &client::Client<bt_api::BtDaemon>) {
 //! let wait = Duration::from_secs(5);
-//! let _ = bar.call::<clip_api::methods::HistoryRevision>(&serde_json::json!({}), wait);
+//! let _ = bluetooth.call::<clip_api::methods::HistoryRevision>(&serde_json::json!({}), wait);
 //! # }
 //! ```
 //!
@@ -476,7 +476,7 @@ impl Drop for Presences {
 #[cfg(test)]
 mod tests {
     use super::{Options, Path, PathBuf, Target};
-    use bar_api::BarDaemon;
+    use bt_api::BtDaemon;
     use clip_api::ClipDaemon;
 
     fn socket(daemon: impl Target) -> PathBuf {
@@ -487,8 +487,7 @@ mod tests {
     fn every_daemon_says_where_its_socket_is() {
         for (socket, name) in [
             (socket(ClipDaemon), "clip-daemon"),
-            (socket(BarDaemon), "bar-daemon"),
-
+            (socket(BtDaemon), "bt-daemon"),
         ] {
             assert_eq!(socket, Path::new(&format!("/runtime/{name}.sock")));
         }

@@ -70,7 +70,7 @@ async fn connected(store: &StateStore) -> Result<()> {
     let mut owner_changes = manager.receive_owner_changed().await?;
     let mut changes = power_sleep::property_changes(&manager).await?;
     let mut session_changes = power_sleep::property_changes(&session).await?;
-    let mut policies = store.changes(&[crate::protocol::stream::SLEEP_POLICY]);
+    let mut policies = store.changes(&[crate::stream::SLEEP_POLICY]);
     let mut controller = LidController::default();
     controller.status.available = true;
     store.update_lid(controller.status.clone()).await;

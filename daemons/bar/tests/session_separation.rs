@@ -2,6 +2,8 @@
 use anyhow::{Context, Result, ensure};
 #[path = "session/activity.rs"]
 mod activity;
+#[path = "session/bar.rs"]
+mod bar;
 #[path = "session/compositor.rs"]
 mod compositor;
 #[path = "session/notifications.rs"]
@@ -14,59 +16,11 @@ use bar_api::{
     compositor::{CompositorDaemon, Snapshot as WorkspaceSnapshot},
     notifications::NotificationDaemon,
     power::{PowerDaemon, Snapshot},
+    status::{BarDaemon, Snapshot as StatusSnapshot},
 };
-use std::{path::Path, process::Stdio, time::Duration};
+use std::{path::Path, time::Duration};
 use support::{Session, no};
-use tokio::{
-    io::{AsyncBufReadExt, BufReader},
-    process::{Child, Command},
-    time::{sleep, timeout},
-};
-
-/// A daemon that still has its name on the bus, and lines of JSON behind it.
-impl Session {
-    async fn ready(&self, bus: &str) -> Result<()> {
-        let proxy = zbus::Proxy::new(
-            &self.connection,
-            "org.freedesktop.DBus",
-            "/org/freedesktop/DBus",
-            "org.freedesktop.DBus",
-        )
-        .await?;
-        timeout(Duration::from_secs(20), async {
-            loop {
-                if proxy.call::<_, _, bool>("NameHasOwner", &(bus,)).await? {
-                    return Ok::<_, anyhow::Error>(());
-                }
-                sleep(Duration::from_millis(10)).await;
-            }
-        })
-        .await??;
-        Ok(())
-    }
-    async fn snapshot(&self, bus: &str) -> Result<serde_json::Value> {
-        let proxy = zbus::Proxy::new(
-            &self.connection,
-            bus,
-            "/org/laufan/BarDaemon",
-            "org.laufan.BarDaemon2",
-        )
-        .await?;
-        // Type=dbus readiness precedes interface export by a few awaits.
-        timeout(Duration::from_secs(20), async {
-            loop {
-                if let Ok(reply) = proxy
-                    .call::<_, _, String>("Call", &("bar.snapshot", "{}"))
-                    .await
-                {
-                    return Ok::<_, anyhow::Error>(serde_json::from_str(&reply)?);
-                }
-                sleep(Duration::from_millis(10)).await;
-            }
-        })
-        .await?
-    }
-}
+use tokio::{process::Child, time::timeout};
 
 fn assert_no_audio_controller(process: &Child) -> Result<()> {
     let pid = process.id().context("running process")?;
@@ -94,10 +48,8 @@ async fn notification_startup_failure_leaves_bar_available() -> Result<()> {
             .success()
     );
     let mut bar = session.start(Path::new(env!("CARGO_BIN_EXE_bar-daemon")))?;
-    session.ready("org.laufan.BarStatusDaemon").await?;
-    let snapshot = session.snapshot("org.laufan.BarStatusDaemon").await?;
-    ensure!(snapshot["ok"] == true, "{snapshot}");
-    ensure!(snapshot["data"]["snapshot"].get("notifications").is_none());
+    let mut panel = session.peer(BarDaemon).await?;
+    panel.call::<StatusSnapshot>(&()).await?.map_err(no)?;
     ensure!(
         !session
             .root
@@ -152,8 +104,8 @@ async fn activity_restarts_without_resetting_power_or_bar() -> Result<()> {
     activity::services::serve_timezone(&session).await?;
     let mut bar = session.start(Path::new(env!("CARGO_BIN_EXE_bar-daemon")))?;
     let mut power = session.start(Path::new(env!("CARGO_BIN_EXE_power-daemon")))?;
-    session.ready("org.laufan.BarStatusDaemon").await?;
-    session.snapshot("org.laufan.BarStatusDaemon").await?;
+    let mut status = session.peer(BarDaemon).await?;
+    let first = status.call::<StatusSnapshot>(&()).await?.map_err(no)?;
     let mut panel = session.peer(PowerDaemon).await?;
     let before = panel.call::<Snapshot>(&()).await?.map_err(no)?;
     assert_no_audio_controller(&power)?;
@@ -171,77 +123,11 @@ async fn activity_restarts_without_resetting_power_or_bar() -> Result<()> {
     ensure!(restarted.activity.publication.epoch != initial.activity.publication.epoch);
     let after = panel.call::<Snapshot>(&()).await?.map_err(no)?;
     ensure!(after.battery.publication.epoch == before.battery.publication.epoch);
+    let last = status.call::<StatusSnapshot>(&()).await?.map_err(no)?;
+    ensure!(last.media.publication.epoch == first.media.publication.epoch);
     ensure!(bar.try_wait()?.is_none() && power.try_wait()?.is_none());
     replacement.kill().await?;
     power.kill().await?;
-    bar.kill().await?;
-    Ok(())
-}
-
-#[tokio::test]
-async fn legal_large_search_catalog_traverses_socket_and_stdio_bridge() -> Result<()> {
-    use tokio::io::AsyncWriteExt;
-    let session = Session::new().await?;
-    let mut bar = session.start(Path::new(env!("CARGO_BIN_EXE_bar-daemon")))?;
-    session.ready("org.laufan.BarStatusDaemon").await?;
-    session.snapshot("org.laufan.BarStatusDaemon").await?;
-    let items: Vec<_> = (0..12_000)
-        .map(|i| serde_json::json!({"key":format!("item-{i}"), "title":"a".repeat(80)}))
-        .collect();
-    let request = serde_json::json!({"op":"call", "id":"bulk", "method":"search.catalog", "params":{"owner":"large", "revision":1,"items":items}}).to_string()+"\n";
-    ensure!(request.len() > 1024 * 1024);
-    // Wait for the actual socket listener, not just the public D-Bus name.
-    let stream = timeout(Duration::from_secs(5), async {
-        loop {
-            if let Ok(s) =
-                tokio::net::UnixStream::connect(session.root.path().join("run/bar-daemon.sock"))
-                    .await
-            {
-                return s;
-            }
-            sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await?;
-    let (read, mut write) = stream.into_split();
-    write.write_all(request.as_bytes()).await?;
-    let mut line = String::new();
-    timeout(
-        Duration::from_secs(15),
-        BufReader::new(read).read_line(&mut line),
-    )
-    .await??;
-    ensure!(
-        serde_json::from_str::<serde_json::Value>(&line)?["response"]["ok"] == true,
-        "{line}"
-    );
-    let mut bridge = Command::new(env!("CARGO_BIN_EXE_bar-daemon"))
-        .arg("client")
-        .env("DBUS_SESSION_BUS_ADDRESS", &session.address)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .kill_on_drop(true)
-        .spawn()?;
-    bridge
-        .stdin
-        .take()
-        .context("bridge stdin")?
-        .write_all(request.as_bytes())
-        .await?;
-    let mut records = BufReader::new(bridge.stdout.take().context("bridge stdout")?).lines();
-    timeout(Duration::from_secs(15), async {
-        loop {
-            let line = records.next_line().await?.context("bridge reply")?;
-            let value: serde_json::Value = serde_json::from_str(&line)?;
-            if value["id"] == "bulk" {
-                ensure!(value["response"]["ok"] == true, "{value}");
-                return Ok::<_, anyhow::Error>(());
-            }
-        }
-    })
-    .await??;
-    let _ = bridge.kill().await;
     bar.kill().await?;
     Ok(())
 }

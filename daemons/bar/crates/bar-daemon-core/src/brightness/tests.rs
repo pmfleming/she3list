@@ -3,6 +3,10 @@ use std::{fs, os::unix::fs::PermissionsExt};
 use tempfile::{TempDir, tempdir};
 
 use super::*;
+use crate::activity::refusal::refused;
+use bar_api::status::brightness::BrightnessChanged;
+use futures::{FutureExt as _, StreamExt as _};
+use shelllist_daemon_core::socket::{Refused, Unknown};
 
 fn device(root: &Path, name: &str, current: u64, maximum: u64) -> PathBuf {
     let path = root.join(name);
@@ -61,11 +65,24 @@ async fn bounds_and_validation_do_not_turn_off_the_panel() {
     assert_eq!(service.adjust(5).await.unwrap().brightness, 1000);
     assert_eq!(service.set(1).await.unwrap().brightness, 10);
     for invalid in [0, 101, 255] {
-        assert!(service.set(invalid).await.is_err());
+        let error = service.set(invalid).await.unwrap_err();
+        let (field, rule) = (
+            field_name!("percent"),
+            Rule::Range {
+                least: 1,
+                most: 100,
+            },
+        );
+        assert_eq!(refused::<NotSet>(error), Refused::Invalid { field, rule });
         assert_eq!(read_u64(&path.join("brightness")).unwrap(), 10);
     }
+    let none = Refused::Said(NotSet::NoBacklight);
     let (_root, unusable, _) = fixture(1, 0);
-    assert!(unusable.set(50).await.is_err());
+    let error = unusable.set(50).await.unwrap_err();
+    assert_eq!(refused::<NotSet>(error), none);
+    let nowhere = BrightnessService::with_root(StateStore::default(), "/nonexistent".into());
+    let error = nowhere.adjust(5).await.unwrap_err();
+    assert_eq!(refused::<NotSet>(error), none);
 }
 
 #[tokio::test]
@@ -77,19 +94,23 @@ async fn fallback_errors_preserve_state_and_release_the_gate() {
         root.path(),
         "echo 'Permission denied by logind' >&2; exit 1",
     ));
-    let error = service.set(65).await.unwrap_err().to_string();
-    assert!(error.contains("brightnessctl failed"), "{error}");
-    assert!(error.contains("Permission denied by logind"), "{error}");
+    let error = service.set(65).await.unwrap_err();
+    let sentence = error.to_string();
+    assert!(sentence.contains("brightnessctl failed"), "{sentence}");
+    assert!(
+        sentence.contains("Permission denied by logind"),
+        "{sentence}"
+    );
+    let not_allowed = Refused::Said(NotSet::NotAllowed);
+    assert_eq!(refused::<NotSet>(error), not_allowed);
     assert_eq!(service.state.snapshot().await.brightness.percent, 50);
     service.fallback = Some(root.path().join("missing-helper"));
-    assert!(
-        service
-            .set(65)
-            .await
-            .unwrap_err()
-            .to_string()
-            .contains("start brightnessctl")
-    );
+    let error = service.set(65).await.unwrap_err();
+    assert!(error.to_string().contains("start brightnessctl"));
+    assert_eq!(refused::<NotSet>(error), not_allowed);
+    service.fallback = None;
+    let error = service.set(65).await.unwrap_err();
+    assert_eq!(refused::<NotSet>(error), not_allowed);
     fs::remove_dir(path.join("brightness")).unwrap();
     fs::write(path.join("brightness"), "500").unwrap();
     assert_eq!(
@@ -133,6 +154,8 @@ exec sleep 30
         .unwrap()
         .unwrap_err();
     assert!(error.to_string().contains("brightnessctl timed out"));
+    let unconfirmed = Refused::Unknown(Unknown::Unconfirmed);
+    assert_eq!(refused::<NotSet>(error), unconfirmed);
     let pid = fs::read_to_string(root.path().join("pid")).unwrap();
     timeout(Duration::from_secs(2), async {
         while Path::new(&format!("/proc/{pid}")).exists() {
@@ -157,7 +180,7 @@ exec sleep 30
 async fn concurrent_adjustments_and_refreshes_publish_monotonically() {
     let (_root, service, _path) = fixture(100, 1000);
     service.refresh().await;
-    let mut events = service.state.subscribe();
+    let mut told = service.state.told::<BrightnessChanged>();
     let mut tasks = Vec::new();
     for _ in 0..15 {
         let adjuster = service.clone();
@@ -184,13 +207,13 @@ async fn concurrent_adjustments_and_refreshes_publish_monotonically() {
     );
     // Replaceable state coalesces while this consumer is paused. Every action
     // must still execute: the latest observation contains all fifteen steps.
-    let latest = events.try_recv().unwrap();
     assert_eq!(
-        latest.data["percent"], 85,
+        told.next().await.unwrap().percent,
+        85,
         "no stale publication or lost key repeat"
     );
     assert!(
-        events.try_recv().is_err(),
+        told.next().now_or_never().is_none(),
         "intermediate full snapshots coalesce"
     );
     assert_eq!(service.state.snapshot().await.brightness.percent, 85);

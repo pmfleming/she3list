@@ -1,9 +1,6 @@
 //! Provider bridge: policy/publication live here, PipeWire lives in its own crate.
 use crate::{model::AudioState, state::StateStore};
 use std::sync::Arc;
-pub(crate) mod controller {
-    pub(crate) use bar_native_api::{AudioCommand, AudioControl as AudioController};
-}
 struct Publisher(StateStore);
 impl bar_native_api::AudioPublisher for Publisher {
     fn update_audio(&self, value: AudioState) -> bar_native_api::Work<'_> {

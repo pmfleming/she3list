@@ -4,20 +4,20 @@ One crate for each daemon with everything that is said on its socket: requests, 
 and events as Rust types. The daemon writes with them and its callers read with them, so
 a change on one side does not compile until the other follows.
 
-**`app` is on the binary socket**, where nothing is JSON, and is the pattern for all.
+**`app` and `bar` are on the binary socket**, where nothing is JSON. `app` is the pattern for all,
+and `bar` shows it for several daemons in one crate.
 [How to move a daemon there](../framework/docs/move-to-the-socket.md) has the steps. The
 others still speak lines of JSON, and most of this file is about them, until the last has
 moved. Nothing new begins with it.
 
 Of the others, `clip` is the example for a daemon with large content and with replies that
-are more than one field; `bar` shows it for a large protocol that is older than its
-types; `nm` for one with secrets, with refusals that quote the line and column of a
-mistake, and with a type for each word.
+are more than one field; `nm` for one with secrets, with refusals that quote the line and column
+of a mistake, and with a type for each word.
 
 | Folder | Crate | Daemon |
 |---|---|---|
 | `api/app` | `app-api` | `daemons/app` |
-| `api/bar` | `bar-api` | the five session daemons of `daemons/bar`, which share one protocol. 79 of 99 methods so far, see [its plan](bar/README.md) |
+| `api/bar` | `bar-api` | the five session daemons of `daemons/bar`, with 97 methods and 18 streams, see [who answers what](bar/README.md) |
 | `api/bt` | `bt-api` | `daemons/bt` |
 | `api/clip` | `clip-api` | `daemons/clip` |
 | `api/nm` | `nm-api` | `daemons/nm` |
@@ -62,8 +62,8 @@ policy and example, and makes from them:
 **The daemon is a type.** `pub struct ClipDaemon;` with `impl Target for ClipDaemon` in `lib.rs`
 says the protocol and the socket, and `daemons: [crate::ClipDaemon];` at the head of
 `declare_api!` whose methods follow. A caller connects with it:
-`client::Options::session(ClipDaemon)?`. When several daemons share a protocol, each has a type of its own; `api/bar` does it, and its `bar.snapshot`, which all
-five answer, names all five. `ClientMessage::call` and `read_result` know no connection and
+`client::Options::session(ClipDaemon)?`. When several daemons share a protocol, each has a type of
+its own, as on the binary socket in `api/bar`. `ClientMessage::call` and `read_result` know no connection and
 take any method; a daemon is not concerned at all.
 
 The result of a method is the field `response_key` of the reply. When a reply says more
@@ -204,4 +204,4 @@ Read from the code, not tried. In the order in which to do them:
 | `update` | Two protocols: 9 methods `updates.*` that call themselves `bar-api`, on D-Bus only; and three system sockets with typed records in `shelllist-update-status` | five crates with libraries; the worker is a program that ends, not a daemon | It is not one daemon. Which protocol is meant has to be decided first. `src/encoding.rs` makes fingerprints from sorted keys and **depends on `preserve_order` being off**: never build it with the user interface. System sockets run with more rights |
 
 Rough size, with `app` as 1: `storage` ½, `update` 1 to 2 depending on
-the decision. What is left of `bar` is in [its README](bar/README.md).
+the decision.

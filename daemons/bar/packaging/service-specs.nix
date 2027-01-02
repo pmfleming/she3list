@@ -1,10 +1,9 @@
-# Canonical ownership for NixOS, Home Manager, standalone units and activation. A daemon whose
-# callers come over its socket has no `bus`, and systemd starts it with the session. The one of the
-# notifications has the name that every desktop program sends them to.
+# Canonical ownership for NixOS, Home Manager, standalone units and activation. The callers of these
+# daemons come over their sockets, and systemd starts them with the session. Only the one of the
+# notifications has a `bus`: the name that every desktop program sends them to.
 {
   bar-daemon = {
     role = "status";
-    bus = "org.laufan.BarStatusDaemon";
     description = "Desktop status and actions";
   };
   notification-daemon = {

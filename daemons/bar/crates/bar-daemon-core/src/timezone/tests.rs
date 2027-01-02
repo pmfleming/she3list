@@ -15,7 +15,7 @@ use std::{
     },
     time::Duration,
 };
-use tokio::time::sleep;
+use tokio::time::{sleep, timeout};
 
 fn accepted_json(source: &str, latitude: f64) -> String {
     serde_json::json!({"timezone":"Europe/Dublin", "latitude":latitude, "longitude":-6.2,
@@ -245,7 +245,7 @@ impl LocationService {
 }
 
 async fn wait_for(store: &StateStore, expected_zone: &str, latitude: f64) {
-    tokio::time::timeout(Duration::from_secs(5), async {
+    timeout(Duration::from_secs(5), async {
         loop {
             if store
                 .read(|s| {
@@ -404,8 +404,13 @@ async fn private_bus_monitor_is_idle_locally_and_recovers_updates_failures_and_o
     wait_for(&store, "Asia/Kathmandu", 55.0).await;
     fixture.zone_fails.store(true, Ordering::SeqCst);
     changed(&server).await;
-    sleep(Duration::from_millis(50)).await;
-    assert!(!store.read(|s| s.timezone.available).await);
+    timeout(Duration::from_secs(5), async {
+        while store.read(|s| s.timezone.available).await {
+            sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .unwrap();
     fixture.zone_fails.store(false, Ordering::SeqCst);
     wait_for(&store, "Asia/Kathmandu", 55.0).await;
     // timedated may exit normally; no poll should reactivate it.

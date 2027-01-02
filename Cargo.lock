@@ -766,7 +766,6 @@ dependencies = [
 name = "bar-api"
 version = "0.1.0"
 dependencies = [
- "schemars",
  "serde",
  "serde_json",
  "shelllist-daemon-core",
@@ -863,7 +862,6 @@ dependencies = [
  "reqwest",
  "rusqlite",
  "rustix 1.1.6",
- "schemars",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -879,7 +877,6 @@ dependencies = [
  "tracing-subscriber",
  "turso",
  "tzf-rs",
- "update-worker",
  "wayland-client",
  "wayland-scanner",
  "wayland-server",
@@ -1596,7 +1593,7 @@ version = "0.1.0"
 dependencies = [
  "app-api",
  "async-io",
- "bar-api",
+ "bt-api",
  "clip-api",
  "futures",
  "futures-lite",

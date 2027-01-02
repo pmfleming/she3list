@@ -501,7 +501,7 @@ where
 }
 
 pub(crate) async fn monitor(store: StateStore) {
-    let mut changes = store.changes(&[crate::protocol::stream::BATTERY]);
+    let mut changes = store.changes(&[crate::stream::BATTERY]);
     let mut timer = tokio::time::interval(Duration::from_secs(30));
     loop {
         tokio::select! {

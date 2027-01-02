@@ -495,7 +495,7 @@ pub(crate) async fn monitor(store: StateStore) {
     let mut planner = Planner::default();
     let mut transition = Transition::default();
     let mut last_resume = 0;
-    let mut changes = store.changes(&[crate::protocol::stream::POWER_SLEEP]);
+    let mut changes = store.changes(&[crate::stream::POWER_SLEEP]);
     let mut next = Duration::ZERO;
     let mut settle_until = Instant::now() + Duration::from_secs(6);
     loop {

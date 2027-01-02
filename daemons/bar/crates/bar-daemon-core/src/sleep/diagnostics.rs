@@ -125,3 +125,51 @@ fn disk_swap_available(swaps: &str) -> Option<bool> {
     }
     Some(disk)
 }
+
+/// What was found, for somebody who reads it.
+pub(crate) fn report(found: &SleepDiagnostics) -> String {
+    let known = |it: Option<bool>| match it {
+        Some(true) => "yes",
+        Some(false) => "no",
+        None => "unknown",
+    };
+    let named = |it: &Option<String>| it.clone().unwrap_or_else(|| "unknown".into());
+    let mut lines = vec![
+        format!("Hardware: {}", named(&found.hardware)),
+        format!("Suspend mode: {}", named(&found.suspend_mode)),
+        format!("Supported: {}", found.supported_suspend_modes.join(", ")),
+        format!("Swap on a disk: {}", known(found.disk_swap_available)),
+        format!(
+            "Resume device set: {}",
+            known(found.resume_device_configured)
+        ),
+    ];
+    let more = found.hibernate_issues.iter().chain(&found.guidance);
+    lines.extend(more.map(|it| format!("- {it}")));
+    lines.join("\n")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_is_found_is_told_in_lines() {
+        let found = SleepDiagnostics {
+            hardware: Some("LENOVO ThinkPad".into()),
+            supported_suspend_modes: vec!["s2idle".into(), "deep".into()],
+            disk_swap_available: Some(false),
+            guidance: vec!["Look at the swap.".into()],
+            ..SleepDiagnostics::default()
+        };
+        let lines = [
+            "Hardware: LENOVO ThinkPad",
+            "Suspend mode: unknown",
+            "Supported: s2idle, deep",
+            "Swap on a disk: no",
+            "Resume device set: unknown",
+            "- Look at the swap.",
+        ];
+        assert_eq!(report(&found), lines.join("\n"));
+    }
+}

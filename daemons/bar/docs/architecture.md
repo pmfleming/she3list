@@ -1,16 +1,16 @@
 # Architecture
 
-`bar-daemon` follows the same boundary as the Shelllist domain daemons:
+`bar-daemon` follows the same boundary as the other daemons here:
 
 - Rust owns system/session integration, normalized state, policy, validation, recovery, and effects.
-- Quickshell owns windows, monitor-local layout, visual formatting, animation, and pointer/keyboard interaction.
-- The system tray remains in Quickshell because it must host StatusNotifierItem icons and DBusMenu objects.
+- The shell owns windows, monitor-local layout, visual formatting, animation, and pointer/keyboard interaction.
+- The system tray remains in the shell because it must host StatusNotifierItem icons and DBusMenu objects.
 - Network and Bluetooth remain owned by `nm-daemon` and `bt-daemon`; `bar-daemon` does not proxy or duplicate those APIs.
 - Activity is an internal modular domain: calendars, todos, reminders, world clocks, and notification policy share one process while retaining independent engines and failure boundaries. See [`activity-module-plan.md`](activity-module-plan.md).
 
 ## Runtime
 
-Each daemon has one socket, and `bar-daemon` still one session D-Bus object, and starts one monitor per domain. Monitors normalize upstream changes into `BarSnapshot`. `StateStore` compares complete domain values, suppresses duplicates, and broadcasts only changed domains. Subscribers receive an initial domain value followed by ordered changes.
+Each daemon has one socket and starts one monitor per domain. Monitors normalize upstream changes into `BarSnapshot`. `StateStore` compares complete domain values, suppresses duplicates, and broadcasts only changed domains. Subscribers receive an initial domain value followed by ordered changes.
 
 Unavailable integrations produce a typed domain state rather than terminating the daemon. Monitors reconnect with bounded delays or periodic recovery checks.
 
@@ -29,7 +29,7 @@ Enqueueing is not a durability acknowledgement: abrupt process termination can
 still lose queued work. The Turso 0.8.4 owner uses syscall I/O, FULL synchronization,
 explicit transactions, failure fences and clean-shutdown drain/checkpoint before
 releasing ownership. Rust builds previews and performs bounded search/projection;
-QML never owns database logic. The cutover starts a fresh versioned store with no
+The shell never owns database logic. The cutover starts a fresh versioned store with no
 legacy import. See [notification storage](notifications-storage.md).
 
 ## Domain integrations
@@ -46,7 +46,7 @@ legacy import. See [notification storage](notifications-storage.md).
 | Power profile | Standard Power Profiles system D-Bus (`power-profiles-daemon`, `tuned-ppd`, or `tlp-pd`) | Available-profile validation, optional battery-aware/actions capability discovery, active holds and degradation state |
 | OSD hardware | Linux LED class: hardware-change priority notifications plus a 50 ms cached-file fallback; hotplug rediscovery every 5 s | Normalized state only; no raw input access; Shelllist owns presentation |
 | Notifications | Native `org.freedesktop.Notifications` server with embedded Turso 0.8.4 WAL history; optional SwayNC adapter | Bounded ingress, replacement IDs, expiry, DND, actions/replies, compact summary and recoverable active state |
-| Updates | Delayed updater state-directory watcher | Complete-lane readiness validation |
+
 | Timezone | systemd-timedated system D-Bus | IANA city, abbreviation, and current offset |
 
 ### Hyprland monitor ownership
@@ -107,12 +107,12 @@ audio. It requires the `pipewire` executable (included in the dev shell). The Ni
 
 ## Enforced boundaries
 
-`rqlens.toml` enforces Cargo-qualified dependency rules. Protocol metadata cannot depend on API handlers, domain integrations cannot depend on API/daemon/client transport modules, and `StateStore` cannot invoke system-effect modules. Run `rqlens measure architecture-rules --config rqlens.toml` followed by `rqlens check --config rqlens.toml` after changing module dependencies. Measurement alone does not enforce violations. No check runs them for you, and a hard gate is pending resolution of generated Wayland references; see [`quality-policy.md`](quality-policy.md).
+`rqlens.toml` enforces Cargo-qualified dependency rules. Domain integrations cannot depend on the modules of `daemon`, which answer on the sockets, and `StateStore` cannot invoke system-effect modules. Run `rqlens measure architecture-rules --config rqlens.toml` followed by `rqlens check --config rqlens.toml` after changing module dependencies. Measurement alone does not enforce violations. No check runs them for you, and a hard gate is pending resolution of generated Wayland references; see [`quality-policy.md`](quality-policy.md).
 
-`api`, `daemon`, and `daemon::tasks` are explicit composition roots. Their fan-out is reviewed against the documented baseline rather than hidden behind metric-only facades. See [`quality-policy.md`](quality-policy.md).
+`daemon` and `daemon::tasks` are explicit composition roots. Their fan-out is reviewed against the documented baseline rather than hidden behind metric-only facades. See [`quality-policy.md`](quality-policy.md).
 
 ## Transport
 
-All daemons but `bar-daemon` are on the [binary socket](../README.md#the-sockets). Of that one, the same versioned envelopes go over the socket, over D-Bus and through the `bar-daemon client` JSONL bridge. Subscription signals are directed to their calling D-Bus owner, and owner loss terminates and removes the subscription. The JSONL client reports service-owner replacement as a transport failure so its supervisor reconnects and restores subscriptions. The messages are types in `api/bar`, which the daemons and the shell share, so a changed field does not compile on the other side. Tests ask each daemon over a socket and read its answers with these types.
+All daemons are on the [binary socket](../README.md#the-sockets), and nothing of them is asked for over D-Bus but what the desktop itself defines: `notification-daemon` is `org.freedesktop.Notifications`. What belongs to a caller, such as a watch, a list for the search or a change of the battery, belongs to its connection and goes with it. The messages are types in `api/bar`, which the daemons and the shell share, so a changed field does not compile on the other side. Tests start each daemon as a process of its own, ask it everything it declares, and read its answers with these types.
 
 ThinkPad threshold writes cross a separate system-bus boundary. The root helper accepts only `BAT` followed by digits, validates that the target is a battery with both threshold attributes, authorizes the caller with polkit, writes in a firmware-safe order, verifies readback, and rolls back a partial write. The session daemon never writes sysfs directly. See [`battery.md`](battery.md) for the complete policy and recovery model.

@@ -12,8 +12,8 @@ use zbus::OwnedVariant;
 
 use crate::{
     model::{BatteryState, PowerProfile, PowerProfileAction, PowerProfileHold, PowerProfileState},
-    protocol,
     state::StateStore,
+    stream,
 };
 
 const BUS: &str = "org.freedesktop.UPower.PowerProfiles";
@@ -72,7 +72,7 @@ async fn monitor_attached_connection(
     let mut owner_changes = dbus.receive_name_owner_changed().await?;
     let properties = zbus::Proxy::new(connection, BUS, PATH, PROPERTIES_INTERFACE).await?;
     let mut changes = properties.receive_signal("PropertiesChanged").await?;
-    let mut changes_of_battery = store.changes(&[protocol::stream::BATTERY]);
+    let mut changes_of_battery = store.changes(&[stream::BATTERY]);
     let mut fallback = interval(Duration::from_secs(60));
     fallback.tick().await;
     reconcile_battery_profile(&store.read(|snapshot| snapshot.battery.clone()).await).await;

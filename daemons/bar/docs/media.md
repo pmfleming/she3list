@@ -5,37 +5,18 @@ The daemon's first-pass source resolver adds **offline presentation hints** from
 `xesam:url`; it performs no network requests, browser inspection, cookie access,
 artwork synthesis or playback operations.
 
-## Additive bar-api v1 fields
+## What it adds to a player
 
-Each player now carries:
+`MediaPlayer` in `api/bar` has these:
 
-```json
-{
-  "id": "org.mpris.MediaPlayer2.firefox.instance_1_380",
-  "identity": "Mozilla zen",
-  "desktop_entry": "zen",
-  "source": {
-    "url": "https://www.youtube.com/watch?v=RQzh-xnLRlM",
-    "service": "youtube"
-  },
-  "content_type": "video",
-  "content_type_source": "url",
-  "metadata_sources": {}
-}
-```
-
-- `source` is null when no supported, syntactically valid URL is supplied.
-  Otherwise it contains the original URL and a nullable `service` key:
-  `youtube`, `vimeo`, `soundcloud`, `spotify`, `pocketcasts`, or `audible`.
-- `content_type_source` is `mpris`, `url`, or `unknown`. Recognized explicit
-  `xesam:contentType` wins over URL inference. `audiobook` joins the existing
-  `unknown`, `music`, `podcast` and `video` content kinds.
-- `metadata_sources` defaults to `{}` for older/unenriched snapshots. Only fields
-  filled by the online fallback (`title`, `artist`, `art_url`) are marked
-  `youtube-oembed`; absence means the original player value. Internal unique-owner
-  and content-generation tracking never enters the wire model.
-- Older snapshots deserialize with null source and unknown provenance. Clients
-  must tolerate absent fields and unfamiliar service/content values.
+- `source` is there only when the player gives a supported, syntactically valid URL. It has the
+  original URL, and the service when that is known: YouTube, Vimeo, SoundCloud, Spotify, Pocket
+  Casts or Audible.
+- `content_type_source` says who said of which type the content is. A recognized explicit
+  `xesam:contentType` wins over what the URL says.
+- `looked_up` names what the online fallback filled in: title, artist or artwork. What is not in it
+  is the value of the player. Which connection has the name of the player, and which content it had
+  when the lookup began, stays inside the daemon.
 
 A source is a **player-supplied claim**, not verified origin or authorization.
 Never replace the MPRIS ID, root identity, desktop entry or capabilities with a
@@ -46,13 +27,13 @@ artist/channel and artwork; it never fabricates an album, rate or duration.
 
 ## Application activation
 
-Players expose additive `can_raise` from the MPRIS root `CanRaise` property;
-missing/failed reads and older snapshots default to false. `media.operation` with
-`operation: "raise"` and an explicit `player_id` targets that player, independently
+Players have `can_raise` from the MPRIS root `CanRaise` property; missing and failed
+reads are false. `Action::Raise` of `media.operation` with a `player_id` targets that player, independently
 of `CanControl`, playback status or pinning. The daemon binds to its live unique
 D-Bus owner, rechecks `CanRaise`, then calls root `org.mpris.MediaPlayer2.Raise`
-within a two-second deadline. Missing owners/capabilities and method errors fail
-without retry, fallback launch, URL opening or transport commands.
+within a two-second deadline. A missing owner is `NoPlayer`, a missing capability or
+method `NotAble`, an error of the player `Rejected`, and no answer in time `Unconfirmed`,
+all without retry, fallback launch, URL opening or transport commands.
 
 Browsers can use Raise to select their media-session tab as well as their window.
 This is browser/compositor-dependent: success acknowledges the method, not verified
@@ -117,7 +98,7 @@ allowlisted `/vi/…/*.jpg` or `/vi_webp/…/*.webp` thumbnail path. They are do
 by the daemon, not handed to QML as remote URLs. Both requests reject redirects,
 ambient proxies, non-public DNS results (including mapped IPv4) and unexpected
 content types. Connection/whole-request timeouts are 2/4 seconds per request.
-JSON is capped at 64 KiB; images at 1 MiB, with JPEG/PNG/WebP signature checks.
+The answer is capped at 64 KiB; images at 1 MiB, with JPEG/PNG/WebP signature checks.
 Text is bounded to 4096 bytes per field; control-bearing values are discarded.
 A thumbnail failure does not discard useful title/channel data.
 
@@ -142,7 +123,7 @@ The existing selection/pinning lock and capability guards remain authoritative.
 ## Tests
 
 `media::source::tests` covers service/path recognition, spoofed hosts, URL bounds,
-unsafe schemes/credentials, explicit-metadata precedence and additive wire fields.
+unsafe schemes/credentials, explicit-metadata precedence and what a player gets.
 The isolated peer-D-Bus media test changes URLs under the same Firefox track ID,
 checks hint clearing, and verifies supplied metadata, timing and capabilities
 remain unchanged. Enrichment tests cover default-off behavior, missing-field

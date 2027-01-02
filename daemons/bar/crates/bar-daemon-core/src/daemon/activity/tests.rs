@@ -43,7 +43,7 @@ impl Bench {
     async fn start(folder: tempfile::TempDir) -> Result<Self> {
         fs::set_permissions(folder.path(), fs::Permissions::from_mode(0o700))?;
         let listener = FrameListener::bind(folder.path(), api::ActivityDaemon::SOCKET).await?;
-        let state = StateStore::for_component(Component::Activity);
+        let state = StateStore::default();
         let activity = ActivityService::in_dir(state.clone(), folder.path()).await;
         let daemon = Arc::new(ActivityDaemon::new(state, activity));
         let (stop, stopped) = oneshot::channel();

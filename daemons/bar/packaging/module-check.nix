@@ -45,8 +45,6 @@ let
   sessionServices = builtins.attrNames (import ./service-specs.nix) ++ [ "hypridle" ];
 in
 assert builtins.all (name: comesBack session.systemd.user.services.${name}) sessionServices;
-assert
-  session.systemd.user.services.bar-daemon.serviceConfig.BusName == "org.laufan.BarStatusDaemon";
 assert builtins.elem "BAR_DAEMON_DISPLAY_CONTROL=1"
   session.systemd.user.services.compositor-daemon.serviceConfig.Environment;
 assert builtins.elem "BAR_DAEMON_YOUTUBE_METADATA=1"
@@ -58,6 +56,8 @@ assert
   == "org.freedesktop.Notifications";
 assert session.systemd.user.services.bar-daemon.conflicts == [ ];
 # Their callers come over their sockets.
+assert session.systemd.user.services.bar-daemon.serviceConfig.Type == "simple";
+assert !(session.systemd.user.services.bar-daemon.serviceConfig ? BusName);
 assert session.systemd.user.services.power-daemon.serviceConfig.Type == "simple";
 assert !(session.systemd.user.services.power-daemon.serviceConfig ? BusName);
 assert session.systemd.user.services.activity-daemon.serviceConfig.Type == "simple";
@@ -103,7 +103,7 @@ pkgs.runCommand "bar-daemon-module-contract" { } ''
   test ! -e "$runtime/share/dbus-1/system.d"
   test ! -e "$runtime/share/polkit-1"
   test -f "$runtime/share/dbus-1/services/org.freedesktop.Notifications.service"
-  for name in Notification Power Activity Compositor; do
+  for name in Status Notification Power Activity Compositor; do
     test ! -e "$runtime/share/dbus-1/services/org.laufan.Bar''${name}Daemon.service"
   done
   for name in bar-daemon notification-daemon power-daemon compositor-daemon activity-daemon; do

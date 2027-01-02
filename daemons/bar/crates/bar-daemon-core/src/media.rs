@@ -4,7 +4,7 @@ use std::{
     time::Duration,
 };
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Result, anyhow, bail};
 use futures::StreamExt;
 use tokio::{
     sync::{RwLock, mpsc},
@@ -13,10 +13,18 @@ use tokio::{
 };
 use zbus::OwnedVariant;
 
-use bar_api::status::media::operation;
+use bar_api::status::media::{
+    Action, Choice, MediaControlMode, MediaPlayer, MediaState, ModeRequest, NotChosen, NotOperated,
+    Operation, PlaybackStatus,
+};
+use shelllist_daemon_core::{
+    field_name,
+    socket::{FieldName, Rule},
+};
+use shelllist_daemon_tokio::frames::say;
 
 use crate::{
-    model::{MediaControlMode, MediaPlayer, MediaState},
+    activity::refusal::{Cause, check},
     state::StateStore,
     time::unix_ms as unix_time_ms,
 };
@@ -37,6 +45,17 @@ const MPRIS_OPERATION_TIMEOUT: Duration = Duration::from_secs(2);
 // One player's whole snapshot (about 14 property reads). A frozen player must
 // not hold back the others or the owner-change loop.
 const PLAYER_READ_TIMEOUT: Duration = Duration::from_secs(3);
+/// The furthest that a player is moved at once.
+const DAY: i64 = 86_400;
+const SECONDS: FieldName = field_name!("action.seconds");
+
+/// What was read of a player. Who owned its name then is the business of this daemon alone.
+#[derive(Debug, Clone, Default, PartialEq)]
+struct Found {
+    /// Empty when nobody knows.
+    owner: String,
+    player: MediaPlayer,
+}
 
 /// Which players a refresh must re-read.
 enum Change {
@@ -66,12 +85,16 @@ impl MediaSelection {
                 .iter()
                 .filter(|p| {
                     self.started.contains_key(&p.id)
-                        && (!playing_only || p.playback_status == "playing")
+                        && (!playing_only || p.playback_status == PlaybackStatus::Playing)
                 })
                 .max_by_key(|p| self.started.get(&p.id).copied().unwrap_or_default())
         };
         recent(true)
-            .or_else(|| players.iter().find(|p| p.playback_status == "playing"))
+            .or_else(|| {
+                players
+                    .iter()
+                    .find(|p| p.playback_status == PlaybackStatus::Playing)
+            })
             .or_else(|| recent(false))
             .or_else(|| select_active_player(players))
             .map(|p| p.id.clone())
@@ -86,7 +109,7 @@ impl MediaSelection {
             self.pinned = None;
         }
         for player in &mut players {
-            let playing = player.playback_status == "playing";
+            let playing = player.playback_status == PlaybackStatus::Playing;
             if self.initialized
                 && playing
                 && !self.previous.get(&player.id).copied().unwrap_or(false)
@@ -119,59 +142,57 @@ impl MediaService {
         if let Some(connection) = self.connection.read().await.clone() {
             return Ok(connection);
         }
-        zbus::Connection::session()
-            .await
-            .context("connect to session D-Bus")
+        crate::bus::session().await
     }
 
-    pub(crate) async fn seek(
-        &self,
-        player_id: Option<&str>,
-        offset_seconds: i64,
-    ) -> Result<String> {
-        let offset_microseconds = seek_offset_microseconds(offset_seconds)?;
-        let connection = self.connection().await?;
-        let selected = resolve_player(&connection, player_id).await?;
-        call_player(&connection, &selected, "Seek", &(offset_microseconds,)).await?;
-        Ok(selected)
-    }
-
-    pub(crate) async fn operation(
-        &self,
-        player_id: Option<&str>,
-        operation: &str,
-    ) -> Result<String> {
-        let method = operation_method(operation)?;
-        let connection = self.connection().await?;
-        let selected = resolve_player(&connection, player_id).await?;
-        if operation == operation::RAISE {
-            raise_player(&connection, &selected).await?;
-        } else {
-            call_player(&connection, &selected, method, &()).await?;
+    /// Gives the player that did it.
+    pub(crate) async fn operate(&self, store: &StateStore, operation: Operation) -> Result<String> {
+        let Operation { player_id, action } = operation;
+        if let Action::Seek { seconds } = action {
+            let (least, most) = (-DAY, DAY);
+            let day = Rule::Range { least, most };
+            let sentence = "a player is moved by a day at most";
+            check((least..=most).contains(&seconds), SECONDS, day, sentence)?;
+            check(seconds != 0, SECONDS, Rule::Form, "a player is moved by 0")?;
         }
-        Ok(selected)
+        if let Some(id) = &player_id {
+            let sentence = "this is no name of a player on the bus";
+            check(
+                is_player(id),
+                field_name!("player_id"),
+                Rule::Form,
+                sentence,
+            )?;
+        }
+        let chosen = match player_id {
+            Some(id) => Some(id),
+            None => store.read(|s| s.media.active_player.clone()).await,
+        };
+        let connection = self.connection().await?;
+        let player = match chosen {
+            Some(id) => id,
+            None => first_player(&connection).await?,
+        };
+        operate(&connection, &player, action).await?;
+        Ok(player)
     }
 
-    pub(crate) async fn cycle(&self, store: &StateStore) -> Result<MediaState> {
+    pub(crate) async fn choose(&self, store: &StateStore, choice: Choice) -> Result<MediaState> {
         let mut selection = self.selection.write().await;
         let current = store.read(|s| s.media.clone()).await;
-        selection.pinned = Some(
-            next_player_id(&current.players, current.active_player.as_deref())
-                .context("no alternate MPRIS player is available")?,
-        );
+        selection.pinned = match choice {
+            Choice::Player(id) => {
+                is_there(&current.players, &id)?;
+                Some(id)
+            }
+            Choice::Next => {
+                let next = next_player_id(&current.players, current.active_player.as_deref());
+                let sentence = "there is no other player to choose";
+                Some(next.ok_or_else(|| say(NotChosen::NoOther, sentence))?)
+            }
+            Choice::Automatic => None,
+        };
         let state = selection.snapshot(current.players);
-        store.update_media(state.clone()).await;
-        Ok(state)
-    }
-
-    pub(crate) async fn select(&self, store: &StateStore, id: Option<&str>) -> Result<MediaState> {
-        let mut selection = self.selection.write().await;
-        let players = store.read(|s| s.media.players.clone()).await;
-        if id.is_some_and(|id| !players.iter().any(|p| p.id == id)) {
-            bail!("requested media player is no longer available");
-        }
-        selection.pinned = id.map(str::to_owned);
-        let state = selection.snapshot(players);
         store.update_media(state.clone()).await;
         Ok(state)
     }
@@ -179,18 +200,15 @@ impl MediaService {
     pub(crate) async fn set_mode(
         &self,
         store: &StateStore,
-        id: &str,
-        mode: MediaControlMode,
+        request: ModeRequest,
     ) -> Result<MediaState> {
         let mut selection = self.selection.write().await;
         let players = store.read(|s| s.media.players.clone()).await;
-        if !players.iter().any(|p| p.id == id) {
-            bail!("requested media player is no longer available");
-        }
-        if mode == MediaControlMode::Automatic {
-            selection.modes.remove(id);
+        is_there(&players, &request.player_id)?;
+        if request.mode == MediaControlMode::Automatic {
+            selection.modes.remove(&request.player_id);
         } else {
-            selection.modes.insert(id.to_owned(), mode);
+            selection.modes.insert(request.player_id, request.mode);
         }
         let state = selection.snapshot(players);
         store.update_media(state.clone()).await;
@@ -311,7 +329,7 @@ async fn refresh(
     store: &StateStore,
     service: &MediaService,
     watched_names: &mut Vec<String>,
-    players: &mut BTreeMap<String, MediaPlayer>,
+    players: &mut BTreeMap<String, Found>,
     watchers: &mut JoinSet<()>,
     changes_tx: &mpsc::Sender<Change>,
     enrichment: &mut enrichment::Enrichment,
@@ -361,7 +379,7 @@ async fn refresh_players(
     store: &StateStore,
     service: &MediaService,
     names: &[String],
-    cache: &mut BTreeMap<String, MediaPlayer>,
+    cache: &mut BTreeMap<String, Found>,
     dirty: Option<&BTreeSet<String>>,
     enrichment: &mut enrichment::Enrichment,
     completed: Option<enrichment::Completed>,
@@ -370,12 +388,7 @@ async fn refresh_players(
     let reads = names
         .iter()
         .filter(|name| dirty.is_none_or(|dirty| dirty.contains(*name)))
-        .map(|name| async move {
-            let read = tokio::time::timeout(PLAYER_READ_TIMEOUT, read_player(connection, name))
-                .await
-                .unwrap_or_else(|_| Err(anyhow::anyhow!("player did not answer in time")));
-            (name, read)
-        });
+        .map(|name| async move { (name, read_in_time(connection, name).await) });
     for (name, read) in futures::future::join_all(reads).await {
         match read {
             Ok(player) => {
@@ -388,7 +401,7 @@ async fn refresh_players(
         }
     }
     let mut players: Vec<_> = cache.values().cloned().collect();
-    players.sort_by(|a, b| {
+    players.sort_by(|Found { player: a, .. }, Found { player: b, .. }| {
         a.identity
             .to_lowercase()
             .cmp(&b.identity.to_lowercase())
@@ -398,7 +411,14 @@ async fn refresh_players(
     if let Some(completed) = completed {
         enrichment.complete(completed, &mut players);
     }
+    let players = players.into_iter().map(|found| found.player).collect();
     service.publish(store, players).await;
+}
+
+async fn read_in_time(connection: &zbus::Connection, name: &str) -> Result<Found> {
+    let read = tokio::time::timeout(PLAYER_READ_TIMEOUT, read_player(connection, name));
+    read.await
+        .unwrap_or_else(|_| Err(anyhow!("player did not answer in time")))
 }
 
 async fn player_names(connection: &zbus::Connection) -> Result<Vec<String>> {
@@ -451,7 +471,7 @@ async fn watch_properties(
     }
 }
 
-async fn read_player(connection: &zbus::Connection, name: &str) -> Result<MediaPlayer> {
+async fn read_player(connection: &zbus::Connection, name: &str) -> Result<Found> {
     // Bind all reads to one unique owner. Missing ownership still permits the
     // baseline snapshot (including peer tests), but never online enrichment.
     let owner = if let Ok(dbus) = zbus::fdo::DBusProxy::new(connection).await {
@@ -478,11 +498,8 @@ async fn read_player(connection: &zbus::Connection, name: &str) -> Result<MediaP
         identity = labels.identity;
         desktop_entry = labels.desktop_entry;
     }
-    let playback_status = player
-        .get_property::<String>("PlaybackStatus")
-        .await
-        .unwrap_or_else(|_| "Stopped".into())
-        .to_lowercase();
+    let playback_status = player.get_property::<String>("PlaybackStatus").await;
+    let playback_status = playback_status.as_deref().unwrap_or_default();
     let metadata = player
         .get_property::<HashMap<String, OwnedVariant>>("Metadata")
         .await
@@ -500,17 +517,16 @@ async fn read_player(connection: &zbus::Connection, name: &str) -> Result<MediaP
         property_string(&metadata, "xesam:url"),
         property_string(&metadata, "xesam:contentType"),
     );
-    Ok(MediaPlayer {
+    let player = MediaPlayer {
         id: name.to_string(),
-        owner: owner.clone(),
-        metadata_sources: Default::default(),
+        looked_up: Vec::new(),
         identity,
         desktop_entry,
         content_type: source.content_type,
         content_type_source: source.content_type_source,
         source: source.source,
         control_mode: MediaControlMode::Automatic,
-        playback_status,
+        playback_status: status_of(playback_status),
         title: property_string(&metadata, "xesam:title")
             .unwrap_or_default()
             .into(),
@@ -532,7 +548,18 @@ async fn read_player(connection: &zbus::Connection, name: &str) -> Result<MediaP
         can_seek: player.get_property("CanSeek").await.unwrap_or(false),
         can_next: player.get_property("CanGoNext").await.unwrap_or(false),
         can_previous: player.get_property("CanGoPrevious").await.unwrap_or(false),
-    })
+    };
+    Ok(Found { owner, player })
+}
+
+fn status_of(said: &str) -> PlaybackStatus {
+    if said.eq_ignore_ascii_case("playing") {
+        PlaybackStatus::Playing
+    } else if said.eq_ignore_ascii_case("paused") {
+        PlaybackStatus::Paused
+    } else {
+        PlaybackStatus::Stopped
+    }
 }
 
 fn property_string<'a>(values: &'a HashMap<String, OwnedVariant>, key: &str) -> Option<&'a str> {
@@ -578,7 +605,7 @@ fn next_player_id(players: &[MediaPlayer], current: Option<&str>) -> Option<Stri
 fn select_active_player(players: &[MediaPlayer]) -> Option<&MediaPlayer> {
     players
         .iter()
-        .find(|player| player.playback_status == "playing")
+        .find(|player| player.playback_status == PlaybackStatus::Playing)
         .or_else(|| {
             players.iter().find(|player| {
                 player.desktop_entry.eq_ignore_ascii_case("spotify")
@@ -589,78 +616,97 @@ fn select_active_player(players: &[MediaPlayer]) -> Option<&MediaPlayer> {
         .or_else(|| players.first())
 }
 
-fn operation_method(name: &str) -> Result<&'static str> {
-    match name {
-        operation::RAISE => Ok("Raise"),
-        operation::PLAY_PAUSE => Ok("PlayPause"),
-        operation::PLAY => Ok("Play"),
-        operation::PAUSE => Ok("Pause"),
-        operation::STOP => Ok("Stop"),
-        operation::NEXT => Ok("Next"),
-        operation::PREVIOUS => Ok("Previous"),
-        _ => bail!("unsupported media operation: {name}"),
-    }
+fn is_player(id: &str) -> bool {
+    id.starts_with(PREFIX) && zbus::names::WellKnownName::try_from(id).is_ok()
 }
 
-async fn resolve_player(connection: &zbus::Connection, player_id: Option<&str>) -> Result<String> {
-    if let Some(id) = player_id {
-        if !id.starts_with(PREFIX) {
-            bail!("requested MPRIS player ID is invalid");
-        }
-        return Ok(id.to_string());
+fn is_there(players: &[MediaPlayer], id: &str) -> Result<()> {
+    if players.iter().any(|player| player.id == id) {
+        return Ok(());
     }
+    let sentence = "the chosen player is not there any more";
+    Err(say(NotChosen::NoPlayer, sentence))
+}
+
+/// For who asks before the daemon has looked itself.
+async fn first_player(connection: &zbus::Connection) -> Result<String> {
     let names = player_names(connection).await?;
-    let mut players = Vec::new();
-    for name in &names {
-        if let Ok(player) = read_player(connection, name).await {
-            players.push(player);
-        }
-    }
-    select_active_player(&players)
-        .map(|player| player.id.clone())
-        .context("no MPRIS player is available")
+    let reads = names.iter().map(|name| read_in_time(connection, name));
+    let read = futures::future::join_all(reads).await;
+    let players: Vec<_> = read.into_iter().flatten().map(|it| it.player).collect();
+    let first = select_active_player(&players);
+    let first = first.ok_or_else(|| say(NotOperated::NoPlayer, "no player is there"))?;
+    Ok(first.id.clone())
 }
 
-fn seek_offset_microseconds(offset_seconds: i64) -> Result<i64> {
-    if offset_seconds == 0 || offset_seconds.unsigned_abs() > 86_400 {
-        bail!("MPRIS seek offset must be between -86400 and 86400 seconds and nonzero");
+/// What a player did with a call that failed.
+fn failed(error: zbus::Error) -> anyhow::Error {
+    use zbus::fdo::Error as Said;
+    let why = match &error {
+        zbus::Error::FDO(said) => match &**said {
+            Said::ServiceUnknown(_) | Said::NameHasNoOwner(_) => Some(NotOperated::NoPlayer),
+            Said::UnknownMethod(_)
+            | Said::UnknownObject(_)
+            | Said::UnknownInterface(_)
+            | Said::NotSupported(_) => Some(NotOperated::NotAble),
+            Said::NoReply(_) | Said::Timeout(_) | Said::Disconnected(_) | Said::ZBus(_) => None,
+            _ => Some(NotOperated::Rejected),
+        },
+        zbus::Error::MethodError(..) => Some(NotOperated::Rejected),
+        _ => None,
+    };
+    let sentence = format!("the player did not do it: {error}");
+    match why {
+        Some(why) => say(why, sentence),
+        None => Cause::Unconfirmed.because(sentence),
     }
-    offset_seconds
-        .checked_mul(1_000_000)
-        .context("MPRIS seek offset overflow")
+}
+
+async fn operate(connection: &zbus::Connection, player: &str, action: Action) -> Result<()> {
+    let asked = async {
+        let method = match action {
+            Action::Raise => return raise_player(connection, player).await,
+            Action::Seek { seconds } => {
+                let offset = (seconds * 1_000_000,);
+                return call_player(connection, player, "Seek", &offset).await;
+            }
+            Action::PlayPause => "PlayPause",
+            Action::Play => "Play",
+            Action::Pause => "Pause",
+            Action::Stop => "Stop",
+            Action::Next => "Next",
+            Action::Previous => "Previous",
+        };
+        call_player(connection, player, method, &()).await
+    };
+    let asked = tokio::time::timeout(MPRIS_OPERATION_TIMEOUT, asked).await;
+    asked.unwrap_or_else(|error| Err(Cause::Unconfirmed.after(error, "the player did not answer")))
 }
 
 // Raise belongs to the root interface, independently of playback CanControl.
 // Browsers own the media-session -> tab mapping; never open the content URL or
 // guess a window from a title (which could focus unrelated/private content).
 async fn raise_player(connection: &zbus::Connection, player_id: &str) -> Result<()> {
-    tokio::time::timeout(MPRIS_OPERATION_TIMEOUT, async {
-        // Pin capability validation and activation to the same live owner. A
-        // vanished name must not start a new process or target its replacement.
-        let owner = if connection.is_bus() {
-            Some(
-                zbus::fdo::DBusProxy::new(connection)
-                    .await?
-                    .get_name_owner(player_id.try_into()?)
-                    .await?,
-            )
-        } else {
-            None
-        };
-        let destination = owner.as_ref().map_or(player_id, |owner| owner.as_str());
-        let proxy = zbus::Proxy::new(connection, destination, PATH, ROOT_INTERFACE).await?;
-        if !proxy
-            .get_property::<bool>("CanRaise")
-            .await
-            .unwrap_or(false)
-        {
-            bail!("media player does not support showing its application");
-        }
-        proxy.call_method("Raise", &()).await?;
-        Ok::<_, anyhow::Error>(())
-    })
-    .await
-    .context("MPRIS application activation timed out")??;
+    // Pin capability validation and activation to the same live owner. A
+    // vanished name must not start a new process or target its replacement.
+    let owner = if connection.is_bus() {
+        let bus = zbus::fdo::DBusProxy::new(connection).await?;
+        let owner = bus.get_name_owner(player_id.try_into()?).await;
+        Some(owner.map_err(|error| failed(error.into()))?)
+    } else {
+        None
+    };
+    let destination = owner.as_ref().map_or(player_id, |owner| owner.as_str());
+    let proxy = zbus::Proxy::new(connection, destination, PATH, ROOT_INTERFACE).await?;
+    if !proxy
+        .get_property::<bool>("CanRaise")
+        .await
+        .unwrap_or(false)
+    {
+        let sentence = "media player does not support showing its application";
+        return Err(say(NotOperated::NotAble, sentence));
+    }
+    proxy.call_method("Raise", &()).await.map_err(failed)?;
     Ok(())
 }
 
@@ -673,12 +719,7 @@ async fn call_player<B>(
 where
     B: serde::ser::Serialize + zbus::DynamicType,
 {
-    tokio::time::timeout(MPRIS_OPERATION_TIMEOUT, async {
-        let proxy = zbus::Proxy::new(connection, player_id, PATH, PLAYER_INTERFACE).await?;
-        proxy.call_method(method, body).await?;
-        Ok::<_, zbus::Error>(())
-    })
-    .await
-    .context("MPRIS operation timed out")??;
+    let proxy = zbus::Proxy::new(connection, player_id, PATH, PLAYER_INTERFACE).await?;
+    proxy.call_method(method, body).await.map_err(failed)?;
     Ok(())
 }

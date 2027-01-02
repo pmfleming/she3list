@@ -2,95 +2,46 @@
 
 The messages of the five session daemons of `daemons/bar`, as types. Each has a socket of its
 own, and they are built and changed together. So this is one crate with a module for each
-daemon, and what they share is beside the modules.
+daemon, and what they share is beside the modules. All of it is on the binary socket, and nothing of
+it is JSON.
 
-Four of them are on the binary socket, as [`app`](../app) is: their modules have one table for each
-subject, and nothing of them is JSON. `bar-daemon` itself still speaks `bar-api` version 2, with
-one list of methods and one kind of event, and moves last.
+The general pattern is in [`../README.md`](../README.md). This file has what is particular to `bar`.
 
-The general pattern is in [`../README.md`](../README.md). This file has what is
-particular to `bar`: the plan, how far it is, and what does not fit.
+## Who answers what
 
-## The plan
+| Daemon | Module | Methods | Streams |
+|---|---|---|---|
+| `bar-daemon` | `status` | `bar.snapshot`, `media.*` (3), `audio.*` (3), `brightness.*` (2), `theme.*` (2), `search.*` (3) | `media.changed`, `audio.changed`, `brightness.changed`, `osd-hardware.changed`, `theme.changed` |
+| `activity-daemon` | `activity` | `activity.*` (3), `locations.*` (3), `location.*` (5), `todos.*` (3), `agenda.*` (8) | `activity.changed`, `timezone.changed` |
+| `power-daemon` | `power` | `power.snapshot`, `battery.*` (11), `powerProfile.*` (4), `powerSleep.*` (8) | `battery.changed`, `battery.operation`, `power-profile.changed`, `power-sleep.changed`, `sleep-policy.changed` |
+| `compositor-daemon` | `compositor` | `compositor.snapshot`, `workspace.*` (8), `displayPolicy.set`, `displayFocus.*` (2), `displayLayout.*` (3), `displayProfiles.set` | `workspaces.changed`, `workarea.changed`, `compositor.changed`, `display-policy.changed` |
+| `notification-daemon` | `notifications` | `notifications.*` (21) | `notifications.changed`, `notifications.active.changed` |
 
-103 methods and 19 streams. Each row moves as a whole: types, declaration, and the daemon
-using both for everything it reads and writes there. "Typed before" says what the daemon
-had before the row moved.
+What is asked about updates is not here: the update daemon answers it.
 
-| # | Subject | Daemon | Methods | Streams | Typed before | State |
-|---|---|---|---|---|---|---|
-| 1 | Media | `bar-daemon` | `media.operation` | `media.changed` | parameters, results and state; dispatch by hand | done |
-| 1 | Snapshots, subscriptions, the parts of every event | all | `bar.snapshot` | | by hand | done |
-| 2 | Locations, weather, time zone | `activity-daemon` | `activity.snapshot`, `activity.refresh`, `locations.*` (3), `location.*` (5) | `activity.changed`, `timezone.changed` | | binary socket |
-| 3 | Calendar range, to-dos | `activity-daemon` | `activity.queryRange`, `todos.*` (3) | (the above) | | binary socket |
-| 3 | Agenda | `activity-daemon` | `agenda.*` (8) | (the above) | | binary socket |
-| 4 | Audio, brightness, hardware state | `bar-daemon` | `audio.*` (3), `brightness.*` (2) | `audio.changed`, `brightness.changed`, `osd-hardware.changed` | yes; audio already declared with a macro | done |
-| 5 | Battery | `power-daemon` | `power.snapshot`, `battery.*` (11) | `battery.changed`, `battery.operation` | | binary socket |
-| 6 | Power profile | `power-daemon` | `powerProfile.*` (4) | `power-profile.changed` | | binary socket |
-| 7 | Sleep | `power-daemon` | `powerSleep.*` (8) | `power-sleep.changed`, `sleep-policy.changed` | | binary socket |
-| 8 | Displays | `compositor-daemon` | `compositor.snapshot`, `displayPolicy.set`, `displayFocus.*` (2), `displayLayout.*` (3), `displayProfiles.set` | `display-policy.changed` | outer types yes; outputs, layouts and focus values are JSON of the compositor | binary socket |
-| 9 | Notifications | `notification-daemon` | `notifications.*` (21) | `notifications.changed`, `notifications.active.changed` | | binary socket |
-| 10 | Workspaces | `compositor-daemon` | `workspace.*` (8) | `workspaces.changed`, `workarea.changed`, `compositor.changed` | yes; requests are in `shelllist-daemon-core` | binary socket |
-| 11 | Theme | `bar-daemon` | `theme.*` (2) | `theme.changed` | yes | done |
-| 12 | Search | `bar-daemon` | `search.*` (3) | | requests yes, replies with `json!` | planned |
-| 13 | Updates | `bar-daemon` | `updates.refresh`; 8 more that it only passes on | `updates.changed` | state in `shelllist-update-status` | planned |
+| In a module | What |
+|---|---|
+| `status` | `media`, `audio`, `brightness`, `theme`, `search` |
+| `activity` | `location`, `weather`, `sky`, `calendar`, `agenda` |
+| `power` | `battery`, `operations`, `profile`, `sleep` |
+| `compositor` | `workspaces`, `displays` with `output`, `layout`, `profiles` and `focus` |
+| `notifications` | `active`, `history`, `center`, `settings` |
 
-All but the last two rows are done: all that the panels Media, Time and weather and Displays
-read or call, and all that the daemons say about audio, battery, calendar, workspaces and
-notifications. What a panel needs and no daemon says yet is not in this plan; it would be a
-new message.
-
-### What is left
-
-A method or stream without a type still works as before; `methods()` and `State::STREAMS`
-do not have it. `LATER_STREAMS` in `tests/messages.rs` names the streams that are left, and
-a test in `protocol.rs` of the daemon the methods. In this order:
-
-
-**13. Updates.** `updates.changed` and `updates.refresh` belong to `bar-daemon`. The other
-eight methods are passed on, unread, to the update daemon, which has the same protocol
-name on a bus of its own. Their types belong into its crate. So this waits for the
-decision in `../README.md` about `update`.
-
-**12. Search**, perhaps never. The daemon reads these parameters straight from the text to be
-fast while someone types. A user interface in Rust can call `shelllist-search` itself.
+`published` is for all: the number of a state, and which start of the daemon it belongs to. A module
+has one `declare_api!` for what one part of its daemon answers, with a number for the table that no
+other one of the crate has. The words of a launch that `app-daemon` also keeps, such as `Lease`, are
+in `workspace_wire` of `shelllist-daemon-core`.
 
 ## The tests
 
-`src/examples.rs` has a message of every kind with everything optional in it, made of types.
-`tests/messages.rs` holds that what one side writes the other reads as the same, and that
-every method and stream has its type, its example and its daemon. For the tables on the binary
-socket the declaration writes these tests, and `tests/meaning.rs` has what the types do not say.
+Every module has `examples` with a message of every kind and everything optional in it. The
+declaration writes the tests that one side reads what the other writes, and that the types keep the
+rules of the socket. `tests/meaning.rs` has what the types do not say: what may be dropped when a
+caller goes away, that the longest answers fit, and that what the daemons keep in files is read as
+before.
 
-`daemons/bar/crates/bar-daemon-core/src/daemon/subscriptions/socket_tests.rs` starts each
-daemon in a temporary directory, asks it over a socket as a caller does, and reads the
-answers with the types from here. What is in them is made up.
-
-## Where things are
-
-| Module | Daemon | What |
-|---|---|---|
-| `status` | `bar-daemon` | `media`, `audio`, `brightness`, `osd_hardware`, `theme` |
-| `activity` | `activity-daemon` | `location`, `weather`, `sky`, `calendar`, `agenda` |
-| `compositor` | `compositor-daemon` | `workspaces`, `displays` with `output`, `layout`, `profiles` and `focus` |
-| `notifications` | `notification-daemon` | `active`, `history`, `center`, `settings` |
-| `power` | `power-daemon` | `battery`, `operations`, `profile`, `sleep` |
-| `published` | the four on the binary socket | the number of a state, and which start of the daemon it belongs to |
-| `snapshot`, `events`, `stream`, `publication`, `replies`, `component` | `bar-daemon` | its envelopes |
-
-A module has one `declare_api!` for what one part of its daemon answers, so `power` and
-`notifications` have five, `activity` four and `compositor` three. The words of a launch that
-`app-daemon` also keeps, such as `Lease`, are in `workspace_wire` of `shelllist-daemon-core`.
-In the daemon, the part implements `Handler`, `api.rs` finds it with `Route` and sends the call
-there with `answer!`, and the codes and texts of refusals are in `protocol.rs` and `protocol/`.
-
-To move a slice: the types and the table here; a line in `states!` for each stream; the
-codes in `replies.rs`; the module in `modules!`; an answer of each method in `answers!` of
-`tests/messages.rs`. A test fails for each of these that is forgotten. In the daemon, the
-family goes out of `LATER` in the tests of `protocol.rs`, the entry there becomes `method_entry("…")`, and a new table gets a line in `Route::find` of `api.rs`.
-A test asks each daemon who serves every method of its tables. It also sends those that refuse
-wrong parameters before they do anything. The others it does not send, because most of them would
-act.
+`daemons/bar/tests/session` starts the real daemons in a folder of the test, and asks each of them
+for every method and every stream.
 
 ## The other small crates of `bar`
 
@@ -102,23 +53,13 @@ act.
 
 ## What does not fit the pattern
 
-* **Older than its types.** The entries of the published contract were written by hand and do
-  not follow from the types: examples that lack fields, results with a sentence in them.
-  So most methods have `registry:` in `declare_api!`. Remove it when the contract may
-  change; what the macro makes is better.
-
-* **States beside replies.** When a reply has a field called like a stream, the daemon adds
-  `snapshot` with the published state. `replies::read_snapshot` reads it.
-* **The policy of the theme** in the contract has the domain `power-profile`, and the daemon
-  does not enforce it. Kept in the entry, not in `method_policy`.
-* **`MediaPlayer::owner`** is the bus name of the player, needed inside the daemon and never
-  sent (`#[serde(skip)]`). A caller always sees it empty.
 * **A state that is not kept as it is sent.** The daemon keeps a display as Hyprland describes it,
   and makes `output::Output` from that. So `DisplayPolicyState` has a parameter, and an answer
   with the wrong one does not compile.
-* **Types that are closed.** The sleep policy, and layouts and profiles of displays, are also
-  files with `deny_unknown_fields`. They cannot get a field without a new version. A theme can
-  only get colours.
+* **Types that are also files.** The sleep policy, and layouts and profiles of displays, are read
+  from files of the daemon with `deny_unknown_fields`. A field that they lose is a file that is not
+  read any more.
+* **Search** has no caller: a user interface in Rust can call `shelllist-search` itself.
 
 ## Library and binary
 
@@ -129,9 +70,8 @@ act.
 | `bar-battery-helper` | `bar_battery_helper::run` | yes | `stop`, paths as parameters |
 | `bar-location-daemon` | `bar_location_daemon::run(state, runtime, tzdata)` | yes | `stop` |
 
-None takes `stop`: they listen for signals inside, in `bar-daemon-core/src/daemon.rs`, in the
-helper's `lib.rs`, and in the location service's `bus.rs`. There, a signal also begins an
-orderly end (finish writes, give inhibitors back), so `stop` has to go through the same
-way. The five session daemons also read about 30 variables of the environment, each where it is
-needed; there is no `Config` yet. Both are work for `daemon.rs` and belong together.
-
+None takes `stop`: they listen for signals inside, each session daemon in its module of
+`bar-daemon-core/src/daemon`, the helper in its `lib.rs`, and the location service in `bus.rs`.
+There, a signal also begins an orderly end (finish writes, give inhibitors back), so `stop` has to go
+through the same way. The five session daemons also read about 30 variables of the environment, each
+where it is needed; there is no `Config` yet. Both belong together.

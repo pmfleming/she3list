@@ -194,11 +194,11 @@ who answers it (`CallTo`), and `ask` and `Client::call` take no other:
 
 ```rust
 line.ask::<clip_api::methods::HistoryRevision>(&params, wait, |_| None);
-// error[E0277]: `BarDaemon` does not answer the method `clip_api::methods::HistoryRevision`
+// error[E0277]: `BtDaemon` does not answer the method `clip_api::methods::HistoryRevision`
 ```
 
-Of the daemons of `bar` only `bar_api::BarDaemon` still speaks lines. Streams are names, not types: the
-daemon refuses one of another daemon while the program runs (`Update::Refused`).
+Streams are names, not types: the daemon refuses one of another daemon while the program runs
+(`Update::Refused`).
 
 **A subscription** says everything a panel has to know, in this order:
 

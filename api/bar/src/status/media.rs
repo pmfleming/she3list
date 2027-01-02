@@ -1,21 +1,25 @@
-//! Media players: their state, and what can be asked of one.
-use std::collections::BTreeMap;
-
+//! Media players: their state, what can be asked of one, and which of them the bar shows.
 use serde::{Deserialize, Serialize};
+use shelllist_daemon_core::MethodPolicy;
+
+use super::{effect, examples};
+use crate::published::Published;
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct MediaState {
     pub available: bool,
+    /// The one that the bar shows, and that is asked when a caller names none.
     pub active_player: Option<String>,
-    #[serde(default)]
+    /// The one that somebody has chosen, as long as it is there.
     pub pinned_player: Option<String>,
     pub players: Vec<MediaPlayer>,
     pub error: Option<String>,
 }
 
+/// What the two buttons beside the play button do.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
 pub enum MediaControlMode {
+    /// What fits the content.
     #[default]
     Automatic,
     Tracks,
@@ -23,7 +27,6 @@ pub enum MediaControlMode {
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
 pub enum MediaContentType {
     #[default]
     Unknown,
@@ -33,17 +36,18 @@ pub enum MediaContentType {
     Video,
 }
 
+/// Who said of which type the content is.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
 pub enum MediaContentTypeSource {
     #[default]
     Unknown,
+    /// The player.
     Mpris,
+    /// The address of the content.
     Url,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
 pub enum MediaSourceService {
     Youtube,
     Vimeo,
@@ -59,97 +63,156 @@ pub struct MediaSource {
     pub service: Option<MediaSourceService>,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PlaybackStatus {
+    Playing,
+    Paused,
+    /// Also when the player does not say.
+    #[default]
+    Stopped,
+}
+
+/// What a player did not say, and the daemon looked up at the service.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum LookedUp {
+    Title,
+    Artist,
+    Artwork,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct MediaPlayer {
+    /// Its name on the session bus.
     pub id: String,
-    // Internal owner binding; never replace the public MPRIS service ID.
-    #[serde(skip)]
-    pub owner: String,
-    /// Only fields filled by the optional fallback, never MPRIS-owned values.
-    #[serde(default)]
-    pub metadata_sources: BTreeMap<String, String>,
     pub identity: String,
     pub desktop_entry: String,
-    #[serde(default)]
     pub content_type: MediaContentType,
-    #[serde(default)]
     pub content_type_source: MediaContentTypeSource,
-    #[serde(default)]
     pub source: Option<MediaSource>,
-    #[serde(default)]
     pub control_mode: MediaControlMode,
-    pub playback_status: String,
+    pub playback_status: PlaybackStatus,
     pub title: String,
     pub artist: String,
     pub album: String,
     pub art_url: String,
+    /// What of these the player itself did not say.
+    pub looked_up: Vec<LookedUp>,
     pub length_us: u64,
     pub position_us: u64,
+    /// When it was there. It goes on from there at `playback_rate`.
     pub position_observed_at_unix_ms: u64,
     pub playback_rate: f64,
-    #[serde(default)]
+    /// Its window can be shown.
     pub can_raise: bool,
     pub can_control: bool,
     pub can_play: bool,
     pub can_pause: bool,
-    #[serde(default)]
     pub can_seek: bool,
     pub can_next: bool,
     pub can_previous: bool,
 }
 
-/// What [`MediaRequest::operation`] can be. Another word is refused.
-pub mod operation {
-    // To the player itself.
-    pub const PLAY_PAUSE: &str = "play-pause";
-    pub const PLAY: &str = "play";
-    pub const PAUSE: &str = "pause";
-    pub const STOP: &str = "stop";
-    pub const NEXT: &str = "next";
-    pub const PREVIOUS: &str = "previous";
+/// What a player is to do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Action {
+    PlayPause,
+    Play,
+    Pause,
+    Stop,
+    Next,
+    Previous,
     /// Show the window of the player.
-    pub const RAISE: &str = "raise";
-    /// By `offset_seconds` from here, back if negative.
-    pub const SEEK: &str = "seek";
-    // To the daemon, which remembers it.
-    /// Pin `player_id` as the active player.
-    pub const SELECT: &str = "select";
-    /// Pin the next player.
-    pub const CYCLE: &str = "cycle";
-    /// Pin none: the daemon chooses.
-    pub const AUTOMATIC: &str = "automatic";
-    /// Set `mode` for `player_id`.
-    pub const SET_MODE: &str = "set-mode";
-
-    pub const ALL: &[&str] = &[
-        PLAY_PAUSE, PLAY, PAUSE, STOP, NEXT, PREVIOUS, RAISE, SEEK, SELECT, CYCLE, AUTOMATIC,
-        SET_MODE,
-    ];
+    Raise,
+    /// From where it is, and back if this is less than zero. At most a day.
+    Seek {
+        seconds: i64,
+    },
 }
 
-#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
-pub struct MediaRequest {
-    /// One of [`operation`].
-    pub operation: String,
-    /// Without one, the active player.
-    #[serde(default)]
-    pub player_id: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub offset_seconds: Option<i64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub mode: Option<MediaControlMode>,
-}
-
-/// What was done, and with which player.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Operation {
-    pub operation: String,
-    /// `None` only when a choice left no active player.
+    /// Without one, the active player.
     pub player_id: Option<String>,
-    /// With [`operation::SEEK`].
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub offset_seconds: Option<i64>,
-    /// With the operations that are the daemon's own.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub media: Option<MediaState>,
+    pub action: Action,
+}
+
+/// The player that did it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Operated {
+    pub player_id: String,
+}
+
+/// Which player the bar shows. The daemon remembers it as long as that player is there.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Choice {
+    /// Of [`MediaState::players`].
+    Player(String),
+    /// The one after the active player.
+    Next,
+    /// The daemon chooses: the one that began to play last.
+    Automatic,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ModeRequest {
+    pub player_id: String,
+    pub mode: MediaControlMode,
+}
+
+/// Why no player did it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum NotOperated {
+    /// This one is not there any more, or there is none.
+    NoPlayer,
+    /// It cannot do this.
+    NotAble,
+    /// The player itself said no.
+    Rejected,
+}
+
+/// Why the bar shows the same as before.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum NotChosen {
+    /// It is not there any more.
+    NoPlayer,
+    /// There are not two to choose from.
+    NoOther,
+}
+
+const EFFECT: MethodPolicy = effect("media");
+
+shelllist_daemon_core::declare_api! {
+    on: socket;
+    daemons: [super::BarDaemon];
+    table: 18;
+    methods {
+        Operate {
+            name: "media.operation", params: Operation, result: Operated, refuses: NotOperated,
+            handler: operate, policy: EFFECT,
+            example: Operation {
+                player_id: Some("org.mpris.MediaPlayer2.example".into()),
+                action: Action::Seek { seconds: -10 },
+            },
+            result_example: Operated { player_id: "org.mpris.MediaPlayer2.example".into() },
+        }
+        Choose {
+            name: "media.choose", params: Choice, result: MediaState, refuses: NotChosen,
+            handler: choose, policy: EFFECT, example: Choice::Next,
+            result_example: examples::media(),
+        }
+        SetMode {
+            name: "media.setMode", params: ModeRequest, result: MediaState, refuses: NotChosen,
+            handler: set_mode, policy: EFFECT,
+            example: ModeRequest {
+                player_id: "org.mpris.MediaPlayer2.example".into(),
+                mode: MediaControlMode::Seek,
+            },
+        }
+    }
+    streams {
+        MediaChanged {
+            name: "media.changed", state: Published<MediaState>, handler: media_changed,
+            example: Published::example(examples::media()),
+        }
+    }
 }

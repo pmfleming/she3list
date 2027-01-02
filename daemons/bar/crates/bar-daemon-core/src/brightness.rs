@@ -4,15 +4,21 @@ use std::{
     time::Duration,
 };
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result};
+use bar_api::status::brightness::{BrightnessState, NotSet};
 use notify::{Config, PollWatcher, RecursiveMode, Watcher};
+use shelllist_daemon_core::{field_name, socket::Rule};
+use shelllist_daemon_tokio::frames::say;
 use tokio::{
     process::Command,
     sync::{Mutex, mpsc},
     time::{sleep, timeout},
 };
 
-use crate::{model::BrightnessState, state::StateStore};
+use crate::{
+    activity::refusal::{Cause, check},
+    state::StateStore,
+};
 
 const DEFAULT_BACKLIGHT_ROOT: &str = "/sys/class/backlight";
 const FALLBACK_TIMEOUT: Duration = Duration::from_secs(2);
@@ -39,7 +45,7 @@ impl BrightnessService {
 
     // An explicit root is isolated: never let a failed fixture write reach the
     // real machine through brightnessctl (even if device names happen to match).
-    fn with_root(state: StateStore, root: PathBuf) -> Self {
+    pub(crate) fn with_root(state: StateStore, root: PathBuf) -> Self {
         Self {
             state,
             root,
@@ -62,7 +68,7 @@ impl BrightnessService {
 
     pub(crate) async fn adjust(&self, delta_percent: i16) -> Result<BrightnessState> {
         let _guard = self.gate.lock().await;
-        let device = discover(&self.root)?;
+        let device = self.device()?;
         let current = i64::from(percent(device.brightness, device.max_brightness));
         self.apply(
             device,
@@ -72,11 +78,23 @@ impl BrightnessService {
     }
 
     pub(crate) async fn set(&self, percent: u8) -> Result<BrightnessState> {
-        if !(1..=100).contains(&percent) {
-            bail!("brightness percent must be between 1 and 100");
-        }
+        let bounds = Rule::Range {
+            least: 1,
+            most: 100,
+        };
+        check(
+            (1..=100).contains(&percent),
+            field_name!("percent"),
+            bounds,
+            "brightness percent must be between 1 and 100",
+        )?;
         let _guard = self.gate.lock().await;
-        self.apply(discover(&self.root)?, percent).await
+        self.apply(self.device()?, percent).await
+    }
+
+    /// The one that is set.
+    fn device(&self) -> Result<BacklightDevice> {
+        discover(&self.root).map_err(|error| say(NotSet::NoBacklight, format!("{error:#}")))
     }
 
     // Caller holds gate until the readback is committed and broadcast.
@@ -172,10 +190,14 @@ async fn set_for_device(
     let target = raw_brightness(device.max_brightness, requested_percent);
     let direct_result = tokio::fs::write(device.path.join("brightness"), target.to_string()).await;
     if let Err(error) = direct_result {
-        let program = fallback.context(format!(
-            "write {}: {error}; brightnessctl fallback disabled for explicit backlight root",
-            device.path.join("brightness").display()
-        ))?;
+        let program = fallback.ok_or_else(|| {
+            let file = device.path.join("brightness");
+            let sentence = format!(
+                "write {}: {error}; brightnessctl fallback disabled for explicit backlight root",
+                file.display()
+            );
+            say(NotSet::NotAllowed, sentence)
+        })?;
         let mut command = Command::new(program);
         command.args([
             "--device",
@@ -186,11 +208,12 @@ async fn set_for_device(
         ]);
         run_fallback(command, FALLBACK_TIMEOUT).await?;
     }
-    let root = device
-        .path
-        .parent()
-        .context("backlight device has no parent")?;
-    Ok(discover(root)?.state())
+    // It is written. What the screen made of it nobody knows when it cannot be read.
+    let root = device.path.parent().expect("a device is in a folder");
+    let now = discover(root);
+    let now =
+        now.map_err(|error| Cause::Unconfirmed.after(error, "the brightness cannot be read"))?;
+    Ok(now.state())
 }
 
 async fn run_fallback(mut command: Command, deadline: Duration) -> Result<()> {
@@ -198,16 +221,17 @@ async fn run_fallback(mut command: Command, deadline: Duration) -> Result<()> {
     command.kill_on_drop(true);
     let output = timeout(deadline, command.output())
         .await
-        .context("brightnessctl timed out")?
-        .context("start brightnessctl")?;
-    if !output.status.success() {
-        bail!(
+        .map_err(|error| Cause::Unconfirmed.after(error, "brightnessctl timed out"))?;
+    let refusal = match output {
+        Ok(output) if output.status.success() => return Ok(()),
+        Ok(output) => format!(
             "brightnessctl failed ({}): {}",
             output.status,
             String::from_utf8_lossy(&output.stderr).trim()
-        );
-    }
-    Ok(())
+        ),
+        Err(error) => format!("start brightnessctl: {error}"),
+    };
+    Err(say(NotSet::NotAllowed, refusal))
 }
 
 fn discover(root: &Path) -> Result<BacklightDevice> {
