@@ -15,19 +15,23 @@ use shelllist_daemon_core::{
 };
 use shelllist_daemon_tokio::frames::{Asker, FrameLimits, serve_connection};
 use shelllist_update_session::{Config, NotificationService, System, run};
+use shelllist_update_store::public::{self, Ledger};
 use tokio::{net::UnixListener, sync::oneshot, task::JoinHandle};
 use update_api::{
     UpdateActions, UpdateDaemon, UpdatePolicy, actions,
-    building::{BuildChange, BuildsSaved, Power},
+    building::{
+        BackgroundBuild, BuildChange, BuildSettings, BuildState, BuildsSaved, Power, StopWarning,
+    },
     examples,
+    overview::UpdateState,
     params::{Action, BegunBy, PolicyChange},
     policy,
     refusals::{NoWorker, NotSaved, NotStarted, WhyNot},
-    session::{RunAction, SetBuilds, SetPackagePolicy},
+    session::{Changed, Refresh, RunAction, SetBuilds, SetPackagePolicy},
     software::PackagePolicy,
 };
 
-use super::support::{Peer, Place, until};
+use super::support::{Peer, Place, no, until};
 
 /// What root says to the next question, and what it was asked.
 struct Root<A, E> {
@@ -205,6 +209,70 @@ async fn what_root_is_asked_and_what_it_refuses_passes_as_it_is() -> Result<()> 
         begins.refuses(why.clone());
         assert_eq!(peer.call::<RunAction>(&Action::Recover).await?, Err(why));
     }
+    drop(peer);
+    running.end().await
+}
+
+/// Root is a process of its own, and here it is the one of the daemon. Within one process a
+/// writer can get the database that a reader has open, and that is read-only.
+async fn root_writes(write: impl Fn() -> Result<()>) -> Result<()> {
+    until("the end of the daemon's reading", || write().is_ok()).await
+}
+
+/// It is off and a build goes on: root was ended before it had that one stopped. Whoever shows
+/// the switch hears both in one answer, and asks again without a press of the person.
+#[tokio::test]
+async fn a_stop_that_is_still_owed_is_told_in_one_answer_and_asked_for_again() -> Result<()> {
+    let running = Running::start(me()).await?;
+    let root = Root::new();
+    let served = Arc::clone(&root);
+    listen!(
+        running.place.path("policy.sock"),
+        Policy(Arc::clone(&served))
+    );
+    let mut peer = running.peer().await?;
+    let mut watching = peer.watch::<Changed>(&()).await?;
+    let ledger = Ledger::of(&running.place.path("state"));
+    let builds = |state, since| BackgroundBuild {
+        state,
+        since,
+        ..examples::background_build()
+    };
+    let on = BuildSettings {
+        in_background: true,
+        on_battery: false,
+    };
+    let off = BuildSettings::default();
+    root_writes(|| public::choose_builds(&ledger, on)).await?;
+    let build = builds(BuildState::Begun, 1);
+    root_writes(|| public::keep_background(&ledger, Some(&build))).await?;
+    let is = |it: &UpdateState, settings, state| {
+        it.builds == Some(settings) && it.background.as_ref().is_some_and(|it| it.state == state)
+    };
+    let goes_on = |it: &UpdateState| is(it, on, BuildState::Begun);
+    watching.until(goes_on).await?;
+    root_writes(|| public::choose_builds(&ledger, off)).await?;
+    let owed = |it: &UpdateState| is(it, off, BuildState::Begun);
+    let told = watching.until(owed).await?;
+    let asked = peer.call::<Refresh>(&()).await?.map_err(no)?;
+    assert_eq!(
+        (asked.builds, asked.background),
+        (told.builds, told.background)
+    );
+
+    let again = BuildChange {
+        settings: off,
+        warning: StopWarning::Accepted,
+    };
+    let saved = peer.call::<SetBuilds>(&again).await?;
+    assert_eq!(saved, Ok(examples::builds_saved()));
+    assert_eq!(*root.asked.lock().unwrap(), [Saved::Builds(again)]);
+    let build = builds(BuildState::Stopped, 2);
+    root_writes(|| public::keep_background(&ledger, Some(&build))).await?;
+    watching
+        .until(|it| is(it, off, BuildState::Stopped))
+        .await?;
+    peer.stop(watching).await?;
     drop(peer);
     running.end().await
 }

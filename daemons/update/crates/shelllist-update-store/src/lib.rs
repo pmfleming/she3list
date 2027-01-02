@@ -3,10 +3,11 @@ use anyhow::{Context, Result, ensure};
 use futures::executor::block_on;
 use shelllist_update_status::{HISTORY_LIMIT, JobState, JobStatus, RunRecord, Stored, retain};
 use std::{
+    collections::HashMap,
     fs::{self, File, OpenOptions},
     os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt},
     path::{Path, PathBuf},
-    sync::{Mutex, MutexGuard, PoisonError},
+    sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError},
     time::{Duration, Instant},
 };
 
@@ -18,22 +19,34 @@ const SCHEMA: i64 = 1;
 
 /// Within one process a database is opened once and shared. But the last one that closes it is
 /// not shared any more a moment before its files are free, and who opens it in that moment is
-/// refused. So one thread at a time opens or closes one.
-static OPENS_OR_CLOSES: Mutex<()> = Mutex::new(());
+/// refused. So one thread at a time opens or closes the same one. What tells them apart is what
+/// Turso goes by too: the device and the number of the file.
+static OPENS_OR_CLOSES: LazyLock<Mutex<HashMap<(u64, u64), Turn>>> = LazyLock::new(Mutex::default);
+type Turn = Arc<Mutex<()>>;
 
-fn one_at_a_time() -> MutexGuard<'static, ()> {
-    // It guards no data, so nothing is broken where a thread has panicked.
-    OPENS_OR_CLOSES
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
+/// Whose turn it is to open or close this database.
+fn turn_of(file: &File) -> Result<Turn> {
+    let file = file.metadata()?;
+    let mut turns = one_at_a_time(&OPENS_OR_CLOSES);
+    Ok(turns.entry((file.dev(), file.ino())).or_default().clone())
+}
+
+fn one_at_a_time<T>(turn: &Mutex<T>) -> MutexGuard<'_, T> {
+    // No change to what it guards is made in halves, so nothing is broken where a thread has
+    // panicked.
+    turn.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// A database that is open. Always there until it is dropped.
-struct Open(Option<(turso::Connection, turso::Database)>);
+struct Open {
+    database: Option<(turso::Connection, turso::Database)>,
+    turn: Turn,
+}
 
 impl Open {
-    fn new(path: &Path, write: bool) -> Result<Self> {
-        let _turn = one_at_a_time();
+    fn new(path: &Path, file: &File, write: bool) -> Result<Self> {
+        let turn = turn_of(file)?;
+        let now = one_at_a_time(&turn);
         let database = block_on(
             turso::Builder::new_local(path.to_str().context("Non-UTF8 database path")?)
                 .with_io(turso::IoBackend::Syscall)
@@ -41,19 +54,22 @@ impl Open {
                 .read_only(!write)
                 .build(),
         )?;
-        Ok(Self(Some((database.connect()?, database))))
+        let database = Some((database.connect()?, database));
+        drop(now);
+        Ok(Self { database, turn })
     }
 }
 impl std::ops::Deref for Open {
     type Target = turso::Connection;
     fn deref(&self) -> &turso::Connection {
-        &self.0.as_ref().expect("it is open until it is dropped").0
+        let open = self.database.as_ref();
+        &open.expect("it is open until it is dropped").0
     }
 }
 impl Drop for Open {
     fn drop(&mut self) {
-        let _turn = one_at_a_time();
-        self.0 = None;
+        let _now = one_at_a_time(&self.turn);
+        self.database = None;
     }
 }
 
@@ -206,6 +222,10 @@ impl Store {
     /// Opens it. While another process opens it for the first time or closes it last, the files
     /// beside it come and go, and it can look as if nobody had begun it. So such a failure
     /// counts only when it is still there a moment later, and every other one at once.
+    ///
+    /// Within one process a database that is open is shared. So a writer that opens it while a
+    /// reader of the same process has it open gets one that is read-only, and cannot write. In
+    /// each of our programs one comes after the other.
     pub fn open(path: &Path, write: bool, public: bool) -> Result<Self> {
         let mode = if public { 0o644 } else { 0o600 };
         let owner = trusted_directory(path, write)?;
@@ -226,7 +246,7 @@ impl Store {
     fn connect(path: &Path, write: bool, mode: u32, owner: u32) -> Result<Self> {
         check_sidecars(path, write, owner, mode)?;
         let file = regular(path, write, write, owner, mode)?;
-        let connection = Open::new(path, write)?;
+        let connection = Open::new(path, &file, write)?;
         let held = file.metadata()?;
         let opened = fs::symlink_metadata(path)?;
         ensure!(

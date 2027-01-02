@@ -601,6 +601,7 @@ pub fn state() -> UpdateState {
             error: some("it failed"),
         }],
         error: some("these are the last known ones"),
+        builds: Some(build_settings()),
         background: Some(background_build()),
         awaits_restart: true,
         history: 1503,

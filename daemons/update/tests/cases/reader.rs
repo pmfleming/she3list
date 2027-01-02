@@ -1,4 +1,5 @@
 //! What the worker reads for the program that started it, through a real process.
+use super::update::begin;
 use crate::common::{Fixture, wait_for};
 use shelllist_daemon_core::{
     BlockingCaller,
@@ -17,7 +18,7 @@ use std::{
 use update_api::{
     UpdateReader,
     generations::Page,
-    params::{GenerationParams, GenerationsParams, PolicyParams},
+    params::{Action, GenerationParams, GenerationsParams, PolicyParams},
     reader,
     refusals::{NoGenerations, NotStarted, WhyNot},
 };
@@ -166,9 +167,11 @@ async fn what_cannot_be_read_of_an_earlier_installation_counts_as_cut_short() {
     let may = reader.call::<reader::MayRestart>(&(), PATIENCE);
     let report = reader.call::<reader::Report>(&(), PATIENCE);
     let blocked = update_worker::update::refusal(&f.config).map(drop);
+    let recover = begin(&f, Action::Recover).await;
     mode(0o700);
     let why = NotStarted::Blocked(WhyNot::NeedsRecovery);
     assert_eq!(may, Err(NoAnswer::Refused(Refused::Said(why))));
+    assert_eq!(recover, Err(Refused::Said(why)));
     let system = report.unwrap().system;
     assert!(system.pending_transaction, "{system:?}");
     assert_eq!(system.staged_for_next_boot, None);

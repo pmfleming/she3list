@@ -29,7 +29,7 @@ use update_api::{
     building::{BuildSettings, PowerWarning},
     params::Action,
     pending::valid_plan,
-    refusals::NotStarted,
+    refusals::{NotStarted, WhyNot},
 };
 
 /// The units that an action starts. An update has a unit for each plan.
@@ -86,7 +86,11 @@ pub async fn begin(config: &Config, runner: &Runner, action: &Action) -> Result<
         Action::Recover => {
             idle(config)?;
             // The unit takes both locks again; this only answers promptly.
-            if !update::recovery_pending(config)? {
+            let pending = update::recovery_pending(config).map_err(|error| {
+                let why = NotStarted::Blocked(WhyNot::NeedsRecovery);
+                say(why, format!("{error:#}"))
+            })?;
+            if !pending {
                 let text = "No interrupted deployment needs recovery";
                 return Err(say(NotStarted::NothingToRecover, text));
             }
@@ -313,13 +317,15 @@ mod modules {
             "systemd.services.nixos-update-check-all = thenBuild;",
             "systemd.services.nixos-package-availability = thenBuild;",
             "SUBSYSTEM==\"power_supply\", ATTR{online}==\"1\"",
-            "systemctl start --no-block nixos-update-build.service",
             // It cannot begin on mains power without an answer of UPower.
             "services.upower.enable = lib.mkDefault true;",
-            "wantedBy = [ \"upower.service\" ];",
+            "systemd.services.upower = lib.mkIf config.services.upower.enable {",
         ] {
             assert_eq!(SESSION.matches(line).count(), 1, "{line}");
         }
+        // That of mains power, and that of UPower when it has started.
+        let starts = "systemctl start --no-block nixos-update-build.service";
+        assert_eq!(SESSION.matches(starts).count(), 2);
         // What can change what is pending for a build, and nothing else.
         assert_eq!(SESSION.matches("= thenBuild;").count(), 3);
         let unit = crate::building::UNIT.strip_suffix(".service").unwrap();

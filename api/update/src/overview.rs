@@ -184,6 +184,16 @@ pub struct UpdateState {
     pub jobs: Vec<UpdateJob>,
     /// The jobs are the last ones that could be read.
     pub error: Option<String>,
+    /// When the computer builds by itself. `None`: it cannot be read. The switch for it is drawn
+    /// from here, beside [`background`](Self::background), so that both are of one answer.
+    ///
+    /// **`in_background` is off and the build is [`Begun`](crate::building::BuildState::Begun): a
+    /// stop is still owed.** Root's program was ended before it came to that, or the build is
+    /// just ending. Whoever shows the switch asks again by itself, with
+    /// [`StopWarning::Accepted`](crate::building::StopWarning::Accepted): the person has given
+    /// that word already, and a switch that is off offers nothing to press. It does no harm
+    /// where the build ends anyway, and once for each time that this is told is enough.
+    pub builds: Option<BuildSettings>,
     /// The build that the computer began by itself last. `None`: there was none yet, or it
     /// cannot be read.
     pub background: Option<BackgroundBuild>,

@@ -2,6 +2,8 @@
   self,
   pkgs,
   buildersFor,
+  nixpkgs,
+  system,
   localBuild,
   root,
   ...
@@ -37,6 +39,8 @@
     piExtensions = pkgs.emptyDirectory;
     fallbacks = { };
   };
+
+  checks.modules = import ./nix/tests/modules.nix { inherit self pkgs nixpkgs system; };
 
   # It boots a virtual machine.
   checks.units = import ./nix/tests/units.nix { inherit self pkgs; };

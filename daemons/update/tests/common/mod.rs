@@ -291,8 +291,15 @@ impl Fixture {
         .map(|_| ())
     }
     pub fn worker(&self, job: &str) -> Command {
-        self.write_json("config.json", &serde_json::to_value(&self.config).unwrap());
-        let mut command = Command::new(self.effect("worker", "worker"));
+        // Another one that was started a moment ago can be reading both.
+        self.write_json("config.new", &serde_json::to_value(&self.config).unwrap());
+        let config = self.root().join("config.json");
+        fs::rename(self.root().join("config.new"), config).unwrap();
+        let mut program = self.root().join("bin/worker");
+        if !program.exists() {
+            program = self.effect("worker", "worker");
+        }
+        let mut command = Command::new(program);
         command.arg(job);
         command
     }

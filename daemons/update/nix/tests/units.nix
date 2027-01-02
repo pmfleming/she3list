@@ -65,6 +65,11 @@ pkgs.testers.runNixOSTest {
     def journal_says(text):
         return text in machine.succeed(f"journalctl --no-pager -o cat -u '{UNIT}*'")
 
+    def build_was_started():
+        """How often the unit was. Most of them end at once."""
+        said = machine.succeed(f"journalctl --no-pager -o cat -u {BUILD}")
+        return said.count("Starting Build the pending updates")
+
     def begins():
         asked = "runuser -u guest -- ${worker.testSupport}/bin/update-worker-ask-root background"
         machine.wait_until_succeeds(f"{asked} | grep -F 'state: Begun'", timeout=30)
@@ -137,12 +142,16 @@ pkgs.testers.runNixOSTest {
             "systemctl stop upower.service",
         )
         t.assertFalse(journal_says(NOT_KNOWN))
+        started = build_was_started()
         t.assertIn("NotOnMains { power: Unknown }", ask(f"press {plan}"))
         machine.fail(f"test -e {begun}")
         t.assertTrue(journal_says(NOT_KNOWN))
         t.assertEqual(ask(f"press-warned {plan}"), "Ok(())")
         machine.wait_for_file(begun)
         machine.succeed(f"rm {begun}")
+        # Each of the two has made systemd try to start UPower, and that is no reason to build.
+        t.assertIn("Failed to start Daemon for power management", machine.succeed("journalctl -o cat -u upower.service"))
+        t.assertEqual(build_was_started(), started)
 
     with subtest("A build in the background waits for UPower and begins when it answers"):
         t.assertIn("in_background: true", ask("builds on off"))
@@ -177,5 +186,10 @@ pkgs.testers.runNixOSTest {
         t.assertIn("stops: true", ask("builds-warned off off"))
         machine.wait_until_succeeds(f"systemctl show -P ActiveState {BUILD} | grep -x inactive", timeout=30)
         t.assertIn("stops: false", ask("builds off off"))
+
+    with subtest("UPower that has started makes the computer look again"):
+        started = build_was_started()
+        machine.succeed("systemctl restart upower.service")
+        machine.wait_until_succeeds(f"test $(journalctl --no-pager -o cat -u {BUILD} | grep -c 'Starting Build the pending updates') -gt {started}", timeout=30)
   '';
 }
