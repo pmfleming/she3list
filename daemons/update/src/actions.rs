@@ -1,14 +1,25 @@
 //! What a person may ask root to do, on `/run/nixos-update-actions.sock`.
 //!
-//! The group `wheel` may open the socket, and nobody else. What the caller has seen counts for
-//! nothing: everything is looked at again here, and once more by the unit that is started.
-use crate::{config::Config, pending, process::Runner, update};
+//! The group `wheel` may open the socket, and only the one whose system it is may ask for
+//! anything, and root: see [`may_ask`]. What the caller has seen counts for nothing:
+//! everything is looked at again here, and once more by the unit that is started.
+//!
+//! Root cannot tell a press that a person has confirmed from a bare call by any program that
+//! the same person runs. The confirmation is against a slip of the hand and protects from no
+//! program: that is what "one confirmation, no password" means.
+use crate::{
+    config::Config,
+    connection::{Door, limits, may_ask, told_to_end},
+    pending,
+    process::{Interruption, Runner},
+    update,
+};
 use anyhow::{Context, Result};
 use shelllist_daemon_core::{
     field_name,
-    socket::{Answer, Refused, Rule},
+    socket::{Answer, Refused, Rule, Unknown},
 };
-use shelllist_daemon_tokio::frames::{Asker, FrameLimits, refusal, refuse, say, serve_connection};
+use shelllist_daemon_tokio::frames::{Asker, refusal, refuse, say, serve_connection};
 use std::sync::Arc;
 use tokio::net::UnixStream;
 use update_api::{
@@ -30,17 +41,19 @@ const UPDATE: &str = "nixos-update-apply@";
 /// Answers the connection that systemd accepted. No property of a unit and no mode of a job
 /// travels over it.
 pub async fn serve(config: &Config, runner: &Runner, stream: UnixStream) -> Result<()> {
+    let door = Door::Changes;
     let service = Arc::new(Service {
+        allowed: may_ask(config, door, &stream)?,
         config: config.clone(),
         runner: runner.clone(),
     });
-    let never = std::future::pending();
-    serve_connection(stream, service, FrameLimits::default(), never).await
+    serve_connection(stream, service, limits(door), told_to_end(runner)).await
 }
 
 struct Service {
     config: Config,
     runner: Runner,
+    allowed: bool,
 }
 
 shelllist_daemon_tokio::serve_tables! {
@@ -53,6 +66,9 @@ impl Handler for Service {
     type Caller = Asker;
 
     async fn begin(&self, action: Action, _: Asker) -> Answer<(), NotStarted> {
+        if !self.allowed {
+            return Err(Refused::Said(NotStarted::NotYours));
+        }
         let begun = begin(&self.config, &self.runner, &action).await;
         begun.map_err(refusal)
     }
@@ -89,9 +105,19 @@ pub async fn begin(config: &Config, runner: &Runner, action: &Action) -> Result<
         .with_context(|| format!("Start {unit}"))
         .map_err(|error| {
             tracing::warn!(error = format!("{error:#}"), "a unit was not started");
-            say(NotStarted::NotTaken, format!("{error:#}"))
+            not_taken(&error)
         })?;
     Ok(())
+}
+
+/// The system did not take it. Where we were told to end in the middle of asking, it may have
+/// taken it all the same.
+pub(crate) fn not_taken(error: &anyhow::Error) -> anyhow::Error {
+    let text = format!("{error:#}");
+    if error.is::<Interruption>() {
+        return refuse(Refused::<NotStarted>::Unknown(Unknown::Unconfirmed), text);
+    }
+    say(NotStarted::NotTaken, text)
 }
 
 /// No rebuild and no update holds the lock now.

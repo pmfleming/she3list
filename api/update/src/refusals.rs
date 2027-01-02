@@ -105,5 +105,7 @@ pub enum NotStarted {
     RebootNotNeeded,
     /// It was tried, and the system did not take it.
     NotTaken,
+    /// This person is not the one whose system it is.
+    NotYours,
     Worker(NoWorker),
 }

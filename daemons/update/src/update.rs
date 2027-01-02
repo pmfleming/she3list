@@ -718,7 +718,7 @@ pub async fn reboot(config: &Config, runner: &crate::process::Runner) -> Result<
             &["--no-block", "--check-inhibitors=yes", "reboot"],
         )
         .await
-        .map_err(|error| say(NotStarted::NotTaken, format!("{error:#}")))?;
+        .map_err(|error| crate::actions::not_taken(&error))?;
     Ok(())
 }
 

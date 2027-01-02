@@ -106,15 +106,22 @@ async fn administer(words: &[&str]) -> Result<Option<i32>> {
 /// its own cleanup (an activation, a recovery journal, process groups) and
 /// releases its locks before the worker exits with 143.
 pub async fn administer_as(config: &Config, command: &[&str]) -> Result<i32> {
-    if command == ["policy-service"] {
-        // Without other programs; every write is an atomic replacement under locks the
-        // kernel releases. Default signal death is a clean stop, and a stalled client
-        // must not be able to defer it.
-        log_to_stderr();
-        crate::policy_service::serve(config, crate::connection::accepted()?).await?;
-        return Ok(0);
-    }
     let runner = config.runner();
+    match command {
+        ["action-service"] => {
+            return answer(&runner, async |runner, stream| {
+                crate::actions::serve(config, runner, stream).await
+            })
+            .await;
+        }
+        ["policy-service"] => {
+            return answer(&runner, async |runner, stream| {
+                crate::policy_service::serve(config, runner, stream).await
+            })
+            .await;
+        }
+        _ => {}
+    }
     let result = runner.supervise(admit(config, &runner, command)).await?;
     if runner.cancelled.load(std::sync::atomic::Ordering::SeqCst) {
         if let Err(error) = result {
@@ -123,6 +130,21 @@ pub async fn administer_as(config: &Config, command: &[&str]) -> Result<i32> {
         return Ok(143);
     }
     result
+}
+
+/// A program of root that answers one connection. A signal only tells it to end: whoever is
+/// connected hears that from it, a call that is under way is answered, and that is an end
+/// like any other. A caller that is stalled cannot make it stay, see [`limits`].
+///
+/// [`limits`]: crate::connection::limits
+async fn answer(
+    runner: &crate::process::Runner,
+    serve: impl AsyncFnOnce(&crate::process::Runner, tokio::net::UnixStream) -> Result<()>,
+) -> Result<i32> {
+    log_to_stderr();
+    let serving = async { serve(runner, crate::connection::accepted()?).await };
+    runner.supervise(serving).await??;
+    Ok(0)
 }
 
 async fn admit(config: &Config, runner: &crate::process::Runner, command: &[&str]) -> Result<i32> {
@@ -154,10 +176,6 @@ async fn admit(config: &Config, runner: &crate::process::Runner, command: &[&str
             Ok(i32::from(!ledger.errors.is_empty() || !inputs))
         }
         ["reboot"] => done(crate::update::reboot(config, runner).await),
-        ["action-service"] => {
-            log_to_stderr();
-            done(crate::actions::serve(config, runner, crate::connection::accepted()?).await)
-        }
         ["check-applications"] => crate::application_releases::check(config).await,
         _ => anyhow::bail!("unsupported administrative command"),
     }
@@ -287,8 +305,18 @@ pub async fn observation_reader() -> Result<i32> {
             == Path::new(shelllist_update_store::public::DATABASE),
         "Unsupported observation directory"
     );
-    log_to_stderr();
-    let connection = crate::connection::accepted()?;
-    shelllist_update_store::public::serve(&config.state_directory, connection).await?;
-    Ok(0)
+    observe(&config).await
+}
+
+/// What the reader does once it knows that it is root and where the ledger is.
+pub async fn observe(config: &Config) -> Result<i32> {
+    use crate::connection::{Door, limits, may_ask, told_to_end};
+    answer(&config.runner(), async |runner, stream| {
+        let door = Door::Reads;
+        ensure!(may_ask(config, door, &stream)?, "This caller may not read");
+        let directory = &config.state_directory;
+        let stop = told_to_end(runner);
+        shelllist_update_store::public::serve(directory, stream, limits(door), stop).await
+    })
+    .await
 }

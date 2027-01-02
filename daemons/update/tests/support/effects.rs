@@ -331,7 +331,10 @@ impl Effect {
             // It says so only with how it ends.
             "systemd-ac-power" => return Ok(i32::from(self.has("on-battery"))),
             "touch" => self.mark("effect")?,
-            "systemctl" => self.log_call(args)?,
+            "systemctl" => {
+                self.log_call(args)?;
+                self.pause("systemctl").await?;
+            }
             "activation" => {
                 self.mark("started")?;
                 self.marker("release").await?;
@@ -403,6 +406,7 @@ impl Effect {
                 return update_worker::cli::administer_as(&config, command).await;
             }
             ["read"] => return update_worker::cli::read(config).await,
+            ["observation-reader"] => return update_worker::cli::observe(&config).await,
             ["host-name"] => println!("{}", config.host_name),
             ["resolve-packages"] => println!(
                 "{}",

@@ -4,9 +4,11 @@ use crate::{
     application_releases::inventory,
     availability::Ledger,
     config::Config,
+    connection::{Door, limits, may_ask, told_to_end},
     fs,
     package_plan::{Policies, effective_policies, validate_policy},
     policy::Policy,
+    process::Runner,
     vendor::{Tool, profiles::Profiles},
 };
 use anyhow::{Context, Result};
@@ -14,7 +16,7 @@ use shelllist_daemon_core::{
     field_name,
     socket::{Answer, Refused, Rule},
 };
-use shelllist_daemon_tokio::frames::{Asker, FrameLimits, refusal, refuse, say, serve_connection};
+use shelllist_daemon_tokio::frames::{Asker, refusal, refuse, say, serve_connection};
 use std::{path::Path, sync::Arc};
 use tokio::net::UnixStream;
 use update_api::{
@@ -237,19 +239,17 @@ pub fn update(config: &Config, request: PolicyChange) -> Result<PackagePolicy> {
 }
 
 /// Answers the connection that systemd accepted.
-pub async fn serve(config: &Config, stream: UnixStream) -> Result<()> {
-    let caller = stream.peer_cred()?.uid();
+pub async fn serve(config: &Config, runner: &Runner, stream: UnixStream) -> Result<()> {
+    let door = Door::Changes;
     let service = Arc::new(Service {
-        allowed: caller == config.user()?.uid.as_raw() || caller == 0,
+        allowed: may_ask(config, door, &stream)?,
         config: Arc::new(config.clone()),
     });
-    let never = std::future::pending();
-    serve_connection(stream, service, FrameLimits::default(), never).await
+    serve_connection(stream, service, limits(door), told_to_end(runner)).await
 }
 
 struct Service {
     config: Arc<Config>,
-    /// The caller is whose system it is, or root.
     allowed: bool,
 }
 
@@ -292,7 +292,7 @@ impl Handler for Service {
 
 #[cfg(test)]
 mod tests {
-    use super::{Service, update, view};
+    use super::{serve, update, view};
     use crate::{
         building,
         config::Config,
@@ -302,8 +302,8 @@ mod tests {
     use shelllist_daemon_core::{
         BlockingCaller, api::CallTo, blocking_caller::NoAnswer, socket::Refused,
     };
-    use shelllist_daemon_tokio::frames::{FrameLimits, refusal, serve_connection};
-    use std::{sync::Arc, time::Duration};
+    use shelllist_daemon_tokio::frames::refusal;
+    use std::time::Duration;
     use update_api::{
         UpdatePolicy,
         building::BuildSettings,
@@ -407,22 +407,15 @@ mod tests {
         assert!(matches!(refusal::<NoPolicy>(long), Refused::Invalid { .. }));
     }
 
-    /// One question over a connection of its own, as systemd accepts it.
-    async fn ask<M>(
-        config: &Arc<Config>,
-        allowed: bool,
-        params: M::Params,
-    ) -> Result<M::Result, NoAnswer<NotSaved>>
+    /// One question over a connection of its own, as systemd accepts it. Who asks is whoever
+    /// runs the tests.
+    async fn ask<M>(config: &Config, params: M::Params) -> Result<M::Result, NoAnswer<NotSaved>>
     where
         M: CallTo<UpdatePolicy, Refused = NotSaved>,
         M::Params: Send + 'static,
         M::Result: Send + 'static,
     {
         let (ours, theirs) = tokio::net::UnixStream::pair().unwrap();
-        let service = Arc::new(Service {
-            config: config.clone(),
-            allowed,
-        });
         let call = tokio::task::spawn_blocking(move || {
             let stream = theirs.into_std().unwrap();
             stream.set_nonblocking(false).unwrap();
@@ -430,10 +423,7 @@ mod tests {
             let mut caller = BlockingCaller::over(UpdatePolicy, stream, long).unwrap();
             caller.call::<M>(&params, long)
         });
-        let never = std::future::pending();
-        serve_connection(ours, service, FrameLimits::default(), never)
-            .await
-            .unwrap();
+        serve(config, &config.runner(), ours).await.unwrap();
         call.await.unwrap()
     }
 
@@ -441,28 +431,31 @@ mod tests {
     async fn only_whose_system_it_is_may_decide() {
         let root = tempfile::tempdir().unwrap();
         let (config, change) = configured(root.path());
-        let config = Arc::new(config);
-        let refused = ask::<Set>(&config, false, change.clone()).await;
+        let somebody_else = Config {
+            username: "nobody".into(),
+            ..config.clone()
+        };
+        let refused = ask::<Set>(&somebody_else, change.clone()).await;
         assert!(matches!(
             refused,
             Err(NoAnswer::Refused(Refused::Said(NotSaved::NotYours)))
         ));
         assert_eq!(view(&config, &of("editor")).unwrap().unwrap().revision, 0);
-        let saved = ask::<Set>(&config, true, change).await;
+        let saved = ask::<Set>(&config, change).await;
         assert_eq!(saved.unwrap().revision, 1);
 
         let chosen = BuildSettings {
             in_background: true,
             on_battery: false,
         };
-        let refused = ask::<SetBuilds>(&config, false, chosen).await;
+        let refused = ask::<SetBuilds>(&somebody_else, chosen).await;
         assert!(matches!(
             refused,
             Err(NoAnswer::Refused(Refused::Said(NotSaved::NotYours)))
         ));
         let now = || building::chosen(&config).unwrap();
         assert_eq!(now(), BuildSettings::default(), "both are off");
-        let saved = ask::<SetBuilds>(&config, true, chosen).await;
+        let saved = ask::<SetBuilds>(&config, chosen).await;
         assert_eq!(saved.unwrap(), chosen);
         assert_eq!(now(), chosen);
     }

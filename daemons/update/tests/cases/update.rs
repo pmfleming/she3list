@@ -1,8 +1,10 @@
 use crate::common::Fixture;
 use serde_json::{Value, json};
-use shelllist_daemon_core::socket::Refused;
-use std::fs;
+use shelllist_daemon_core::{BlockingCaller, blocking_caller::NoAnswer, socket::Refused};
+use std::{fs, time::Duration};
 use update_api::{
+    UpdateActions,
+    actions::Begin,
     building::BuildSettings,
     params::Action,
     refusals::{NotStarted, WhyNot},
@@ -75,8 +77,20 @@ fn plan(f: &Fixture) -> String {
 
 /// What a person is answered who asks for it.
 async fn begin(f: &Fixture, action: Action) -> Result<(), Refused<NotStarted>> {
-    let begun = update_worker::actions::begin(&f.config, &f.runner, &action).await;
-    begun.map_err(shelllist_daemon_tokio::frames::refusal)
+    let (ours, theirs) = tokio::net::UnixStream::pair().unwrap();
+    let call = tokio::task::spawn_blocking(move || {
+        let stream = theirs.into_std().unwrap();
+        stream.set_nonblocking(false).unwrap();
+        let long = Duration::from_secs(20);
+        let mut root = BlockingCaller::over(UpdateActions, stream, long).unwrap();
+        root.call::<Begin>(&action, long)
+    });
+    let served = update_worker::actions::serve(&f.config, &f.runner, ours);
+    served.await.unwrap();
+    call.await.unwrap().map_err(|why| match why {
+        NoAnswer::Refused(refused) => refused,
+        why => panic!("no answer: {why}"),
+    })
 }
 
 fn why_not(f: &Fixture) -> Option<WhyNot> {

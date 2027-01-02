@@ -12,6 +12,7 @@ mod manifest;
 )]
 mod process;
 mod reader;
+mod services;
 mod source;
 mod source_graph;
 mod state;

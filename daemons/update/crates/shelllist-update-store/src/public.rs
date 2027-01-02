@@ -51,12 +51,14 @@ pub fn builds(database: &Path) -> Result<Option<BuildSettings>> {
 }
 /// Keeps what the person has chosen. Only root can.
 pub fn choose_builds(database: &Path, chosen: BuildSettings) -> Result<()> {
+    Store::open(database, true, true)?.replace(BUILDS, &build_rows(chosen))
+}
+fn build_rows(chosen: BuildSettings) -> [(String, String); 2] {
     let row = |key: &str, on| (key.to_owned(), if on { ON } else { OFF }.to_owned());
-    let rows = [
+    [
         row(IN_BACKGROUND, chosen.in_background),
         row(ON_BATTERY, chosen.on_battery),
-    ];
-    Store::open(database, true, true)?.replace(BUILDS, &rows)
+    ]
 }
 fn read<M>(
     database: &Path,
@@ -274,19 +276,16 @@ fn local_history(path: &Path) -> Result<Option<Vec<RunRecord>>> {
 }
 
 /// Serves one connection that systemd has accepted. The program around it gives the
-/// directory; the caller can name nothing. systemd bounds the lifetime of a connection, how
-/// many there are, the memory and the privileges.
-pub async fn serve(directory: &Path, stream: tokio::net::UnixStream) -> Result<()> {
-    let reader = Arc::new(Reader {
-        directory: directory.into(),
-    });
-    serve_connection(
-        stream,
-        reader,
-        FrameLimits::default(),
-        std::future::pending(),
-    )
-    .await
+/// directory and says who may ask; the caller can name nothing. systemd bounds the lifetime of
+/// a connection, how many there are, the memory and the privileges.
+pub async fn serve(
+    directory: &Path,
+    stream: tokio::net::UnixStream,
+    limits: FrameLimits,
+    stop: impl Future<Output = ()>,
+) -> Result<()> {
+    let directory = directory.into();
+    serve_connection(stream, Arc::new(Reader { directory }), limits, stop).await
 }
 
 struct Reader {

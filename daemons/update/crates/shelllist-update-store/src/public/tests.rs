@@ -1,7 +1,8 @@
-use super::{DEADLINE, Memo, ask, choose_builds, remote, serve};
+use super::{DEADLINE, Memo, ask, build_rows, choose_builds, remote, serve};
 use crate::{FILE_NAME, Store};
 use anyhow::Result;
 use shelllist_daemon_core::api::CallTo;
+use shelllist_daemon_tokio::frames::FrameLimits;
 use shelllist_update_status::{Lane, Phase, RunRecord, Stored};
 use std::{
     fs,
@@ -41,9 +42,16 @@ fn answer(directory: &Path, stream: UnixStream) {
     runtime.block_on(async {
         stream.set_nonblocking(true).unwrap();
         let stream = tokio::net::UnixStream::from_std(stream).unwrap();
-        serve(directory, stream).await.unwrap();
+        let never = std::future::pending();
+        serve(directory, stream, FrameLimits::default(), never)
+            .await
+            .unwrap();
     });
 }
+const CHOSEN: BuildSettings = BuildSettings {
+    in_background: true,
+    on_battery: false,
+};
 fn record() -> RunRecord {
     let mut run = update_api::examples::run();
     (run.lane, run.components) = (Lane::System, Vec::new());
@@ -157,6 +165,7 @@ fn unprivileged_subprocess() {
         remote::<Releases>(&socket).unwrap(),
         Some(examples::releases())
     );
+    assert_eq!(remote::<Builds>(&socket).unwrap(), Some(CHOSEN));
     assert!(
         std::fs::OpenOptions::new()
             .write(true)
@@ -179,6 +188,8 @@ fn cross_uid_reader() {
     writer
         .replace("releases", &[("fixture".into(), release)])
         .unwrap();
+    // The rows that `choose_builds` writes, with the one writer there may be in a process.
+    writer.replace("builds", &build_rows(CHOSEN)).unwrap();
     let before = writer.runs().unwrap()[0].encode().unwrap();
     let socket = root.path().join("reader.sock");
     let listener = UnixListener::bind(&socket).unwrap();
@@ -239,7 +250,7 @@ fn cross_uid_reader() {
         std::thread::sleep(Duration::from_millis(10));
     }
     drop(mounts);
-    assert_eq!(served, 3);
+    assert_eq!(served, 4);
     assert_eq!(writer.runs().unwrap()[0].encode().unwrap(), before);
     for suffix in ["", "-wal", "-tshm"] {
         let metadata = fs::metadata(format!("{}{suffix}", database.display())).unwrap();
