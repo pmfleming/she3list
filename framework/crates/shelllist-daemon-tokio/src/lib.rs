@@ -23,6 +23,7 @@ pub use socket::{
 mod output_actor;
 mod owner;
 pub use owner::{OwnerLossError, OwnerLossMonitor, OwnerLossReceiver};
+mod restart_wait;
 mod resume;
 mod service;
 mod shutdown;

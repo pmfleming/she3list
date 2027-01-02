@@ -1,5 +1,6 @@
 use std::time::Duration;
 
+use crate::restart_wait;
 use anyhow::{Context, Result};
 use tokio::{
     signal::unix::{SignalKind, signal},
@@ -22,6 +23,7 @@ const STARTUP_LIMIT: Duration = Duration::from_secs(10);
 pub struct Shutdown {
     requested: oneshot::Receiver<()>,
     started: oneshot::Sender<()>,
+    pub(crate) well: Duration,
 }
 
 impl Shutdown {
@@ -51,14 +53,23 @@ impl Shutdown {
                 std::process::exit(1);
             }
         });
-        Ok(Self { requested, started })
+        Ok(Self {
+            requested,
+            started,
+            well: restart_wait::WELL,
+        })
     }
 
     /// Start-up is complete: return at the first stop signal, or at once if one
     /// has arrived already.
+    ///
+    /// A daemon that waits here for a minute has run well. systemd is told then that the next
+    /// failure counts as the first, if the unit has `NotifyAccess=main`.
     pub async fn wait(self) {
         let _ = self.started.send(());
-        let _ = self.requested.await;
+        let stop = async { drop(self.requested.await) };
+        let socket = std::env::var_os("NOTIFY_SOCKET");
+        restart_wait::reset_once_well(stop, self.well, socket.as_deref()).await;
     }
 }
 

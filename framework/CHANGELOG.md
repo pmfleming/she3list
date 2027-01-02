@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Tell systemd after a healthy minute that the next failure counts as the first:
+  `Shutdown::wait` sends `RESTART_RESET=1`. The unit needs `NotifyAccess=main`. Programs that
+  a daemon starts then inherit `NOTIFY_SOCKET`; take it from those that are not its own.
+
 - Serve the tables of an api with `serve_tables!`, and give `States` for a stream: a daemon
   writes nothing between its `Handler`s and the listener. A stream of a declaration names its
   `handler:` as a method does. `app` is the first daemon on the binary socket, and
