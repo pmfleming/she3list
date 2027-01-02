@@ -139,6 +139,11 @@ def TabDrops (f : core.field.Field) : core.input.Input → Prop
   | .Key press => press.key = .Tab ∧ f.acts = true ∧ f.tab_keeps = false
   | _ => False
 
+/-- The value `v` that the field `f` shows in the open edit `d` may be saved now: it does not stand for
+several ones, the field does not call it wrong, and its service is not busy, or `v` is what the field had. -/
+def MaySave (f : core.field.Field) (d : core.engine.Edit) (v : core.field.Value) : Prop :=
+  f.mixed = false ∧ core.field.Field.is_invalid f = ok false ∧ (f.wait = none ∨ v = d.before)
+
 /-- The marker can be seen: the search is open, no question lies over the list, the marked field shows. -/
 def InSight (e : core.engine.Engine) : Prop :=
   match e.focus with

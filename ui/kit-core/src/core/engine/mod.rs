@@ -362,16 +362,22 @@ module_contract! {
 
 module_contract! {
     id = "kit.draft.tab",
-    promise = "Tab and Shift Tab save what was typed in an open edit, as Enter does, if it is a value that may be saved now. Only in a field that does something, and that does not say that Tab keeps its value, they save nothing and the panel is told that the edit was dropped, as after Esc. This leaves out the short pause after a question, in which a second Enter does nothing.",
+    promise = "Tab and Shift Tab do with an open edit what Enter does. What the field shows is saved if it may be saved now, and nothing else is. A wrong value is not saved, and a changed one is not while the service is busy. Then the marker stays at the field and the value in sight: a wrong one with its edit closed, as the panel is told, and the other with its edit still open. Only in a field that does something, and that does not say that Tab keeps its value, they save nothing: the panel is told that the edit was dropped, and the field shows again what it holds, if it can, as after Esc. Of a field that stands for several values this says only that nothing is saved. It leaves out an old text that nobody typed, the short pause after a question, in which a second Enter does nothing, and where the marker goes if the field leads to another state.",
     statement = r#"
         ∀ (e e' : core.engine.Engine) (now : Std.U64) (i : core.input.Input) (es : List core.input.Effect)
           (d : core.engine.Edit) (k : Std.Usize) (f : core.field.Field) (v : core.field.Value), Rest e → ¬ Asking e →
-            e.edit = some d → d.typed = true → e.field = some k → e.view.fields.val[k.val]? = some f → SavesEdit i →
-              Turn AnyDrawing NoAct now e i es e' →
-                (TabDrops f i → .Discarded f.id ∈ es ∧ ∀ id w, .Save id w ∉ es) ∧
+            e.edit = some d → e.field = some k → e.view.fields.val[k.val]? = some f →
+              core.field.Control.value f.control = ok v → SavesEdit i → Turn AnyDrawing NoAct now e i es e' →
+                (TabDrops f i → .Discarded f.id ∈ es ∧ (∀ id w, .Save id w ∉ es) ∧
+                  (CanShow e k (Began d) → Shows e' k (Began d))) ∧
                 (¬ TabDrops f i → (∀ press, i = .Key press → press.key = .Enter → e.calm_until.val ≤ now.val) →
-                  f.mixed = false → core.field.Control.value f.control = ok v → core.field.Field.is_invalid f = ok false →
-                    f.wait = none ∨ v = d.before → .Save f.id v ∈ es)
+                  d.typed = true ∨ v = d.before ∧ (f.mixed = true ↔ d.mixed ≠ none) →
+                    (MaySave f d v → .Save f.id v ∈ es) ∧
+                    (∀ id w, .Save id w ∈ es → id = f.id ∧ w = v ∧ MaySave f d v) ∧
+                    (f.wait ≠ none → v ≠ d.before → core.field.Field.is_invalid f = ok false →
+                      e'.edit = some d ∧ e'.field = some k ∧ Shows e' k v) ∧
+                    (f.mixed = false → core.field.Field.is_invalid f = ok true → f.leads_to = none →
+                      .Invalid f.id ∈ es ∧ e'.edit = none ∧ e'.field = some k ∧ Shows e' k v))
     "#,
     definitions = "specs/engine.lean",
     tier = T4,
@@ -384,6 +390,21 @@ module_contract! {
         ∀ (e e' : core.engine.Engine) (k : Std.Usize) (opened : Bool), e.edit ≠ none → e.field = some k →
           core.engine.edit.Engine.enter e k = ok (opened, e') →
             e'.edit = e.edit ∧ e'.field = some k ∧ ∀ v, Shows e k v → Shows e' k v
+    "#,
+    definitions = "specs/engine.lean",
+    tier = T4,
+}
+
+module_contract! {
+    id = "kit.draft.refused",
+    promise = "When the panel was told to save an open edit of a field that does something, and opens the field again before it has answered, the edit goes on as it was: the value stays in the field and counts as typed if it did, and Esc gives the same as before.",
+    statement = r#"
+        ∀ (e e1 e2 : core.engine.Engine) (d : core.engine.Edit) (k : Std.Usize) (f : core.field.Field)
+          (v : core.field.Value), e.edit = some d → e.field = some k → e.view.fields.val[k.val]? = some f →
+            f.acts = true → (∀ on, f.control ≠ .Switch on) → .Save f.id v ∉ e.out.val →
+              core.engine.edit.Engine.save e = ok e1 → .Save f.id v ∈ e1.out.val →
+                core.engine.edit.Engine.enter e1 k = ok (true, e2) →
+                  e2.edit = some d ∧ e2.field = some k ∧ Shows e2 k v
     "#,
     definitions = "specs/engine.lean",
     tier = T4,

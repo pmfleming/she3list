@@ -736,7 +736,11 @@ inductive core.say.Say where
   core.say.Say
 | Choosing : core.ids.Label → core.say.Spoken → core.say.Say
 | Flips : core.ids.Label → core.say.Spoken → core.say.Say
-| HeldMark : core.field.End → Std.I64 → core.field.Wording → core.say.Say
+| EditingEnd :
+  core.field.End →
+  Std.I64 →
+  core.field.Wording →
+  core.say.Say
 | CommandKey : core.ids.Label → core.view.Chord → core.say.Say
 | OpenThePage : core.say.Say
 | NothingToChange : core.say.Say
@@ -1354,7 +1358,7 @@ inductive core.engine.Focus where
 | Field : core.engine.Focus
 
 /-- [kit_core::core::engine::Then]
-    Source: 'ui/kit-core/src/core/engine/mod.rs', lines 102:0-185:1 -/
+    Source: 'ui/kit-core/src/core/engine/mod.rs', lines 111:0-194:1 -/
 @[discriminant isize]
 inductive core.engine.Then where
 | Nothing : core.engine.Then
@@ -1626,7 +1630,7 @@ inductive core.input.Effect where
 | ScrollPage : Bool → core.input.Effect
 
 /-- [kit_core::core::engine::Counting]
-    Source: 'ui/kit-core/src/core/engine/mod.rs', lines 91:0-98:1
+    Source: 'ui/kit-core/src/core/engine/mod.rs', lines 100:0-107:1
     Visibility: public -/
 structure core.engine.Counting where
   left : Std.U32
@@ -1634,7 +1638,7 @@ structure core.engine.Counting where
   ended : Bool
 
 /-- [kit_core::core::engine::Gesture]
-    Source: 'ui/kit-core/src/core/engine/mod.rs', lines 73:0-86:1
+    Source: 'ui/kit-core/src/core/engine/mod.rs', lines 82:0-95:1
     Visibility: public -/
 structure core.engine.Gesture where
   field : Std.Usize
@@ -1652,8 +1656,14 @@ structure core.engine.Edit where
   mixed : Option core.field.Value
   typed : Bool
 
+/-- [kit_core::core::engine::Sent]
+    Source: 'ui/kit-core/src/core/engine/mod.rs', lines 73:0-77:1 -/
+structure core.engine.Sent where
+  place : Std.Usize
+  edit : core.engine.Edit
+
 /-- [kit_core::core::engine::Engine]
-    Source: 'ui/kit-core/src/core/engine/mod.rs', lines 489:0-531:1
+    Source: 'ui/kit-core/src/core/engine/mod.rs', lines 519:0-563:1
     Visibility: public -/
 structure core.engine.Engine where
   panel : core.view.Panel
@@ -1665,6 +1675,7 @@ structure core.engine.Engine where
   focus : core.engine.Focus
   field : Option Std.Usize
   edit : Option core.engine.Edit
+  sent : Option core.engine.Sent
   search_text : alloc.vec.Vec Std.U32
   search_chosen : core.text.Selection
   search_before : Option ((alloc.vec.Vec Std.U32) × core.text.Selection)
@@ -1690,7 +1701,7 @@ structure core.engine.Engine where
   out : alloc.vec.Vec core.input.Effect
 
 /-- [kit_core::core::engine::{kit_core::core::engine::Engine}::tell]:
-    Source: 'ui/kit-core/src/core/engine/mod.rs', lines 881:4-883:5 -/
+    Source: 'ui/kit-core/src/core/engine/mod.rs', lines 914:4-916:5 -/
 def core.engine.Engine.tell
   (self : core.engine.Engine) (effect : core.input.Effect) :
   Result core.engine.Engine
@@ -2275,7 +2286,7 @@ def core.engine.settings.Engine.settings_tab
     }
 
 /-- [kit_core::core::engine::draw::{kit_core::core::engine::Engine}::tell_lost]:
-    Source: 'ui/kit-core/src/core/engine/draw.rs', lines 170:4-176:5 -/
+    Source: 'ui/kit-core/src/core/engine/draw.rs', lines 171:4-177:5 -/
 def core.engine.draw.Engine.tell_lost
   (self : core.engine.Engine) («open» : Option core.memory.Carried) :
   Result core.engine.Engine
@@ -2514,7 +2525,7 @@ def core.field.copied
     ok (some v1)
 
 /-- [kit_core::core::engine::edit::{kit_core::core::engine::Engine}::grab]:
-    Source: 'ui/kit-core/src/core/engine/edit.rs', lines 507:4-531:5 -/
+    Source: 'ui/kit-core/src/core/engine/edit.rs', lines 538:4-562:5 -/
 def core.engine.edit.Engine.grab
   (self : core.engine.Engine) : Result (Option core.memory.Carried) := do
   let b ← core.engine.focus.Engine.asks self
@@ -2574,7 +2585,7 @@ def core.engine.edit.Engine.grab
               })
 
 /-- [kit_core::core::engine::edit::{kit_core::core::engine::Engine}::left_word]:
-    Source: 'ui/kit-core/src/core/engine/edit.rs', lines 233:4-238:5 -/
+    Source: 'ui/kit-core/src/core/engine/edit.rs', lines 251:4-256:5 -/
 def core.engine.edit.Engine.left_word
   (self : core.engine.Engine) : Result (Option core.say.Left) := do
   match self.word with
@@ -2582,7 +2593,7 @@ def core.engine.edit.Engine.left_word
   | some w => ok w.left
 
 /-- [kit_core::core::engine::edit::{kit_core::core::engine::Engine}::field_name]:
-    Source: 'ui/kit-core/src/core/engine/edit.rs', lines 222:4-230:5 -/
+    Source: 'ui/kit-core/src/core/engine/edit.rs', lines 240:4-248:5 -/
 def core.engine.edit.Engine.field_name
   (self : core.engine.Engine) (place : Option Std.Usize) :
   Result (Option core.ids.Label)
@@ -2774,7 +2785,7 @@ def core.field.Control.put
     | core.field.Value.Own v => ok (core.field.Control.Own v i b b1 o)
 
 /-- [kit_core::core::engine::edit::{kit_core::core::engine::Engine}::holds]:
-    Source: 'ui/kit-core/src/core/engine/edit.rs', lines 191:4-196:5 -/
+    Source: 'ui/kit-core/src/core/engine/edit.rs', lines 209:4-214:5 -/
 def core.engine.edit.Engine.holds
   (self : core.engine.Engine) (place : Std.Usize) (value : core.field.Value) :
   Result Bool
@@ -2828,7 +2839,7 @@ def core.engine.edit.Engine.put
     ok { self1 with view := { self1.view with fields := v2 }, out := v1 }
 
 /-- [kit_core::core::engine::edit::{kit_core::core::engine::Engine}::give_back]:
-    Source: 'ui/kit-core/src/core/engine/edit.rs', lines 176:4-188:5 -/
+    Source: 'ui/kit-core/src/core/engine/edit.rs', lines 194:4-206:5 -/
 def core.engine.edit.Engine.give_back
   (self : core.engine.Engine) (place : Std.Usize) (before : core.field.Value) :
   Result core.engine.Engine
@@ -2862,7 +2873,7 @@ def core.engine.edit.Engine.give_back
       else ok self1
 
 /-- [kit_core::core::engine::edit::{kit_core::core::engine::Engine}::drop_edit]:
-    Source: 'ui/kit-core/src/core/engine/edit.rs', lines 150:4-170:5 -/
+    Source: 'ui/kit-core/src/core/engine/edit.rs', lines 168:4-188:5 -/
 def core.engine.edit.Engine.drop_edit
   (self : core.engine.Engine) : Result core.engine.Engine := do
   let (o, o1) := core.option.Option.take self.edit
@@ -2937,7 +2948,7 @@ impl_def core.say.Tone.Insts.CoreCmpPartialEqTone : core.cmp.PartialEq
 }
 
 /-- [kit_core::core::engine::draw::{kit_core::core::engine::Engine}::unread]:
-    Source: 'ui/kit-core/src/core/engine/draw.rs', lines 445:4-449:5 -/
+    Source: 'ui/kit-core/src/core/engine/draw.rs', lines 446:4-450:5 -/
 def core.engine.draw.Engine.unread
   (self : core.engine.Engine) : Result core.engine.Engine := do
   let (o, o1) := core.option.Option.take self.just_left
@@ -2948,7 +2959,7 @@ def core.engine.draw.Engine.unread
       (core.input.Effect.DraftLost l.field)
 
 /-- [kit_core::core::engine::draw::{kit_core::core::engine::Engine}::say_for]:
-    Source: 'ui/kit-core/src/core/engine/draw.rs', lines 458:4-471:5 -/
+    Source: 'ui/kit-core/src/core/engine/draw.rs', lines 459:4-472:5 -/
 def core.engine.draw.Engine.say_for
   (self : core.engine.Engine) (say : core.say.Say) (tone : core.say.Tone)
   (ms : Std.U64) :
@@ -2985,7 +2996,7 @@ def core.engine.draw.Engine.say_for
       }
 
 /-- [kit_core::core::engine::draw::{kit_core::core::engine::Engine}::say]:
-    Source: 'ui/kit-core/src/core/engine/draw.rs', lines 439:4-441:5 -/
+    Source: 'ui/kit-core/src/core/engine/draw.rs', lines 440:4-442:5 -/
 def core.engine.draw.Engine.say
   (self : core.engine.Engine) (say : core.say.Say) (tone : core.say.Tone) :
   Result core.engine.Engine
@@ -2993,7 +3004,7 @@ def core.engine.draw.Engine.say
   core.engine.draw.Engine.say_for self say tone core.engine.WORD_MS
 
 /-- [kit_core::core::engine::edit::{kit_core::core::engine::Engine}::leave]:
-    Source: 'ui/kit-core/src/core/engine/edit.rs', lines 200:4-219:5 -/
+    Source: 'ui/kit-core/src/core/engine/edit.rs', lines 218:4-237:5 -/
 def core.engine.edit.Engine.leave
   (self : core.engine.Engine) : Result core.engine.Engine := do
   let b := core.option.Option.is_none self.edit
@@ -5149,8 +5160,93 @@ def core.engine.focus.Engine.owner_of
   | core.field.Zone.Tab _ => core.engine.focus.Engine.owner self
   | core.field.Zone.Question => ok (core.memory.Owner.Question self.state)
 
+/-- [kit_core::core::engine::edit::{kit_core::core::engine::Engine}::learn_sent]:
+    Source: 'ui/kit-core/src/core/engine/edit.rs', lines 675:4-685:5 -/
+def core.engine.edit.Engine.learn_sent
+  (self : core.engine.Engine) (place : Std.Usize) (now : core.field.Value)
+  (mixed : Bool) :
+  Result core.engine.Engine
+  := do
+  if mixed
+  then
+    match self.sent with
+    | none => ok self
+    | some s =>
+      if s.place = place
+      then
+        if mixed
+        then
+          let v ← core.field.Value.Insts.CoreCloneClone.clone now
+          ok
+            {
+              self
+                with
+                sent :=
+                  (some
+                    {
+                      s
+                        with
+                        edit :=
+                          { s.edit with before := now, mixed := (some v) }
+                    })
+            }
+        else
+          ok
+            {
+              self
+                with
+                sent :=
+                  (some
+                    {
+                      s
+                        with
+                        edit := { s.edit with before := now, mixed := none }
+                    })
+            }
+      else ok self
+  else
+    let b ← core.engine.edit.Engine.holds self place now
+    if b
+    then ok self
+    else
+      match self.sent with
+      | none => ok self
+      | some s =>
+        if s.place = place
+        then
+          if mixed
+          then
+            let v ← core.field.Value.Insts.CoreCloneClone.clone now
+            ok
+              {
+                self
+                  with
+                  sent :=
+                    (some
+                      {
+                        s
+                          with
+                          edit :=
+                            { s.edit with before := now, mixed := (some v) }
+                      })
+              }
+          else
+            ok
+              {
+                self
+                  with
+                  sent :=
+                    (some
+                      {
+                        s
+                          with
+                          edit := { s.edit with before := now, mixed := none }
+                      })
+              }
+        else ok self
+
 /-- [kit_core::core::engine::edit::{kit_core::core::engine::Engine}::learn]:
-    Source: 'ui/kit-core/src/core/engine/edit.rs', lines 626:4-640:5 -/
+    Source: 'ui/kit-core/src/core/engine/edit.rs', lines 657:4-672:5 -/
 def core.engine.edit.Engine.learn
   (self : core.engine.Engine) (place : Std.Usize) (now : core.field.Value)
   (mixed : Bool) :
@@ -5162,7 +5258,7 @@ def core.engine.edit.Engine.learn
     if mixed
     then
       match self.edit with
-      | none => ok self
+      | none => core.engine.edit.Engine.learn_sent self place now mixed
       | some e =>
         let o ←
           if mixed
@@ -5217,7 +5313,7 @@ def core.engine.edit.Engine.learn
       then ok self
       else
         match self.edit with
-        | none => ok self
+        | none => core.engine.edit.Engine.learn_sent self place now mixed
         | some e =>
           let o ←
             if mixed
@@ -5268,7 +5364,7 @@ def core.engine.edit.Engine.learn
                 }
   else
     match self.edit with
-    | none => ok self
+    | none => core.engine.edit.Engine.learn_sent self place now mixed
     | some e =>
       let o ←
         if mixed
@@ -5443,7 +5539,7 @@ def core.ids.FieldId.Insts.CoreMarkerCopy : core.marker.Copy core.ids.FieldId
 }
 
 /-- [kit_core::core::engine::edit::shown_kind]:
-    Source: 'ui/kit-core/src/core/engine/edit.rs', lines 651:0-656:1 -/
+    Source: 'ui/kit-core/src/core/engine/edit.rs', lines 709:0-714:1 -/
 def core.engine.edit.shown_kind
   (value : core.field.Value) : Result (Option core.ids.KindId) := do
   match value with
@@ -5462,17 +5558,17 @@ def core.engine.edit.shown_kind
   | core.field.Value.Own _ => ok none
 
 /-- [kit_core::core::engine::draw::{kit_core::core::engine::Engine}::hush]:
-    Source: 'ui/kit-core/src/core/engine/draw.rs', lines 452:4-455:5 -/
+    Source: 'ui/kit-core/src/core/engine/draw.rs', lines 453:4-456:5 -/
 def core.engine.draw.Engine.hush
   (self : core.engine.Engine) : Result core.engine.Engine := do
   let self1 ← core.engine.draw.Engine.unread self
   ok { self1 with word := none }
 
 /-- [kit_core::core::engine::edit::{kit_core::core::engine::Engine}::commit_from]:
-    Source: 'ui/kit-core/src/core/engine/edit.rs', lines 319:4-360:5 -/
+    Source: 'ui/kit-core/src/core/engine/edit.rs', lines 335:4-378:5 -/
 def core.engine.edit.Engine.commit_from
   (self : core.engine.Engine) (place : Std.Usize)
-  (before : Option core.field.Value) :
+  (edit : Option core.engine.Edit) :
   Result core.engine.Engine
   := do
   let (s, deref_mut_back) ← lift (alloc.vec.Vec.deref_mut self.view.fields)
@@ -5500,9 +5596,9 @@ def core.engine.edit.Engine.commit_from
           then
             do
             let v ←
-              match before with
+              match edit with
               | none => core.field.Control.value f.control
-              | some v1 => ok v1
+              | some e => ok e.before
             ok (some v)
           else ok f.good
         let v ← alloc.vec.Vec.push self.out (core.input.Effect.Invalid f.id)
@@ -5517,16 +5613,28 @@ def core.engine.edit.Engine.commit_from
         let owner ←
           core.engine.focus.Engine.owner_of
             { self with view := { self.view with fields := v } } f.zone
-        let m ←
+        let (o1, m) ←
           if f.acts
-          then ok self.memory
+          then
+            do
+            let o2 ←
+              match edit with
+              | none => ok self.sent
+              | some edit1 =>
+                ok (some ({ place, edit := edit1 } : core.engine.Sent))
+            ok (o2, self.memory)
           else
             do
             let v1 ← core.field.Value.Insts.CoreCloneClone.clone value
-            core.memory.Memory.keep self.memory owner f.id v1
+            let m1 ← core.memory.Memory.keep self.memory owner f.id v1
+            ok (self.sent, m1)
         let b1 ←
           core.engine.focus.Engine.in_settings
-            { self with view := { self.view with fields := v }, memory := m }
+            {
+              self
+                with
+                view := { self.view with fields := v }, sent := o1, memory := m
+            }
         let self1 ←
           if b1
           then
@@ -5537,23 +5645,35 @@ def core.engine.edit.Engine.commit_from
                 f.id
             if b2
             then
-              let o1 ← core.engine.edit.shown_kind value
+              let o2 ← core.engine.edit.shown_kind value
               let (_, self2) ←
                 core.engine.search.Engine.sift
                   {
                     self
                       with
                       view := { self.view with fields := v },
-                      memory := { m with «only» := o1 }
+                      sent := o1,
+                      memory := { m with «only» := o2 }
                   } true
               ok self2
             else
               ok
-                { self with view := { self.view with fields := v }, memory := m
+                {
+                  self
+                    with
+                    view := { self.view with fields := v },
+                    sent := o1,
+                    memory := m
                 }
           else
             ok
-              { self with view := { self.view with fields := v }, memory := m }
+              {
+                self
+                  with
+                  view := { self.view with fields := v },
+                  sent := o1,
+                  memory := m
+              }
         let t ←
           core.engine.stack.Todo.push self1.todo (core.engine.Then.Saved 
             f.id place self1.state self1.drawing)
@@ -5591,7 +5711,7 @@ def core.engine.edit.Engine.is_old
                ok (f.mixed != b1)
 
 /-- [kit_core::core::engine::edit::{kit_core::core::engine::Engine}::save]:
-    Source: 'ui/kit-core/src/core/engine/edit.rs', lines 283:4-309:5 -/
+    Source: 'ui/kit-core/src/core/engine/edit.rs', lines 301:4-326:5 -/
 def core.engine.edit.Engine.save
   (self : core.engine.Engine) : Result core.engine.Engine := do
   let b ← core.engine.edit.Engine.is_old self
@@ -5613,16 +5733,15 @@ def core.engine.edit.Engine.save
         | some f =>
           match f.wait with
           | none =>
-            let before ←
-              core.field.Value.Insts.CoreCloneClone.clone edit.before
             let t ←
               match f.leads_to with
               | none => ok self.todo
               | some state =>
                 core.engine.stack.Todo.push self.todo (core.engine.Then.Go
                   (core.view.Goto.State state))
+            let (edit1, o1) := core.option.Option.take self.edit
             core.engine.edit.Engine.commit_from
-              { self with edit := none, todo := t } place (some before)
+              { self with edit := o1, todo := t } place edit1
           | some why =>
             let v ← core.field.Control.value f.control
             let b1 ←
@@ -5633,47 +5752,44 @@ def core.engine.edit.Engine.save
               let b2 ← core.field.Field.is_invalid f
               if b2
               then
-                let before ←
-                  core.field.Value.Insts.CoreCloneClone.clone edit.before
                 let t ←
                   match f.leads_to with
                   | none => ok self.todo
                   | some state =>
                     core.engine.stack.Todo.push self.todo (core.engine.Then.Go
                       (core.view.Goto.State state))
+                let (edit1, o1) := core.option.Option.take self.edit
                 core.engine.edit.Engine.commit_from
-                  { self with edit := none, todo := t } place (some before)
+                  { self with edit := o1, todo := t } place edit1
               else
                 let b3 ← core.engine.focus.Engine.asks self
                 if b3
                 then
-                  let before ←
-                    core.field.Value.Insts.CoreCloneClone.clone edit.before
                   let t ←
                     match f.leads_to with
                     | none => ok self.todo
                     | some state =>
                       core.engine.stack.Todo.push self.todo
                         (core.engine.Then.Go (core.view.Goto.State state))
+                  let (edit1, o1) := core.option.Option.take self.edit
                   core.engine.edit.Engine.commit_from
-                    { self with edit := none, todo := t } place (some before)
+                    { self with edit := o1, todo := t } place edit1
                 else
                   core.engine.draw.Engine.say self (core.say.Say.Own why)
                     core.say.Tone.Why
             else
-              let before ←
-                core.field.Value.Insts.CoreCloneClone.clone edit.before
               let t ←
                 match f.leads_to with
                 | none => ok self.todo
                 | some state =>
                   core.engine.stack.Todo.push self.todo (core.engine.Then.Go
                     (core.view.Goto.State state))
+              let (edit1, o1) := core.option.Option.take self.edit
               core.engine.edit.Engine.commit_from
-                { self with edit := none, todo := t } place (some before)
+                { self with edit := o1, todo := t } place edit1
 
 /-- [kit_core::core::engine::edit::{kit_core::core::engine::Engine}::zone_at]:
-    Source: 'ui/kit-core/src/core/engine/edit.rs', lines 273:4-278:5 -/
+    Source: 'ui/kit-core/src/core/engine/edit.rs', lines 291:4-296:5 -/
 def core.engine.edit.Engine.zone_at
   (self : core.engine.Engine) (place : Std.Usize) :
   Result (Option core.field.Zone)
@@ -5686,14 +5802,19 @@ def core.engine.edit.Engine.zone_at
   | none => ok none
   | some f => ok (some f.zone)
 
-/-- [kit_core::core::field::{kit_core::core::field::Field}::last_good]:
-    Source: 'ui/kit-core/src/core/field.rs', lines 960:4-965:5
-    Visibility: public -/
-def core.field.Field.last_good
-  (self : core.field.Field) : Result core.field.Value := do
-  match self.good with
-  | none => core.field.Control.value self.control
-  | some good => core.field.Value.Insts.CoreCloneClone.clone good
+/-- [kit_core::core::engine::edit::{kit_core::core::engine::Engine}::forget_sent]:
+    Source: 'ui/kit-core/src/core/engine/edit.rs', lines 123:4-131:5 -/
+def core.engine.edit.Engine.forget_sent
+  (self : core.engine.Engine) (place : Std.Usize) :
+  Result core.engine.Engine
+  := do
+  let (o, it) ←
+    match self.sent with
+    | none => ok (none, false)
+    | some s => ok (self.sent, s.place = place)
+  if it
+  then ok { self with sent := none }
+  else ok { self with sent := o }
 
 /-- [kit_core::core::field::{kit_core::core::field::Control}::is_switch]:
     Source: 'ui/kit-core/src/core/field.rs', lines 593:4-595:5
@@ -5809,8 +5930,31 @@ def core.engine.focus.Engine.is_ready
         else ok false
       else ok true
 
+/-- [kit_core::core::field::{kit_core::core::field::Field}::last_good]:
+    Source: 'ui/kit-core/src/core/field.rs', lines 960:4-965:5
+    Visibility: public -/
+def core.field.Field.last_good
+  (self : core.field.Field) : Result core.field.Value := do
+  match self.good with
+  | none => core.field.Control.value self.control
+  | some good => core.field.Value.Insts.CoreCloneClone.clone good
+
+/-- [kit_core::core::engine::edit::opened]:
+    Source: 'ui/kit-core/src/core/engine/edit.rs', lines 696:0-706:1 -/
+def core.engine.edit.opened
+  (f : core.field.Field) : Result core.engine.Edit := do
+  let v ← core.field.Field.last_good f
+  let o ←
+    if f.mixed
+    then do
+         let v1 ← core.field.Control.value f.control
+         ok (some v1)
+    else ok none
+  let b := core.option.Option.is_some f.good
+  ok { before := v, mixed := o, typed := b }
+
 /-- [kit_core::core::engine::edit::{kit_core::core::engine::Engine}::clear_word]:
-    Source: 'ui/kit-core/src/core/engine/edit.rs', lines 143:4-147:5 -/
+    Source: 'ui/kit-core/src/core/engine/edit.rs', lines 161:4-165:5 -/
 def core.engine.edit.Engine.clear_word
   (self : core.engine.Engine) : Result core.engine.Engine := do
   let o ← core.engine.edit.Engine.left_word self
@@ -5820,7 +5964,7 @@ def core.engine.edit.Engine.clear_word
   else ok self
 
 /-- [kit_core::core::engine::edit::{kit_core::core::engine::Engine}::enter_again]:
-    Source: 'ui/kit-core/src/core/engine/edit.rs', lines 119:4-127:5 -/
+    Source: 'ui/kit-core/src/core/engine/edit.rs', lines 136:4-144:5 -/
 def core.engine.edit.Engine.enter_again
   (self : core.engine.Engine) (place : Std.Usize) :
   Result core.engine.Engine
@@ -5843,8 +5987,22 @@ def core.engine.edit.Engine.enter_again
     let v1 := deref_mut_back s1
     ok { self1 with view := { self1.view with fields := v1 }, out := v }
 
+/-- [kit_core::core::engine::edit::{kit_core::core::engine::Engine}::take_sent]:
+    Source: 'ui/kit-core/src/core/engine/edit.rs', lines 111:4-120:5 -/
+def core.engine.edit.Engine.take_sent
+  (self : core.engine.Engine) (place : Std.Usize) :
+  Result ((Option core.engine.Edit) × core.engine.Engine)
+  := do
+  let (o, o1) := core.option.Option.take self.sent
+  match o with
+  | none => ok (none, { self with sent := o1 })
+  | some s =>
+    if s.place = place
+    then ok (some s.edit, { self with sent := o1 })
+    else ok (none, { self with sent := o })
+
 /-- [kit_core::core::engine::edit::{kit_core::core::engine::Engine}::enter]:
-    Source: 'ui/kit-core/src/core/engine/edit.rs', lines 77:4-114:5 -/
+    Source: 'ui/kit-core/src/core/engine/edit.rs', lines 78:4-108:5 -/
 def core.engine.edit.Engine.enter
   (self : core.engine.Engine) (place : Std.Usize) :
   Result (Bool × core.engine.Engine)
@@ -5894,26 +6052,18 @@ def core.engine.edit.Engine.enter
                   view := { self2.view with fields := v }, edit := none
               })
           else
-            let before ← core.field.Field.last_good f
-            let mixed ←
-              if f.mixed
-              then do
-                   let v ← core.field.Control.value f.control
-                   ok (some v)
-              else ok none
-            let typed := core.option.Option.is_some f.good
-            let v ←
-              alloc.vec.Vec.push self2.out (core.input.Effect.Editing f.id)
+            let new ← core.engine.edit.opened { f with fresh := true }
             let s1 := get_mut_back (some { f with fresh := true })
-            let v1 := deref_mut_back s1
-            ok (true,
-              {
-                self2
-                  with
-                  view := { self2.view with fields := v1 },
-                  edit := (some { before, mixed, typed }),
-                  out := v
-              })
+            let v := deref_mut_back s1
+            let (o1, self3) ←
+              core.engine.edit.Engine.take_sent
+                { self2 with view := { self2.view with fields := v } } place
+            let e ← match o1 with
+                      | none => ok new
+                      | some edit => ok edit
+            let v1 ←
+              alloc.vec.Vec.push self3.out (core.input.Effect.Editing f.id)
+            ok (true, { self3 with edit := (some e), out := v1 })
     else
       let self1 ←
         core.engine.edit.Engine.clear_word
@@ -5938,26 +6088,18 @@ def core.engine.edit.Engine.enter
             { self1 with view := { self1.view with fields := v }, edit := none
             })
         else
-          let before ← core.field.Field.last_good f
-          let mixed ←
-            if f.mixed
-            then do
-                 let v ← core.field.Control.value f.control
-                 ok (some v)
-            else ok none
-          let typed := core.option.Option.is_some f.good
-          let v ←
-            alloc.vec.Vec.push self1.out (core.input.Effect.Editing f.id)
+          let new ← core.engine.edit.opened { f with fresh := true }
           let s1 := get_mut_back (some { f with fresh := true })
-          let v1 := deref_mut_back s1
-          ok (true,
-            {
-              self1
-                with
-                view := { self1.view with fields := v1 },
-                edit := (some { before, mixed, typed }),
-                out := v
-            })
+          let v := deref_mut_back s1
+          let (o1, self2) ←
+            core.engine.edit.Engine.take_sent
+              { self1 with view := { self1.view with fields := v } } place
+          let e ← match o1 with
+                    | none => ok new
+                    | some edit => ok edit
+          let v1 ←
+            alloc.vec.Vec.push self2.out (core.input.Effect.Editing f.id)
+          ok (true, { self2 with edit := (some e), out := v1 })
   else ok (false, self)
 
 /-- [kit_core::core::engine::edit::{kit_core::core::engine::Engine}::value_at]:
@@ -5986,7 +6128,7 @@ def core.view.Shape.Insts.CoreCmpPartialEqShape.eq
   ok (self1 = other1)
 
 /-- [kit_core::core::engine::draw::{kit_core::core::engine::Engine}::has_folding_page]:
-    Source: 'ui/kit-core/src/core/engine/draw.rs', lines 420:4-422:5 -/
+    Source: 'ui/kit-core/src/core/engine/draw.rs', lines 421:4-423:5 -/
 def core.engine.draw.Engine.has_folding_page
   (self : core.engine.Engine) : Result Bool := do
   if self.view.has_page
@@ -6002,7 +6144,7 @@ def core.engine.draw.Engine.has_folding_page
   else ok false
 
 /-- [kit_core::core::engine::draw::{kit_core::core::engine::Engine}::fold]:
-    Source: 'ui/kit-core/src/core/engine/draw.rs', lines 430:4-435:5 -/
+    Source: 'ui/kit-core/src/core/engine/draw.rs', lines 431:4-436:5 -/
 def core.engine.draw.Engine.fold
   (self : core.engine.Engine) (shut : Bool) : Result core.engine.Engine := do
   let b ← core.engine.draw.Engine.has_folding_page self
@@ -6167,7 +6309,7 @@ def core.engine.command.Engine.open_tab
         core.engine.draw.Engine.go self2 (core.view.Goto.State state)
 
 /-- [kit_core::core::engine::act::{kit_core::core::engine::Engine}::has_good_news]:
-    Source: 'ui/kit-core/src/core/engine/act.rs', lines 347:4-352:5 -/
+    Source: 'ui/kit-core/src/core/engine/act.rs', lines 349:4-354:5 -/
 def core.engine.act.Engine.has_good_news
   (self : core.engine.Engine) : Result Bool := do
   match self.word with
@@ -6176,7 +6318,7 @@ def core.engine.act.Engine.has_good_news
     core.say.Tone.Insts.CoreCmpPartialEqTone.eq w.tone core.say.Tone.Ok
 
 /-- [kit_core::core::engine::act::{kit_core::core::engine::Engine}::follow_command]:
-    Source: 'ui/kit-core/src/core/engine/act.rs', lines 327:4-344:5 -/
+    Source: 'ui/kit-core/src/core/engine/act.rs', lines 329:4-346:5 -/
 def core.engine.act.Engine.follow_command
   (self : core.engine.Engine) (new : core.view.Command) (bar : Bool) :
   Result core.engine.Engine
@@ -6223,7 +6365,7 @@ def core.engine.act.Engine.follow_command
   else ok self
 
 /-- [kit_core::core::engine::act::{kit_core::core::engine::Engine}::follow_commands]: loop body 0:
-    Source: 'ui/kit-core/src/core/engine/act.rs', lines 318:8-323:9 -/
+    Source: 'ui/kit-core/src/core/engine/act.rs', lines 320:8-325:9 -/
 @[rust_loop_body]
 def core.engine.act.Engine.follow_commands_loop.body
   (new : Slice core.view.Command) (bar : Bool) (self : core.engine.Engine)
@@ -6245,7 +6387,7 @@ def core.engine.act.Engine.follow_commands_loop.body
   else ok (done self)
 
 /-- [kit_core::core::engine::act::{kit_core::core::engine::Engine}::follow_commands]: loop 0:
-    Source: 'ui/kit-core/src/core/engine/act.rs', lines 318:8-323:9 -/
+    Source: 'ui/kit-core/src/core/engine/act.rs', lines 320:8-325:9 -/
 @[rust_loop]
 def core.engine.act.Engine.follow_commands_loop
   (self : core.engine.Engine) (new : Slice core.view.Command) (bar : Bool)
@@ -6258,7 +6400,7 @@ def core.engine.act.Engine.follow_commands_loop
     (self, i)
 
 /-- [kit_core::core::engine::act::{kit_core::core::engine::Engine}::follow_commands]:
-    Source: 'ui/kit-core/src/core/engine/act.rs', lines 316:4-324:5 -/
+    Source: 'ui/kit-core/src/core/engine/act.rs', lines 318:4-326:5 -/
 @[reducible]
 def core.engine.act.Engine.follow_commands
   (self : core.engine.Engine) (new : Slice core.view.Command) (bar : Bool) :
@@ -6329,7 +6471,7 @@ def core.memory.Memory.value
   core.memory.Memory.value_loop self owner field 0#usize
 
 /-- [kit_core::core::engine::act::{kit_core::core::engine::Engine}::shows_refused]:
-    Source: 'ui/kit-core/src/core/engine/act.rs', lines 308:4-313:5 -/
+    Source: 'ui/kit-core/src/core/engine/act.rs', lines 310:4-315:5 -/
 def core.engine.act.Engine.shows_refused
   (self : core.engine.Engine) (place : Std.Usize) (value : core.field.Value) :
   Result Bool
@@ -6350,7 +6492,7 @@ def core.engine.act.Engine.shows_refused
     else ok false
 
 /-- [kit_core::core::engine::edit::kind_value]:
-    Source: 'ui/kit-core/src/core/engine/edit.rs', lines 659:0-664:1 -/
+    Source: 'ui/kit-core/src/core/engine/edit.rs', lines 717:0-722:1 -/
 def core.engine.edit.kind_value
   («only» : Option core.ids.KindId) : Result core.field.Value := do
   match «only» with
@@ -6358,7 +6500,7 @@ def core.engine.edit.kind_value
   | some ki => ok (core.field.Value.Pick (some ki))
 
 /-- [kit_core::core::engine::draw::{kit_core::core::engine::Engine}::kept]:
-    Source: 'ui/kit-core/src/core/engine/draw.rs', lines 314:4-319:5 -/
+    Source: 'ui/kit-core/src/core/engine/draw.rs', lines 315:4-320:5 -/
 def core.engine.draw.Engine.kept
   (self : core.engine.Engine) (owner : core.memory.Owner)
   (id : core.ids.FieldId) (settings : Bool) :
@@ -6376,7 +6518,7 @@ def core.engine.draw.Engine.kept
   else core.memory.Memory.value self.memory owner id
 
 /-- [kit_core::core::engine::act::{kit_core::core::engine::Engine}::follow_edit]:
-    Source: 'ui/kit-core/src/core/engine/act.rs', lines 299:4-304:5 -/
+    Source: 'ui/kit-core/src/core/engine/act.rs', lines 301:4-306:5 -/
 def core.engine.act.Engine.follow_edit
   (self : core.engine.Engine) (place : Std.Usize) (new : core.field.Field) :
   Result core.engine.Engine
@@ -6391,7 +6533,7 @@ def core.engine.act.Engine.follow_edit
   | some value => core.engine.edit.Engine.learn self place value false
 
 /-- [kit_core::core::engine::act::{kit_core::core::engine::Engine}::follow_field]:
-    Source: 'ui/kit-core/src/core/engine/act.rs', lines 271:4-295:5 -/
+    Source: 'ui/kit-core/src/core/engine/act.rs', lines 273:4-297:5 -/
 def core.engine.act.Engine.follow_field
   (self : core.engine.Engine) (place : Std.Usize) (new : core.field.Field) :
   Result (core.engine.Engine × core.field.Field)
@@ -6452,7 +6594,7 @@ def core.engine.act.Engine.follow_field
       else ok ({ self with view := { self.view with fields := v1 } }, new1)
 
 /-- [kit_core::core::engine::act::{kit_core::core::engine::Engine}::follow_fields]: loop body 0:
-    Source: 'ui/kit-core/src/core/engine/act.rs', lines 258:8-267:9 -/
+    Source: 'ui/kit-core/src/core/engine/act.rs', lines 260:8-269:9 -/
 @[rust_loop_body]
 def core.engine.act.Engine.follow_fields_loop.body
   (self : core.engine.Engine) (new : alloc.vec.Vec core.field.Field)
@@ -6502,7 +6644,7 @@ def core.engine.act.Engine.follow_fields_loop.body
   else ok (done self)
 
 /-- [kit_core::core::engine::act::{kit_core::core::engine::Engine}::follow_fields]: loop 0:
-    Source: 'ui/kit-core/src/core/engine/act.rs', lines 258:8-267:9 -/
+    Source: 'ui/kit-core/src/core/engine/act.rs', lines 260:8-269:9 -/
 @[rust_loop]
 def core.engine.act.Engine.follow_fields_loop
   (self : core.engine.Engine) (new : alloc.vec.Vec core.field.Field)
@@ -6515,7 +6657,7 @@ def core.engine.act.Engine.follow_fields_loop
     (self, new, i)
 
 /-- [kit_core::core::engine::act::{kit_core::core::engine::Engine}::follow_fields]:
-    Source: 'ui/kit-core/src/core/engine/act.rs', lines 256:4-268:5 -/
+    Source: 'ui/kit-core/src/core/engine/act.rs', lines 258:4-270:5 -/
 @[reducible]
 def core.engine.act.Engine.follow_fields
   (self : core.engine.Engine) (new : alloc.vec.Vec core.field.Field) :
@@ -6524,7 +6666,7 @@ def core.engine.act.Engine.follow_fields
   core.engine.act.Engine.follow_fields_loop self new 0#usize
 
 /-- [kit_core::core::engine::act::{kit_core::core::engine::Engine}::follow_row]:
-    Source: 'ui/kit-core/src/core/engine/act.rs', lines 242:4-252:5 -/
+    Source: 'ui/kit-core/src/core/engine/act.rs', lines 244:4-254:5 -/
 def core.engine.act.Engine.follow_row
   (self : core.engine.Engine) (new : core.find.Row) :
   Result (core.engine.Engine × core.find.Row)
@@ -6550,7 +6692,7 @@ def core.engine.act.Engine.follow_row
       ok ({ self with view := { self.view with rows := v } }, new1)
 
 /-- [kit_core::core::engine::act::{kit_core::core::engine::Engine}::follow_rows]: loop body 0:
-    Source: 'ui/kit-core/src/core/engine/act.rs', lines 233:8-238:9 -/
+    Source: 'ui/kit-core/src/core/engine/act.rs', lines 235:8-240:9 -/
 @[rust_loop_body]
 def core.engine.act.Engine.follow_rows_loop.body
   (self : core.engine.Engine) (new : alloc.vec.Vec core.find.Row)
@@ -6582,7 +6724,7 @@ def core.engine.act.Engine.follow_rows_loop.body
   else ok (done self)
 
 /-- [kit_core::core::engine::act::{kit_core::core::engine::Engine}::follow_rows]: loop 0:
-    Source: 'ui/kit-core/src/core/engine/act.rs', lines 233:8-238:9 -/
+    Source: 'ui/kit-core/src/core/engine/act.rs', lines 235:8-240:9 -/
 @[rust_loop]
 def core.engine.act.Engine.follow_rows_loop
   (self : core.engine.Engine) (new : alloc.vec.Vec core.find.Row)
@@ -6595,7 +6737,7 @@ def core.engine.act.Engine.follow_rows_loop
     (self, new, i)
 
 /-- [kit_core::core::engine::act::{kit_core::core::engine::Engine}::follow_rows]:
-    Source: 'ui/kit-core/src/core/engine/act.rs', lines 231:4-239:5 -/
+    Source: 'ui/kit-core/src/core/engine/act.rs', lines 233:4-241:5 -/
 @[reducible]
 def core.engine.act.Engine.follow_rows
   (self : core.engine.Engine) (new : alloc.vec.Vec core.find.Row) :
@@ -6604,7 +6746,7 @@ def core.engine.act.Engine.follow_rows
   core.engine.act.Engine.follow_rows_loop self new 0#usize
 
 /-- [kit_core::core::engine::act::{kit_core::core::engine::Engine}::follow]:
-    Source: 'ui/kit-core/src/core/engine/act.rs', lines 215:4-228:5 -/
+    Source: 'ui/kit-core/src/core/engine/act.rs', lines 217:4-230:5 -/
 def core.engine.act.Engine.follow
   (self : core.engine.Engine) (new : core.view.View) (bar : Bool) :
   Result core.engine.Engine
@@ -6673,7 +6815,7 @@ def core.find.show_all
   core.find.show_all_loop rows 0#usize
 
 /-- [kit_core::core::engine::act::{kit_core::core::engine::Engine}::new_rows]:
-    Source: 'ui/kit-core/src/core/engine/act.rs', lines 201:4-210:5 -/
+    Source: 'ui/kit-core/src/core/engine/act.rs', lines 203:4-212:5 -/
 def core.engine.act.Engine.new_rows
   (self : core.engine.Engine) (rows : alloc.vec.Vec core.find.Row) :
   Result core.engine.Engine
@@ -6699,7 +6841,7 @@ def core.engine.act.Engine.new_rows
   ok self1
 
 /-- [kit_core::core::engine::act::{kit_core::core::engine::Engine}::is_service]:
-    Source: 'ui/kit-core/src/core/engine/act.rs', lines 169:4-174:5 -/
+    Source: 'ui/kit-core/src/core/engine/act.rs', lines 171:4-176:5 -/
 def core.engine.act.Engine.is_service
   (self : core.engine.Engine) (state : core.ids.StateId) : Result Bool := do
   let o ← core.view.Panel.facts self.panel state
@@ -6708,7 +6850,7 @@ def core.engine.act.Engine.is_service
   | some f => ok f.service
 
 /-- [kit_core::core::engine::act::{kit_core::core::engine::Engine}::settle]:
-    Source: 'ui/kit-core/src/core/engine/act.rs', lines 136:4-166:5 -/
+    Source: 'ui/kit-core/src/core/engine/act.rs', lines 138:4-168:5 -/
 def core.engine.act.Engine.settle
   (self : core.engine.Engine) (say : Option core.say.Say)
   (rest : Option core.ids.Label) :
@@ -6825,7 +6967,7 @@ def core.memory.Memory.new : Result core.memory.Memory := do
     }
 
 /-- [kit_core::core::engine::act::{kit_core::core::engine::Engine}::reset]:
-    Source: 'ui/kit-core/src/core/engine/act.rs', lines 123:4-132:5 -/
+    Source: 'ui/kit-core/src/core/engine/act.rs', lines 124:4-134:5 -/
 def core.engine.act.Engine.reset
   (self : core.engine.Engine) : Result core.engine.Engine := do
   let m ← core.memory.Memory.new
@@ -6834,6 +6976,7 @@ def core.engine.act.Engine.reset
       self
         with
         edit := none,
+        sent := none,
         memory := m,
         back := none,
         later := none,
@@ -6844,7 +6987,7 @@ def core.engine.act.Engine.reset
     }
 
 /-- [kit_core::core::engine::act::{kit_core::core::engine::Engine}::act]:
-    Source: 'ui/kit-core/src/core/engine/act.rs', lines 13:4-120:5 -/
+    Source: 'ui/kit-core/src/core/engine/act.rs', lines 13:4-121:5 -/
 def core.engine.act.Engine.act
   (self : core.engine.Engine) (act : core.input.Act) :
   Result core.engine.Engine
@@ -6878,16 +7021,17 @@ def core.engine.act.Engine.act
           let owner ← core.engine.focus.Engine.owner_of self1 zone
           let v ← core.field.Value.Insts.CoreCloneClone.clone value1
           let m ← core.memory.Memory.keep self1.memory owner id v
+          let self2 ←
+            core.engine.edit.Engine.forget_sent { self1 with memory := m }
+              place
           let b ←
             core.plain.is core.cmp.PartialEqUsize core.marker.CopyUsize
-              self1.field place
+              self2.field place
           if b
           then
-            let self2 ←
-              core.engine.edit.Engine.mark_typed { self1 with memory := m }
-                false
-            core.engine.edit.Engine.learn self2 place value1 false
-          else ok { self1 with memory := m }
+            let self3 ← core.engine.edit.Engine.mark_typed self2 false
+            core.engine.edit.Engine.learn self3 place value1 false
+          else ok self2
   | core.input.Act.Remember row id value =>
     let m ←
       core.memory.Memory.keep self.memory (core.memory.Owner.Row (some row)) id
@@ -7061,7 +7205,7 @@ def core.engine.act.Engine.act
   | core.input.Act.Reset => core.engine.act.Engine.reset self
 
 /-- [kit_core::core::engine::draw::{kit_core::core::engine::Engine}::lend]:
-    Source: 'ui/kit-core/src/core/engine/draw.rs', lines 288:4-299:5 -/
+    Source: 'ui/kit-core/src/core/engine/draw.rs', lines 289:4-300:5 -/
 def core.engine.draw.Engine.lend
   (self : core.engine.Engine) : Result core.engine.Engine := do
   let b := core.option.Option.is_some self.view.countdown
@@ -7098,7 +7242,7 @@ def core.engine.draw.Engine.lend
         }
 
 /-- [kit_core::core::engine::act::{kit_core::core::engine::Engine}::lay_over]:
-    Source: 'ui/kit-core/src/core/engine/act.rs', lines 178:4-198:5 -/
+    Source: 'ui/kit-core/src/core/engine/act.rs', lines 180:4-200:5 -/
 def core.engine.act.Engine.lay_over
   (self : core.engine.Engine) (state : core.ids.StateId)
   (service : core.view.Service) :
@@ -7493,7 +7637,7 @@ def core.engine.stack.Todo.pop
       ok (some t, { slots := v, count := i })
 
 /-- [kit_core::core::engine::{kit_core::core::engine::Engine}::put_one_back]:
-    Source: 'ui/kit-core/src/core/engine/mod.rs', lines 812:4-820:5 -/
+    Source: 'ui/kit-core/src/core/engine/mod.rs', lines 845:4-853:5 -/
 def core.engine.Engine.put_one_back
   (self : core.engine.Engine) : Result (Bool × core.engine.Engine) := do
   let (o, t) ← core.engine.stack.Todo.pop self.after
@@ -7504,7 +7648,7 @@ def core.engine.Engine.put_one_back
     ok (true, { self with todo := t1, after := t })
 
 /-- [kit_core::core::engine::{kit_core::core::engine::Engine}::put_back]: loop body 0:
-    Source: 'ui/kit-core/src/core/engine/mod.rs', lines 808:8-808:36 -/
+    Source: 'ui/kit-core/src/core/engine/mod.rs', lines 841:8-841:36 -/
 @[rust_loop_body]
 def core.engine.Engine.put_back_loop.body
   (self : core.engine.Engine) :
@@ -7516,7 +7660,7 @@ def core.engine.Engine.put_back_loop.body
   else ok (done self1)
 
 /-- [kit_core::core::engine::{kit_core::core::engine::Engine}::put_back]: loop 0:
-    Source: 'ui/kit-core/src/core/engine/mod.rs', lines 808:8-808:36 -/
+    Source: 'ui/kit-core/src/core/engine/mod.rs', lines 841:8-841:36 -/
 @[rust_loop]
 def core.engine.Engine.put_back_loop
   (self : core.engine.Engine) : Result core.engine.Engine := do
@@ -7525,7 +7669,7 @@ def core.engine.Engine.put_back_loop
     self
 
 /-- [kit_core::core::engine::{kit_core::core::engine::Engine}::put_back]:
-    Source: 'ui/kit-core/src/core/engine/mod.rs', lines 807:4-809:5 -/
+    Source: 'ui/kit-core/src/core/engine/mod.rs', lines 840:4-842:5 -/
 @[reducible]
 def core.engine.Engine.put_back
   (self : core.engine.Engine) : Result core.engine.Engine := do
@@ -7539,7 +7683,7 @@ def core.text.Selection.all
   ok { start := 0#usize, «end» := len, backward := false }
 
 /-- [kit_core::core::engine::edit::{kit_core::core::engine::Engine}::choose_all]:
-    Source: 'ui/kit-core/src/core/engine/edit.rs', lines 487:4-503:5 -/
+    Source: 'ui/kit-core/src/core/engine/edit.rs', lines 518:4-534:5 -/
 def core.engine.edit.Engine.choose_all
   (self : core.engine.Engine) : Result core.engine.Engine := do
   let b := core.option.Option.is_none self.edit
@@ -8676,7 +8820,7 @@ def core.say.Say.Insts.CoreCloneClone.clone
   | core.say.Say.Flips «name» value =>
     let s ← core.say.Spoken.Insts.CoreCloneClone.clone value
     ok (core.say.Say.Flips «name» s)
-  | core.say.Say.HeldMark _ _ _ => ok self
+  | core.say.Say.EditingEnd _ _ _ => ok self
   | core.say.Say.CommandKey _ _ => ok self
   | core.say.Say.OpenThePage => ok core.say.Say.OpenThePage
   | core.say.Say.NothingToChange => ok core.say.Say.NothingToChange
@@ -8856,11 +9000,11 @@ def core.engine.speak.Engine.says_end
       | core.field.Control.Pair lower upper _ _ _ editing _ =>
         match editing with
         | core.field.End.Lower =>
-          ok (some (core.say.Source.Field, core.say.Say.HeldMark editing lower
-            f.wording, core.say.Tone.Plain))
+          ok (some (core.say.Source.Field, core.say.Say.EditingEnd editing
+            lower f.wording, core.say.Tone.Plain))
         | core.field.End.Upper =>
-          ok (some (core.say.Source.Field, core.say.Say.HeldMark editing upper
-            f.wording, core.say.Tone.Plain))
+          ok (some (core.say.Source.Field, core.say.Say.EditingEnd editing
+            upper f.wording, core.say.Tone.Plain))
       | core.field.Control.Address _ _ _ => ok none
       | core.field.Control.Words _ _ _ => ok none
       | core.field.Control.Own _ _ _ _ _ => ok none
@@ -9694,7 +9838,7 @@ def core.engine.command.Engine.drop_failed
           (core.input.Effect.Dropped f.id)
 
 /-- [kit_core::core::engine::edit::{kit_core::core::engine::Engine}::commit]:
-    Source: 'ui/kit-core/src/core/engine/edit.rs', lines 312:4-314:5 -/
+    Source: 'ui/kit-core/src/core/engine/edit.rs', lines 329:4-331:5 -/
 def core.engine.edit.Engine.commit
   (self : core.engine.Engine) (place : Std.Usize) :
   Result core.engine.Engine
@@ -10226,23 +10370,24 @@ def core.engine.command.Engine.act_at_once
       | some h => do
                   let b ← core.plain.opposite h.on
                   ok (some b)
-    let (p, si, v, i, b, o1, f, o2, o3, v1, s1, o4, m, o5, o6, o7, i1, o8, b1,
-      o9, o10, o11, o12, o13, i2, i3, o14, o15, i4, t, t1, v2) ←
+    let (p, si, v, i, b, o1, f, o2, o3, o4, v1, s1, o5, m, o6, o7, o8, i1, o9,
+      b1, o10, o11, o12, o13, o14, i2, i3, o15, o16, i4, t, t1, v2) ←
       match on with
       | none =>
         ok (self.panel, self.state, self.view, self.drawing, self.shut,
-          self.selected, self.focus, self.field, self.edit, self.search_text,
-          self.search_chosen, self.search_before, self.memory, self.back,
-          self.word, self.just_left, self.words, self.pointed, self.lent,
-          self.laid, self.later, self.behind, self.in_hand, self.gesture,
-          self.spent_until, self.calm_until, self.alt_since, self.counting,
-          self.now, self.todo, self.after, self.out)
+          self.selected, self.focus, self.field, self.edit, self.sent,
+          self.search_text, self.search_chosen, self.search_before,
+          self.memory, self.back, self.word, self.just_left, self.words,
+          self.pointed, self.lent, self.laid, self.later, self.behind,
+          self.in_hand, self.gesture, self.spent_until, self.calm_until,
+          self.alt_since, self.counting, self.now, self.todo, self.after,
+          self.out)
       | some on1 =>
         do
         let self1 ← core.engine.command.Engine.hold_command self place on1
         let m1 ← core.memory.Memory.press self1.memory owner c.id on1
         ok (self1.panel, self1.state, self1.view, self1.drawing, self1.shut,
-          self1.selected, self1.focus, self1.field, self1.edit,
+          self1.selected, self1.focus, self1.field, self1.edit, self1.sent,
           self1.search_text, self1.search_chosen, self1.search_before, m1,
           self1.back, self1.word, self1.just_left, self1.words, self1.pointed,
           self1.lent, self1.laid, self1.later, self1.behind, self1.in_hand,
@@ -10267,25 +10412,26 @@ def core.engine.command.Engine.act_at_once
              focus := f,
              field := o2,
              edit := o3,
+             sent := o4,
              search_text := v1,
              search_chosen := s1,
-             search_before := o4,
+             search_before := o5,
              memory := m,
-             back := o5,
-             word := o6,
-             just_left := o7,
+             back := o6,
+             word := o7,
+             just_left := o8,
              words := i1,
-             pointed := o8,
+             pointed := o9,
              lent := b1,
-             laid := o9,
-             later := o10,
-             behind := o11,
-             in_hand := o12,
-             gesture := o13,
+             laid := o10,
+             later := o11,
+             behind := o12,
+             in_hand := o13,
+             gesture := o14,
              spent_until := i2,
              calm_until := i3,
-             alt_since := o14,
-             counting := o15,
+             alt_since := o15,
+             counting := o16,
              now := i4,
              todo := t,
              after := t1,
@@ -10303,25 +10449,26 @@ def core.engine.command.Engine.act_at_once
             focus := f,
             field := o2,
             edit := o3,
+            sent := o4,
             search_text := v1,
             search_chosen := s1,
-            search_before := o4,
+            search_before := o5,
             memory := m,
-            back := o5,
-            word := o6,
-            just_left := o7,
+            back := o6,
+            word := o7,
+            just_left := o8,
             words := i1,
-            pointed := o8,
+            pointed := o9,
             lent := b1,
-            laid := o9,
-            later := o10,
-            behind := o11,
-            in_hand := o12,
-            gesture := o13,
+            laid := o10,
+            later := o11,
+            behind := o12,
+            in_hand := o13,
+            gesture := o14,
             spent_until := i2,
             calm_until := i3,
-            alt_since := o14,
-            counting := o15,
+            alt_since := o15,
+            counting := o16,
             now := i4,
             todo := t,
             after := t1,
@@ -10786,7 +10933,7 @@ def core.engine.search.Engine.say_left
   ok { self1 with just_left := (some left) }
 
 /-- [kit_core::core::engine::{kit_core::core::engine::Engine}::carried]:
-    Source: 'ui/kit-core/src/core/engine/mod.rs', lines 989:4-1003:5
+    Source: 'ui/kit-core/src/core/engine/mod.rs', lines 1022:4-1036:5
     Visibility: public -/
 def core.engine.Engine.carried
   (self : core.engine.Engine) : Result (Option core.memory.Carried) := do
@@ -11212,7 +11359,7 @@ def core.engine.focus.Engine.focus_search_at
   ok { self1 with search_chosen := s }
 
 /-- [kit_core::core::engine::edit::{kit_core::core::engine::Engine}::show_news]:
-    Source: 'ui/kit-core/src/core/engine/edit.rs', lines 617:4-621:5 -/
+    Source: 'ui/kit-core/src/core/engine/edit.rs', lines 648:4-652:5 -/
 def core.engine.edit.Engine.show_news
   (self : core.engine.Engine) (place : Std.Usize) (now : core.field.Value) :
   Result core.engine.Engine
@@ -11225,7 +11372,7 @@ def core.engine.edit.Engine.show_news
     core.engine.edit.Engine.put self place v
 
 /-- [kit_core::core::engine::edit::{kit_core::core::engine::Engine}::show_draft]:
-    Source: 'ui/kit-core/src/core/engine/edit.rs', lines 607:4-614:5 -/
+    Source: 'ui/kit-core/src/core/engine/edit.rs', lines 638:4-645:5 -/
 def core.engine.edit.Engine.show_draft
   (self : core.engine.Engine) (c : core.memory.Carried) (place : Std.Usize) :
   Result core.engine.Engine
@@ -11253,7 +11400,7 @@ def core.engine.edit.Engine.show_draft
     ok { self1 with view := { self1.view with fields := v } }
 
 /-- [kit_core::core::engine::edit::{kit_core::core::engine::Engine}::before_now]:
-    Source: 'ui/kit-core/src/core/engine/edit.rs', lines 542:4-555:5 -/
+    Source: 'ui/kit-core/src/core/engine/edit.rs', lines 573:4-586:5 -/
 def core.engine.edit.Engine.before_now
   (self : core.engine.Engine) (c : core.memory.Carried) (place : Std.Usize) :
   Result core.field.Value
@@ -11308,7 +11455,7 @@ def core.engine.edit.Engine.before_now
         else ok now
 
 /-- [kit_core::core::engine::edit::{kit_core::core::engine::Engine}::has_room]:
-    Source: 'ui/kit-core/src/core/engine/edit.rs', lines 535:4-537:5 -/
+    Source: 'ui/kit-core/src/core/engine/edit.rs', lines 566:4-568:5 -/
 def core.engine.edit.Engine.has_room
   (self : core.engine.Engine) (c : core.memory.Carried) (place : Std.Usize) :
   Result Bool
@@ -11328,7 +11475,7 @@ def core.engine.edit.Engine.has_room
     else ok false
 
 /-- [kit_core::core::engine::edit::{kit_core::core::engine::Engine}::give_way]:
-    Source: 'ui/kit-core/src/core/engine/edit.rs', lines 130:4-140:5 -/
+    Source: 'ui/kit-core/src/core/engine/edit.rs', lines 147:4-158:5 -/
 def core.engine.edit.Engine.give_way
   (self : core.engine.Engine) (place : Std.Usize) :
   Result core.engine.Engine
@@ -11338,21 +11485,22 @@ def core.engine.edit.Engine.give_way
       place
   if b
   then
-    let b1 ← core.engine.edit.Engine.is_changed self
+    let b1 ← core.engine.edit.Engine.is_changed { self with sent := none }
     if b1
     then
-      let o ← core.engine.focus.Engine.field_id self
+      let o ← core.engine.focus.Engine.field_id { self with sent := none }
       match o with
-      | none => ok { self with edit := none }
+      | none => ok { self with edit := none, sent := none }
       | some id =>
         let self1 ←
-          core.engine.Engine.tell self (core.input.Effect.DraftLost id)
+          core.engine.Engine.tell { self with sent := none }
+            (core.input.Effect.DraftLost id)
         ok { self1 with edit := none }
-    else ok { self with edit := none }
-  else ok self
+    else ok { self with edit := none, sent := none }
+  else ok { self with sent := none }
 
 /-- [kit_core::core::engine::edit::{kit_core::core::engine::Engine}::resume]:
-    Source: 'ui/kit-core/src/core/engine/edit.rs', lines 560:4-604:5 -/
+    Source: 'ui/kit-core/src/core/engine/edit.rs', lines 591:4-635:5 -/
 def core.engine.edit.Engine.resume
   (self : core.engine.Engine) (c : core.memory.Carried) (waited : Bool) :
   Result (Bool × core.engine.Engine)
@@ -11521,7 +11669,7 @@ def core.engine.edit.Engine.resume
     else ok (false, self)
 
 /-- [kit_core::core::engine::edit::{kit_core::core::engine::Engine}::resume_or_tell]:
-    Source: 'ui/kit-core/src/core/engine/edit.rs', lines 643:4-647:5 -/
+    Source: 'ui/kit-core/src/core/engine/edit.rs', lines 688:4-692:5 -/
 def core.engine.edit.Engine.resume_or_tell
   (self : core.engine.Engine) (c : core.memory.Carried) (waited : Bool) :
   Result core.engine.Engine
@@ -11538,7 +11686,7 @@ def core.engine.edit.Engine.resume_or_tell
     else ok self1
 
 /-- [kit_core::core::engine::draw::{kit_core::core::engine::Engine}::drawn_text]:
-    Source: 'ui/kit-core/src/core/engine/draw.rs', lines 474:4-479:5 -/
+    Source: 'ui/kit-core/src/core/engine/draw.rs', lines 475:4-480:5 -/
 def core.engine.draw.Engine.drawn_text
   (self : core.engine.Engine) : Result (alloc.vec.Vec Std.U32) := do
   match self.view.search with
@@ -11547,7 +11695,7 @@ def core.engine.draw.Engine.drawn_text
               core.text.copy s1
 
 /-- [kit_core::core::engine::draw::{kit_core::core::engine::Engine}::finds_nothing]:
-    Source: 'ui/kit-core/src/core/engine/draw.rs', lines 401:4-417:5 -/
+    Source: 'ui/kit-core/src/core/engine/draw.rs', lines 402:4-418:5 -/
 def core.engine.draw.Engine.finds_nothing
   (self : core.engine.Engine) : Result (Option core.ids.StateId) := do
   let o ← core.engine.focus.Engine.facts self
@@ -11588,7 +11736,7 @@ def core.engine.draw.Engine.finds_nothing
           else ok none
 
 /-- [kit_core::core::engine::draw::{kit_core::core::engine::Engine}::begins_in_search]:
-    Source: 'ui/kit-core/src/core/engine/draw.rs', lines 393:4-398:5 -/
+    Source: 'ui/kit-core/src/core/engine/draw.rs', lines 394:4-399:5 -/
 def core.engine.draw.Engine.begins_in_search
   (self : core.engine.Engine) : Result Bool := do
   let o ← core.engine.focus.Engine.facts self
@@ -11597,7 +11745,7 @@ def core.engine.draw.Engine.begins_in_search
   | some f => ok f.in_search
 
 /-- [kit_core::core::engine::draw::{kit_core::core::engine::Engine}::first_of_question]: loop body 0:
-    Source: 'ui/kit-core/src/core/engine/draw.rs', lines 381:8-390:5 -/
+    Source: 'ui/kit-core/src/core/engine/draw.rs', lines 382:8-391:5 -/
 @[rust_loop_body]
 def core.engine.draw.Engine.first_of_question_loop.body
   (self : core.engine.Engine) (i : Std.Usize) :
@@ -11635,7 +11783,7 @@ def core.engine.draw.Engine.first_of_question_loop.body
     ok (done o)
 
 /-- [kit_core::core::engine::draw::{kit_core::core::engine::Engine}::first_of_question]: loop 0:
-    Source: 'ui/kit-core/src/core/engine/draw.rs', lines 381:8-390:5 -/
+    Source: 'ui/kit-core/src/core/engine/draw.rs', lines 382:8-391:5 -/
 @[rust_loop]
 def core.engine.draw.Engine.first_of_question_loop
   (self : core.engine.Engine) (i : Std.Usize) : Result (Option Std.Usize) := do
@@ -11644,14 +11792,14 @@ def core.engine.draw.Engine.first_of_question_loop
     i
 
 /-- [kit_core::core::engine::draw::{kit_core::core::engine::Engine}::first_of_question]:
-    Source: 'ui/kit-core/src/core/engine/draw.rs', lines 379:4-390:5 -/
+    Source: 'ui/kit-core/src/core/engine/draw.rs', lines 380:4-391:5 -/
 @[reducible]
 def core.engine.draw.Engine.first_of_question
   (self : core.engine.Engine) : Result (Option Std.Usize) := do
   core.engine.draw.Engine.first_of_question_loop self 0#usize
 
 /-- [kit_core::core::engine::draw::{kit_core::core::engine::Engine}::is_awake_tab]:
-    Source: 'ui/kit-core/src/core/engine/draw.rs', lines 368:4-376:5 -/
+    Source: 'ui/kit-core/src/core/engine/draw.rs', lines 369:4-377:5 -/
 def core.engine.draw.Engine.is_awake_tab
   (self : core.engine.Engine) (tab : core.ids.TabId) : Result Bool := do
   let o ← core.view.View.tab_place self.view tab
@@ -11728,7 +11876,7 @@ def core.memory.Memory.is_pressed
   core.memory.Memory.is_pressed_loop self owner command 0#usize
 
 /-- [kit_core::core::engine::draw::{kit_core::core::engine::Engine}::fill_command]:
-    Source: 'ui/kit-core/src/core/engine/draw.rs', lines 358:4-365:5 -/
+    Source: 'ui/kit-core/src/core/engine/draw.rs', lines 359:4-366:5 -/
 def core.engine.draw.Engine.fill_command
   (self : core.engine.Engine) (place : Std.Usize) (owner : core.memory.Owner) :
   Result core.engine.Engine
@@ -11744,7 +11892,7 @@ def core.engine.draw.Engine.fill_command
     | some on => core.engine.command.Engine.hold_command self place on
 
 /-- [kit_core::core::engine::draw::{kit_core::core::engine::Engine}::fill_commands]: loop body 0:
-    Source: 'ui/kit-core/src/core/engine/draw.rs', lines 351:8-354:9 -/
+    Source: 'ui/kit-core/src/core/engine/draw.rs', lines 352:8-355:9 -/
 @[rust_loop_body]
 def core.engine.draw.Engine.fill_commands_loop.body
   (owner : core.memory.Owner) (count : Std.Usize) (self : core.engine.Engine)
@@ -11759,7 +11907,7 @@ def core.engine.draw.Engine.fill_commands_loop.body
   else ok (done self)
 
 /-- [kit_core::core::engine::draw::{kit_core::core::engine::Engine}::fill_commands]: loop 0:
-    Source: 'ui/kit-core/src/core/engine/draw.rs', lines 351:8-354:9 -/
+    Source: 'ui/kit-core/src/core/engine/draw.rs', lines 352:8-355:9 -/
 @[rust_loop]
 def core.engine.draw.Engine.fill_commands_loop
   (self : core.engine.Engine) (owner : core.memory.Owner) (count : Std.Usize)
@@ -11772,7 +11920,7 @@ def core.engine.draw.Engine.fill_commands_loop
     (self, i)
 
 /-- [kit_core::core::engine::draw::{kit_core::core::engine::Engine}::fill_commands]:
-    Source: 'ui/kit-core/src/core/engine/draw.rs', lines 347:4-355:5 -/
+    Source: 'ui/kit-core/src/core/engine/draw.rs', lines 348:4-356:5 -/
 def core.engine.draw.Engine.fill_commands
   (self : core.engine.Engine) : Result core.engine.Engine := do
   let owner ← core.engine.focus.Engine.owner self
@@ -11780,7 +11928,7 @@ def core.engine.draw.Engine.fill_commands
   core.engine.draw.Engine.fill_commands_loop self owner count 0#usize
 
 /-- [kit_core::core::engine::draw::{kit_core::core::engine::Engine}::fill_field]:
-    Source: 'ui/kit-core/src/core/engine/draw.rs', lines 322:4-344:5 -/
+    Source: 'ui/kit-core/src/core/engine/draw.rs', lines 323:4-345:5 -/
 def core.engine.draw.Engine.fill_field
   (self : core.engine.Engine) (place : Std.Usize) (owner : core.memory.Owner)
   (settings : Bool) :
@@ -11847,7 +11995,7 @@ def core.engine.draw.Engine.fill_field
           ok { self with view := { self.view with fields := v } }
 
 /-- [kit_core::core::engine::draw::{kit_core::core::engine::Engine}::fill_fields]: loop body 0:
-    Source: 'ui/kit-core/src/core/engine/draw.rs', lines 307:8-310:9 -/
+    Source: 'ui/kit-core/src/core/engine/draw.rs', lines 308:8-311:9 -/
 @[rust_loop_body]
 def core.engine.draw.Engine.fill_fields_loop.body
   (owner : core.memory.Owner) (settings : Bool) (count : Std.Usize)
@@ -11862,7 +12010,7 @@ def core.engine.draw.Engine.fill_fields_loop.body
   else ok (done self)
 
 /-- [kit_core::core::engine::draw::{kit_core::core::engine::Engine}::fill_fields]: loop 0:
-    Source: 'ui/kit-core/src/core/engine/draw.rs', lines 307:8-310:9 -/
+    Source: 'ui/kit-core/src/core/engine/draw.rs', lines 308:8-311:9 -/
 @[rust_loop]
 def core.engine.draw.Engine.fill_fields_loop
   (self : core.engine.Engine) (owner : core.memory.Owner) (settings : Bool)
@@ -11875,7 +12023,7 @@ def core.engine.draw.Engine.fill_fields_loop
     (self, i)
 
 /-- [kit_core::core::engine::draw::{kit_core::core::engine::Engine}::fill_fields]:
-    Source: 'ui/kit-core/src/core/engine/draw.rs', lines 302:4-311:5 -/
+    Source: 'ui/kit-core/src/core/engine/draw.rs', lines 303:4-312:5 -/
 def core.engine.draw.Engine.fill_fields
   (self : core.engine.Engine) : Result core.engine.Engine := do
   let owner ← core.engine.focus.Engine.owner self
@@ -11884,7 +12032,7 @@ def core.engine.draw.Engine.fill_fields
   core.engine.draw.Engine.fill_fields_loop self owner settings count 0#usize
 
 /-- [kit_core::core::engine::draw::{kit_core::core::engine::Engine}::draw_service]:
-    Source: 'ui/kit-core/src/core/engine/draw.rs', lines 260:4-285:5 -/
+    Source: 'ui/kit-core/src/core/engine/draw.rs', lines 261:4-286:5 -/
 def core.engine.draw.Engine.draw_service
   (self : core.engine.Engine) : Result core.engine.Engine := do
   let (p, l) ←
@@ -11967,7 +12115,7 @@ def core.engine.draw.Engine.draw_service
     }
 
 /-- [kit_core::core::engine::draw::{kit_core::core::engine::Engine}::draw_rows]:
-    Source: 'ui/kit-core/src/core/engine/draw.rs', lines 245:4-257:5 -/
+    Source: 'ui/kit-core/src/core/engine/draw.rs', lines 246:4-258:5 -/
 def core.engine.draw.Engine.draw_rows
   (self : core.engine.Engine) : Result core.engine.Engine := do
   let (s, deref_mut_back) ← lift (alloc.vec.Vec.deref_mut self.view.rows)
@@ -12069,7 +12217,7 @@ def core.engine.draw.Engine.draw_rows
       }
 
 /-- [kit_core::core::engine::draw::{kit_core::core::engine::Engine}::draw_shape]:
-    Source: 'ui/kit-core/src/core/engine/draw.rs', lines 231:4-242:5 -/
+    Source: 'ui/kit-core/src/core/engine/draw.rs', lines 232:4-243:5 -/
 def core.engine.draw.Engine.draw_shape
   (self : core.engine.Engine) (asks : Bool) : Result core.engine.Engine := do
   let narrow ←
@@ -12110,7 +12258,7 @@ def core.engine.draw.Engine.draw_shape
     ok { self with shut := narrow, memory := { self.memory with shut := o } }
 
 /-- [kit_core::core::engine::draw::{kit_core::core::engine::Engine}::tell_refused]: loop body 0:
-    Source: 'ui/kit-core/src/core/engine/draw.rs', lines 222:8-227:9 -/
+    Source: 'ui/kit-core/src/core/engine/draw.rs', lines 223:8-228:9 -/
 @[rust_loop_body]
 def core.engine.draw.Engine.tell_refused_loop.body
   (refused : Slice core.ids.FieldId) (self : core.engine.Engine)
@@ -12133,7 +12281,7 @@ def core.engine.draw.Engine.tell_refused_loop.body
   else ok (done self)
 
 /-- [kit_core::core::engine::draw::{kit_core::core::engine::Engine}::tell_refused]: loop 0:
-    Source: 'ui/kit-core/src/core/engine/draw.rs', lines 222:8-227:9 -/
+    Source: 'ui/kit-core/src/core/engine/draw.rs', lines 223:8-228:9 -/
 @[rust_loop]
 def core.engine.draw.Engine.tell_refused_loop
   (self : core.engine.Engine) (refused : Slice core.ids.FieldId)
@@ -12146,7 +12294,7 @@ def core.engine.draw.Engine.tell_refused_loop
     (self, i)
 
 /-- [kit_core::core::engine::draw::{kit_core::core::engine::Engine}::tell_refused]:
-    Source: 'ui/kit-core/src/core/engine/draw.rs', lines 220:4-228:5 -/
+    Source: 'ui/kit-core/src/core/engine/draw.rs', lines 221:4-229:5 -/
 @[reducible]
 def core.engine.draw.Engine.tell_refused
   (self : core.engine.Engine) (refused : Slice core.ids.FieldId) :
@@ -12155,7 +12303,7 @@ def core.engine.draw.Engine.tell_refused
   core.engine.draw.Engine.tell_refused_loop self refused 0#usize
 
 /-- [kit_core::core::engine::draw::{kit_core::core::engine::Engine}::refused_values]: loop body 0:
-    Source: 'ui/kit-core/src/core/engine/draw.rs', lines 208:8-215:9 -/
+    Source: 'ui/kit-core/src/core/engine/draw.rs', lines 209:8-216:9 -/
 @[rust_loop_body]
 def core.engine.draw.Engine.refused_values_loop.body
   (self : core.engine.Engine) (along : Option Std.Usize)
@@ -12197,7 +12345,7 @@ def core.engine.draw.Engine.refused_values_loop.body
   else ok (done out)
 
 /-- [kit_core::core::engine::draw::{kit_core::core::engine::Engine}::refused_values]: loop 0:
-    Source: 'ui/kit-core/src/core/engine/draw.rs', lines 208:8-215:9 -/
+    Source: 'ui/kit-core/src/core/engine/draw.rs', lines 209:8-216:9 -/
 @[rust_loop]
 def core.engine.draw.Engine.refused_values_loop
   (self : core.engine.Engine) (along : Option Std.Usize)
@@ -12210,7 +12358,7 @@ def core.engine.draw.Engine.refused_values_loop
     (out, i)
 
 /-- [kit_core::core::engine::draw::{kit_core::core::engine::Engine}::refused_values]:
-    Source: 'ui/kit-core/src/core/engine/draw.rs', lines 201:4-217:5 -/
+    Source: 'ui/kit-core/src/core/engine/draw.rs', lines 202:4-218:5 -/
 def core.engine.draw.Engine.refused_values
   (self : core.engine.Engine) («open» : Option core.memory.Carried) :
   Result (alloc.vec.Vec core.ids.FieldId)
@@ -12232,7 +12380,7 @@ def core.engine.draw.Engine.refused_values
     core.ids.FieldId) 0#usize
 
 /-- [kit_core::core::engine::draw::{kit_core::core::engine::Engine}::put_behind]:
-    Source: 'ui/kit-core/src/core/engine/draw.rs', lines 180:4-197:5 -/
+    Source: 'ui/kit-core/src/core/engine/draw.rs', lines 181:4-198:5 -/
 def core.engine.draw.Engine.put_behind
   (self : core.engine.Engine) (in_hand : Option core.memory.Carried)
   («open» : Option core.memory.Carried) :
@@ -12263,7 +12411,7 @@ def core.engine.draw.Engine.put_behind
     }
 
 /-- [kit_core::core::engine::draw::{kit_core::core::engine::Engine}::drawn]:
-    Source: 'ui/kit-core/src/core/engine/draw.rs', lines 55:4-167:5 -/
+    Source: 'ui/kit-core/src/core/engine/draw.rs', lines 55:4-168:5 -/
 def core.engine.draw.Engine.drawn
   (self : core.engine.Engine) (state : core.ids.StateId)
   (view : core.view.View) :
@@ -12312,6 +12460,7 @@ def core.engine.draw.Engine.drawn
           drawing := i,
           field := none,
           edit := none,
+          sent := none,
           pointed := none
       }
   let v ←
@@ -12617,7 +12766,7 @@ def core.engine.draw.Engine.drawn
     core.engine.draw.Engine.show { self15 with todo := t } nothing
 
 /-- [kit_core::core::engine::draw::{kit_core::core::engine::Engine}::page_can_fold]:
-    Source: 'ui/kit-core/src/core/engine/draw.rs', lines 425:4-427:5 -/
+    Source: 'ui/kit-core/src/core/engine/draw.rs', lines 426:4-428:5 -/
 def core.engine.draw.Engine.page_can_fold
   (self : core.engine.Engine) : Result Bool := do
   let b ← core.engine.draw.Engine.has_folding_page self
@@ -12626,7 +12775,7 @@ def core.engine.draw.Engine.page_can_fold
   else ok false
 
 /-- [kit_core::core::engine::edit::{kit_core::core::engine::Engine}::left_name]:
-    Source: 'ui/kit-core/src/core/engine/edit.rs', lines 241:4-246:5 -/
+    Source: 'ui/kit-core/src/core/engine/edit.rs', lines 259:4-264:5 -/
 def core.engine.edit.Engine.left_name
   (self : core.engine.Engine) : Result (Option core.ids.Label) := do
   let o ← core.engine.edit.Engine.left_word self
@@ -12658,7 +12807,7 @@ def core.field.Zone.Insts.CoreMarkerCopy : core.marker.Copy core.field.Zone
 }
 
 /-- [kit_core::core::engine::edit::{kit_core::core::engine::Engine}::flip]:
-    Source: 'ui/kit-core/src/core/engine/edit.rs', lines 249:4-270:5 -/
+    Source: 'ui/kit-core/src/core/engine/edit.rs', lines 267:4-288:5 -/
 def core.engine.edit.Engine.flip
   (self : core.engine.Engine) (place : Std.Usize) :
   Result core.engine.Engine
@@ -12711,7 +12860,7 @@ def core.engine.edit.Engine.flip
   else ok self
 
 /-- [kit_core::core::engine::edit::{kit_core::core::engine::Engine}::queued_for]:
-    Source: 'ui/kit-core/src/core/engine/edit.rs', lines 363:4-369:5 -/
+    Source: 'ui/kit-core/src/core/engine/edit.rs', lines 381:4-387:5 -/
 def core.engine.edit.Engine.queued_for
   (self : core.engine.Engine) : Result Std.U64 := do
   if self.panel.single
@@ -12724,7 +12873,7 @@ def core.engine.edit.Engine.queued_for
 @[global_simps, irreducible] def core.engine.SAVE_MS : Std.U64 := 450#u64
 
 /-- [kit_core::core::engine::edit::put_on_its_way]:
-    Source: 'ui/kit-core/src/core/engine/edit.rs', lines 684:0-692:1 -/
+    Source: 'ui/kit-core/src/core/engine/edit.rs', lines 742:0-750:1 -/
 def core.engine.edit.put_on_its_way
   (busy : alloc.vec.Vec core.memory.OnItsWay) (place : Option Std.Usize)
   (entry : core.memory.OnItsWay) :
@@ -12760,7 +12909,7 @@ def core.field.Control.is_note (self : core.field.Control) : Result Bool := do
   | core.field.Control.Own _ _ _ _ _ => ok false
 
 /-- [kit_core::core::engine::edit::says_saved]:
-    Source: 'ui/kit-core/src/core/engine/edit.rs', lines 667:0-680:1 -/
+    Source: 'ui/kit-core/src/core/engine/edit.rs', lines 725:0-738:1 -/
 def core.engine.edit.says_saved
   (f : core.field.Field) (after : Option core.ids.Label) :
   Result core.say.Say
@@ -12775,74 +12924,75 @@ def core.engine.edit.says_saved
          ok (core.say.Say.Became after f.name s)
 
 /-- [kit_core::core::engine::edit::{kit_core::core::engine::Engine}::saved]:
-    Source: 'ui/kit-core/src/core/engine/edit.rs', lines 372:4-410:5 -/
+    Source: 'ui/kit-core/src/core/engine/edit.rs', lines 390:4-429:5 -/
 def core.engine.edit.Engine.saved
   (self : core.engine.Engine) (id : core.ids.FieldId) (place : Std.Usize)
   (state : core.ids.StateId) (drawing : Std.U32) :
   Result core.engine.Engine
   := do
-  let b ← core.engine.focus.Engine.in_settings self
-  let self1 ←
+  let self1 ← core.engine.edit.Engine.forget_sent self place
+  let b ← core.engine.focus.Engine.in_settings self1
+  let self2 ←
     if b
     then
-      if self.panel.hides
+      if self1.panel.hides
       then
         do
-        let (_, self2) ← core.engine.search.Engine.sift self true
-        ok self2
-      else ok self
-    else ok self
+        let (_, self3) ← core.engine.search.Engine.sift self1 true
+        ok self3
+      else ok self1
+    else ok self1
   let b1 ←
     core.cmp.PartialEq.ne.trait_default
-      core.ids.StateId.Insts.CoreCmpPartialEqStateId state self1.state
+      core.ids.StateId.Insts.CoreCmpPartialEqStateId state self2.state
   if b1
-  then ok self1
+  then ok self2
   else
-    if drawing != self1.drawing
-    then ok self1
+    if drawing != self2.drawing
+    then ok self2
     else
-      let s := alloc.vec.Vec.deref self1.view.fields
+      let s := alloc.vec.Vec.deref self2.view.fields
       let o ←
         core.slice.Slice.get (core.slice.index.SliceIndexUsizeSlice
           core.field.Field) s place
       match o with
-      | none => ok self1
+      | none => ok self2
       | some f =>
         let b2 ←
           core.cmp.PartialEq.ne.trait_default
             core.ids.FieldId.Insts.CoreCmpPartialEqFieldId f.id id
         if b2
-        then ok self1
+        then ok self2
         else
           if f.acts
-          then ok self1
+          then ok self2
           else
             if f.view_only
-            then ok self1
+            then ok self2
             else
               let b3 ←
                 core.field.Zone.Insts.CoreCmpPartialEqZone.eq f.zone
                   core.field.Zone.Question
               if b3
-              then ok self1
+              then ok self2
               else
-                let after ← core.engine.edit.Engine.left_name self1
+                let after ← core.engine.edit.Engine.left_name self2
                 let «says» ← core.engine.edit.says_saved f after
-                let owner ← core.engine.focus.Engine.owner self1
-                let queued ← core.engine.edit.Engine.queued_for self1
+                let owner ← core.engine.focus.Engine.owner self2
+                let queued ← core.engine.edit.Engine.queued_for self2
                 let queued_until ←
-                  lift (core.num.U64.saturating_add self1.now queued)
+                  lift (core.num.U64.saturating_add self2.now queued)
                 let «until» ←
                   lift (core.num.U64.saturating_add queued_until
                     core.engine.SAVE_MS)
                 let i ←
-                  lift (core.num.U64.saturating_add self1.memory.saves 1#u64)
+                  lift (core.num.U64.saturating_add self2.memory.saves 1#u64)
                 let «at» ←
                   core.memory.Memory.busy_place
-                    { self1.memory with free_at := «until», saves := i }
+                    { self2.memory with free_at := «until», saves := i }
                     owner id
                 let v ←
-                  core.engine.edit.put_on_its_way self1.memory.busy «at»
+                  core.engine.edit.put_on_its_way self2.memory.busy «at»
                     {
                       owner,
                       field := id,
@@ -12854,7 +13004,7 @@ def core.engine.edit.Engine.saved
                       number := i
                     }
                 let (s1, deref_mut_back) ←
-                  lift (alloc.vec.Vec.deref_mut self1.view.fields)
+                  lift (alloc.vec.Vec.deref_mut self2.view.fields)
                 let (o1, get_mut_back) ←
                   core.slice.Slice.get_mut
                     (core.slice.index.SliceIndexUsizeSlice core.field.Field) s1
@@ -12865,12 +13015,12 @@ def core.engine.edit.Engine.saved
                   let v1 := deref_mut_back s2
                   ok
                     {
-                      self1
+                      self2
                         with
-                        view := { self1.view with fields := v1 },
+                        view := { self2.view with fields := v1 },
                         memory :=
                           {
-                            self1.memory
+                            self2.memory
                               with
                               busy := v, free_at := «until», saves := i
                           }
@@ -12882,12 +13032,12 @@ def core.engine.edit.Engine.saved
                   let v1 := deref_mut_back s2
                   ok
                     {
-                      self1
+                      self2
                         with
-                        view := { self1.view with fields := v1 },
+                        view := { self2.view with fields := v1 },
                         memory :=
                           {
-                            self1.memory
+                            self2.memory
                               with
                               busy := v, free_at := «until», saves := i
                           }
@@ -12913,15 +13063,17 @@ def core.engine.focus.Engine.step_loop.body
   (p : core.view.Panel) (si : core.ids.StateId) (v : core.view.View)
   (i : Std.U32) (b : Bool) (o : Option core.ids.RowId) (f : core.engine.Focus)
   (o1 : Option Std.Usize) (o2 : Option core.engine.Edit)
-  (v1 : alloc.vec.Vec Std.U32) (s : core.text.Selection)
-  (o3 : Option ((alloc.vec.Vec Std.U32) × core.text.Selection))
-  (m : core.memory.Memory) (o4 : Option core.ids.StateId)
-  (o5 : Option core.say.Word) (o6 : Option core.say.Left) (i1 : Std.U32)
-  (o7 : Option (core.say.Say × core.say.Tone)) (b1 : Bool)
-  (o8 : Option core.view.Service) (o9 : Option (core.say.Say × core.say.Tone))
-  (o10 : Option core.memory.Behind) (o11 : Option core.memory.Carried)
-  (o12 : Option core.engine.Gesture) (i2 : Std.U64) (i3 : Std.U64)
-  (o13 : Option Std.U64) (o14 : Option core.engine.Counting) (i4 : Std.U64)
+  (o3 : Option core.engine.Sent) (v1 : alloc.vec.Vec Std.U32)
+  (s : core.text.Selection)
+  (o4 : Option ((alloc.vec.Vec Std.U32) × core.text.Selection))
+  (m : core.memory.Memory) (o5 : Option core.ids.StateId)
+  (o6 : Option core.say.Word) (o7 : Option core.say.Left) (i1 : Std.U32)
+  (o8 : Option (core.say.Say × core.say.Tone)) (b1 : Bool)
+  (o9 : Option core.view.Service)
+  (o10 : Option (core.say.Say × core.say.Tone))
+  (o11 : Option core.memory.Behind) (o12 : Option core.memory.Carried)
+  (o13 : Option core.engine.Gesture) (i2 : Std.U64) (i3 : Std.U64)
+  (o14 : Option Std.U64) (o15 : Option core.engine.Counting) (i4 : Std.U64)
   (t : core.engine.stack.Todo) (t1 : core.engine.stack.Todo)
   (v2 : alloc.vec.Vec core.input.Effect) (forward : Bool)
   (stops : alloc.vec.Vec Std.Usize) (now : Option Std.Usize)
@@ -12934,8 +13086,8 @@ def core.engine.focus.Engine.step_loop.body
     let i6 := alloc.vec.Vec.len stops
     let next ← core.plain.around now i6 forward
     let s1 := alloc.vec.Vec.deref stops
-    let o15 ← core.plain.at core.marker.CopyUsize s1 next
-    match o15 with
+    let o16 ← core.plain.at core.marker.CopyUsize s1 next
+    match o16 with
     | none =>
       let tries1 ← lift (core.num.Usize.saturating_add tries 1#usize)
       ok (cont (some next, tries1))
@@ -12952,25 +13104,26 @@ def core.engine.focus.Engine.step_loop.body
             focus := f,
             field := o1,
             edit := o2,
+            sent := o3,
             search_text := v1,
             search_chosen := s,
-            search_before := o3,
+            search_before := o4,
             memory := m,
-            back := o4,
-            word := o5,
-            just_left := o6,
+            back := o5,
+            word := o6,
+            just_left := o7,
             words := i1,
-            pointed := o7,
+            pointed := o8,
             lent := b1,
-            laid := o8,
-            later := o9,
-            behind := o10,
-            in_hand := o11,
-            gesture := o12,
+            laid := o9,
+            later := o10,
+            behind := o11,
+            in_hand := o12,
+            gesture := o13,
             spent_until := i2,
             calm_until := i3,
-            alt_since := o13,
-            counting := o14,
+            alt_since := o14,
+            counting := o15,
             now := i4,
             todo := t,
             after := t1,
@@ -12981,11 +13134,11 @@ def core.engine.focus.Engine.step_loop.body
         let b3 ←
           core.plain.is core.cmp.PartialEqUsize core.marker.CopyUsize o1 place
         if b3
-        then ok (done o15)
+        then ok (done o16)
         else
           let tries1 ← lift (core.num.Usize.saturating_add tries 1#usize)
           ok (cont (some next, tries1))
-      else ok (done o15)
+      else ok (done o16)
   else ok (done none)
 
 /-- [kit_core::core::engine::focus::{kit_core::core::engine::Engine}::step]: loop 0:
@@ -12996,15 +13149,17 @@ def core.engine.focus.Engine.step_loop
   (p : core.view.Panel) (si : core.ids.StateId) (v : core.view.View)
   (i : Std.U32) (b : Bool) (o : Option core.ids.RowId) (f : core.engine.Focus)
   (o1 : Option Std.Usize) (o2 : Option core.engine.Edit)
-  (v1 : alloc.vec.Vec Std.U32) (s : core.text.Selection)
-  (o3 : Option ((alloc.vec.Vec Std.U32) × core.text.Selection))
-  (m : core.memory.Memory) (o4 : Option core.ids.StateId)
-  (o5 : Option core.say.Word) (o6 : Option core.say.Left) (i1 : Std.U32)
-  (o7 : Option (core.say.Say × core.say.Tone)) (b1 : Bool)
-  (o8 : Option core.view.Service) (o9 : Option (core.say.Say × core.say.Tone))
-  (o10 : Option core.memory.Behind) (o11 : Option core.memory.Carried)
-  (o12 : Option core.engine.Gesture) (i2 : Std.U64) (i3 : Std.U64)
-  (o13 : Option Std.U64) (o14 : Option core.engine.Counting) (i4 : Std.U64)
+  (o3 : Option core.engine.Sent) (v1 : alloc.vec.Vec Std.U32)
+  (s : core.text.Selection)
+  (o4 : Option ((alloc.vec.Vec Std.U32) × core.text.Selection))
+  (m : core.memory.Memory) (o5 : Option core.ids.StateId)
+  (o6 : Option core.say.Word) (o7 : Option core.say.Left) (i1 : Std.U32)
+  (o8 : Option (core.say.Say × core.say.Tone)) (b1 : Bool)
+  (o9 : Option core.view.Service)
+  (o10 : Option (core.say.Say × core.say.Tone))
+  (o11 : Option core.memory.Behind) (o12 : Option core.memory.Carried)
+  (o13 : Option core.engine.Gesture) (i2 : Std.U64) (i3 : Std.U64)
+  (o14 : Option Std.U64) (o15 : Option core.engine.Counting) (i4 : Std.U64)
   (t : core.engine.stack.Todo) (t1 : core.engine.stack.Todo)
   (v2 : alloc.vec.Vec core.input.Effect) (forward : Bool)
   (stops : alloc.vec.Vec Std.Usize) (now : Option Std.Usize)
@@ -13013,8 +13168,8 @@ def core.engine.focus.Engine.step_loop
   := do
   loop
     (fun (now1, tries1) => core.engine.focus.Engine.step_loop.body p si v i b o
-      f o1 o2 v1 s o3 m o4 o5 o6 i1 o7 b1 o8 o9 o10 o11 o12 i2 i3 o13 o14 i4 t
-      t1 v2 forward stops now1 tries1)
+      f o1 o2 o3 v1 s o4 m o5 o6 o7 i1 o8 b1 o9 o10 o11 o12 o13 i2 i3 o14 o15
+      i4 t t1 v2 forward stops now1 tries1)
     (now, tries)
 
 /-- [kit_core::core::engine::focus::{kit_core::core::engine::Engine}::step]:
@@ -13034,15 +13189,31 @@ def core.engine.focus.Engine.step
       let now1 ← core.plain.place_in s place
       ok (self.field, now1)
   core.engine.focus.Engine.step_loop self.panel self.state self.view
-    self.drawing self.shut self.selected self.focus o self.edit
+    self.drawing self.shut self.selected self.focus o self.edit self.sent
     self.search_text self.search_chosen self.search_before self.memory
     self.back self.word self.just_left self.words self.pointed self.lent
     self.laid self.later self.behind self.in_hand self.gesture self.spent_until
     self.calm_until self.alt_since self.counting self.now self.todo self.after
     self.out forward stops now 0#usize
 
+/-- [kit_core::core::engine::edit::{kit_core::core::engine::Engine}::is_refused]:
+    Source: 'ui/kit-core/src/core/engine/edit.rs', lines 449:4-454:5 -/
+def core.engine.edit.Engine.is_refused
+  (self : core.engine.Engine) (place : Std.Usize) : Result Bool := do
+  let s := alloc.vec.Vec.deref self.view.fields
+  let o ←
+    core.slice.Slice.get (core.slice.index.SliceIndexUsizeSlice
+      core.field.Field) s place
+  match o with
+  | none => ok false
+  | some f =>
+    let b := core.option.Option.is_some f.good
+    if b
+    then core.field.Field.is_invalid f
+    else ok false
+
 /-- [kit_core::core::engine::edit::{kit_core::core::engine::Engine}::next_field]:
-    Source: 'ui/kit-core/src/core/engine/edit.rs', lines 413:4-423:5 -/
+    Source: 'ui/kit-core/src/core/engine/edit.rs', lines 433:4-446:5 -/
 def core.engine.edit.Engine.next_field
   (self : core.engine.Engine) («from» : Std.Usize) (drawing : Std.U32)
   (forward : Bool) :
@@ -13056,20 +13227,41 @@ def core.engine.edit.Engine.next_field
     if b1
     then ok self
     else
-      let o ← core.engine.focus.Engine.step self forward
-      match o with
-      | none => ok self
-      | some next =>
-        if next != «from»
-        then
-          let (_, self1) ← core.engine.edit.Engine.enter self next
-          ok self1
+      if drawing = self.drawing
+      then
+        let b2 ← core.engine.edit.Engine.is_refused self «from»
+        if b2
+        then ok self
         else
-          if drawing != self.drawing
+          let o ← core.engine.focus.Engine.step self forward
+          match o with
+          | none => ok self
+          | some next =>
+            if next != «from»
+            then
+              let (_, self1) ← core.engine.edit.Engine.enter self next
+              ok self1
+            else
+              if drawing != self.drawing
+              then
+                let (_, self1) ← core.engine.edit.Engine.enter self next
+                ok self1
+              else ok self
+      else
+        let o ← core.engine.focus.Engine.step self forward
+        match o with
+        | none => ok self
+        | some next =>
+          if next != «from»
           then
             let (_, self1) ← core.engine.edit.Engine.enter self next
             ok self1
-          else ok self
+          else
+            if drawing != self.drawing
+            then
+              let (_, self1) ← core.engine.edit.Engine.enter self next
+              ok self1
+            else ok self
 
 /-- [kit_core::core::plain::times]:
     Source: 'ui/kit-core/src/core/plain.rs', lines 52:0-63:1
@@ -14068,7 +14260,7 @@ def core.field.Control.key
     ok (core.field.Took.Nothing, self, fresh)
 
 /-- [kit_core::core::engine::edit::{kit_core::core::engine::Engine}::edit_key]:
-    Source: 'ui/kit-core/src/core/engine/edit.rs', lines 426:4-444:5 -/
+    Source: 'ui/kit-core/src/core/engine/edit.rs', lines 457:4-475:5 -/
 def core.engine.edit.Engine.edit_key
   (self : core.engine.Engine) (place : Std.Usize) (key : core.field.FieldKey)
   (shift : Bool) :
@@ -14106,7 +14298,7 @@ def core.engine.edit.Engine.edit_key
       ok (false, { self with view := { self.view with fields := v } })
 
 /-- [kit_core::core::engine::edit::{kit_core::core::engine::Engine}::typed]:
-    Source: 'ui/kit-core/src/core/engine/edit.rs', lines 447:4-465:5 -/
+    Source: 'ui/kit-core/src/core/engine/edit.rs', lines 478:4-496:5 -/
 def core.engine.edit.Engine.typed
   (self : core.engine.Engine) (new : alloc.vec.Vec Std.U32)
   («at» : core.text.Selection) :
@@ -14187,7 +14379,7 @@ def core.engine.edit.Engine.typed
             ok { self with view := { self.view with fields := v } }
 
 /-- [kit_core::core::engine::edit::{kit_core::core::engine::Engine}::caret_moved]:
-    Source: 'ui/kit-core/src/core/engine/edit.rs', lines 468:4-484:5 -/
+    Source: 'ui/kit-core/src/core/engine/edit.rs', lines 499:4-515:5 -/
 def core.engine.edit.Engine.caret_moved
   (self : core.engine.Engine) («at» : core.text.Selection) :
   Result core.engine.Engine
@@ -15381,27 +15573,27 @@ def core.engine.hand.Engine.drag_move
     if g.dead
     then ok self
     else
-      let s := alloc.vec.Vec.deref self.view.fields
-      let o ←
-        core.slice.Slice.get (core.slice.index.SliceIndexUsizeSlice
-          core.field.Field) s g.field
-      match o with
-      | none => ok self
-      | some f =>
-        if g.own
+      let b := core.option.Option.is_none self.edit
+      if b
+      then ok self
+      else
+        let b1 ←
+          core.plain.is core.cmp.PartialEqUsize core.marker.CopyUsize
+            self.field g.field
+        if b1
         then
-          core.engine.Engine.tell self (core.input.Effect.Dragged f.id grip
-            false)
-        else
-          let b := core.option.Option.is_none self.edit
-          if b
-          then ok self
-          else
-            let b1 ←
-              core.plain.is core.cmp.PartialEqUsize core.marker.CopyUsize
-                self.field g.field
-            if b1
+          let s := alloc.vec.Vec.deref self.view.fields
+          let o ←
+            core.slice.Slice.get (core.slice.index.SliceIndexUsizeSlice
+              core.field.Field) s g.field
+          match o with
+          | none => ok self
+          | some f =>
+            if g.own
             then
+              core.engine.Engine.tell self (core.input.Effect.Dragged 
+                f.id grip false)
+            else
               let o1 ←
                 core.engine.hand.under_the_hand f.control g.end grip.point
               match o1 with
@@ -15428,7 +15620,7 @@ def core.engine.hand.Engine.drag_move
                       core.engine.edit.Engine.put self2 g.field before
                   else core.engine.edit.Engine.put self2 g.field new
                 else core.engine.edit.Engine.put self1 g.field new
-            else ok self
+        else ok self
 
 /-- [kit_core::core::engine::hand::{kit_core::core::engine::Engine}::drag_start]:
     Source: 'ui/kit-core/src/core/engine/hand.rs', lines 203:4-235:5 -/
@@ -17514,14 +17706,14 @@ impl_def core.engine.Focus.Insts.CoreCmpEq : core.cmp.Eq core.engine.Focus := {
 }
 
 /-- [kit_core::core::engine::{impl core::clone::Clone for kit_core::core::engine::Gesture}::clone]:
-    Source: 'ui/kit-core/src/core/engine/mod.rs', lines 71:9-71:14
+    Source: 'ui/kit-core/src/core/engine/mod.rs', lines 80:9-80:14
     Visibility: public -/
 def core.engine.Gesture.Insts.CoreCloneClone.clone
   (self : core.engine.Gesture) : Result core.engine.Gesture := do
   ok self
 
 /-- Trait implementation: [kit_core::core::engine::{impl core::clone::Clone for kit_core::core::engine::Gesture}]
-    Source: 'ui/kit-core/src/core/engine/mod.rs', lines 71:9-71:14 -/
+    Source: 'ui/kit-core/src/core/engine/mod.rs', lines 80:9-80:14 -/
 @[reducible]
 def core.engine.Gesture.Insts.CoreCloneClone : core.clone.Clone
   core.engine.Gesture := {
@@ -17529,7 +17721,7 @@ def core.engine.Gesture.Insts.CoreCloneClone : core.clone.Clone
 }
 
 /-- Trait implementation: [kit_core::core::engine::{impl core::marker::Copy for kit_core::core::engine::Gesture}]
-    Source: 'ui/kit-core/src/core/engine/mod.rs', lines 71:16-71:20 -/
+    Source: 'ui/kit-core/src/core/engine/mod.rs', lines 80:16-80:20 -/
 @[reducible]
 def core.engine.Gesture.Insts.CoreMarkerCopy : core.marker.Copy
   core.engine.Gesture := {
@@ -17537,14 +17729,14 @@ def core.engine.Gesture.Insts.CoreMarkerCopy : core.marker.Copy
 }
 
 /-- [kit_core::core::engine::{impl core::clone::Clone for kit_core::core::engine::Counting}::clone]:
-    Source: 'ui/kit-core/src/core/engine/mod.rs', lines 89:9-89:14
+    Source: 'ui/kit-core/src/core/engine/mod.rs', lines 98:9-98:14
     Visibility: public -/
 def core.engine.Counting.Insts.CoreCloneClone.clone
   (self : core.engine.Counting) : Result core.engine.Counting := do
   ok self
 
 /-- Trait implementation: [kit_core::core::engine::{impl core::clone::Clone for kit_core::core::engine::Counting}]
-    Source: 'ui/kit-core/src/core/engine/mod.rs', lines 89:9-89:14 -/
+    Source: 'ui/kit-core/src/core/engine/mod.rs', lines 98:9-98:14 -/
 @[reducible]
 def core.engine.Counting.Insts.CoreCloneClone : core.clone.Clone
   core.engine.Counting := {
@@ -17552,7 +17744,7 @@ def core.engine.Counting.Insts.CoreCloneClone : core.clone.Clone
 }
 
 /-- Trait implementation: [kit_core::core::engine::{impl core::marker::Copy for kit_core::core::engine::Counting}]
-    Source: 'ui/kit-core/src/core/engine/mod.rs', lines 89:16-89:20 -/
+    Source: 'ui/kit-core/src/core/engine/mod.rs', lines 98:16-98:20 -/
 @[reducible]
 def core.engine.Counting.Insts.CoreMarkerCopy : core.marker.Copy
   core.engine.Counting := {
@@ -17569,7 +17761,7 @@ inductive core.input.Awaits where
 | Answer : core.input.Awaits
 
 /-- [kit_core::core::engine::Outcome]
-    Source: 'ui/kit-core/src/core/engine/mod.rs', lines 535:0-542:1
+    Source: 'ui/kit-core/src/core/engine/mod.rs', lines 567:0-574:1
     Visibility: public -/
 structure core.engine.Outcome where
   effects : alloc.vec.Vec core.input.Effect
@@ -17577,7 +17769,7 @@ structure core.engine.Outcome where
   awaits : core.input.Awaits
 
 /-- [kit_core::core::engine::blank]:
-    Source: 'ui/kit-core/src/core/engine/mod.rs', lines 545:0-580:1 -/
+    Source: 'ui/kit-core/src/core/engine/mod.rs', lines 577:0-612:1 -/
 def core.engine.blank : Result core.view.View := do
   ok
     {
@@ -17615,7 +17807,7 @@ def core.engine.stack.Todo.new : Result core.engine.stack.Todo := do
   ok { slots := (alloc.vec.Vec.new core.engine.Then), count := 0#usize }
 
 /-- [kit_core::core::engine::{kit_core::core::engine::Engine}::new]:
-    Source: 'ui/kit-core/src/core/engine/mod.rs', lines 585:4-623:5
+    Source: 'ui/kit-core/src/core/engine/mod.rs', lines 617:4-656:5
     Visibility: public -/
 def core.engine.Engine.new
   (panel : core.view.Panel) : Result core.engine.Engine := do
@@ -17638,6 +17830,7 @@ def core.engine.Engine.new
       focus := core.engine.Focus.List,
       field := none,
       edit := none,
+      sent := none,
       search_text := (alloc.vec.Vec.new Std.U32),
       search_chosen := s,
       search_before := none,
@@ -17954,7 +18147,7 @@ def core.engine.search.Engine.reselect
   else ok self
 
 /-- [kit_core::core::engine::{kit_core::core::engine::Engine}::then]:
-    Source: 'ui/kit-core/src/core/engine/mod.rs', lines 823:4-878:5 -/
+    Source: 'ui/kit-core/src/core/engine/mod.rs', lines 856:4-911:5 -/
 def core.engine.Engine.then
   (self : core.engine.Engine) («then» : core.engine.Then) :
   Result core.engine.Engine
@@ -18008,7 +18201,7 @@ def core.engine.Engine.then
     core.engine.search.Engine.reselect self «to»
 
 /-- [kit_core::core::engine::{kit_core::core::engine::Engine}::go_one_step]:
-    Source: 'ui/kit-core/src/core/engine/mod.rs', lines 783:4-804:5 -/
+    Source: 'ui/kit-core/src/core/engine/mod.rs', lines 816:4-837:5 -/
 def core.engine.Engine.go_one_step
   (self : core.engine.Engine) : Result (Bool × core.engine.Engine) := do
   let (o, t) ← core.engine.stack.Todo.pop self.todo
@@ -18109,7 +18302,7 @@ def core.engine.Engine.go_one_step
       ok (true, self1)
 
 /-- [kit_core::core::engine::{kit_core::core::engine::Engine}::go_on]: loop body 0:
-    Source: 'ui/kit-core/src/core/engine/mod.rs', lines 778:8-778:35 -/
+    Source: 'ui/kit-core/src/core/engine/mod.rs', lines 811:8-811:35 -/
 @[rust_loop_body]
 def core.engine.Engine.go_on_loop.body
   (self : core.engine.Engine) :
@@ -18121,7 +18314,7 @@ def core.engine.Engine.go_on_loop.body
   else ok (done self1)
 
 /-- [kit_core::core::engine::{kit_core::core::engine::Engine}::go_on]: loop 0:
-    Source: 'ui/kit-core/src/core/engine/mod.rs', lines 778:8-778:35 -/
+    Source: 'ui/kit-core/src/core/engine/mod.rs', lines 811:8-811:35 -/
 @[rust_loop]
 def core.engine.Engine.go_on_loop
   (self : core.engine.Engine) : Result core.engine.Engine := do
@@ -18130,7 +18323,7 @@ def core.engine.Engine.go_on_loop
     self
 
 /-- [kit_core::core::engine::{kit_core::core::engine::Engine}::go_on]:
-    Source: 'ui/kit-core/src/core/engine/mod.rs', lines 777:4-779:5 -/
+    Source: 'ui/kit-core/src/core/engine/mod.rs', lines 810:4-812:5 -/
 @[reducible]
 def core.engine.Engine.go_on
   (self : core.engine.Engine) : Result core.engine.Engine := do
@@ -18188,7 +18381,7 @@ def core.engine.search.Engine.search_typed
     else ok self
 
 /-- [kit_core::core::engine::{kit_core::core::engine::Engine}::user]:
-    Source: 'ui/kit-core/src/core/engine/mod.rs', lines 745:4-774:5 -/
+    Source: 'ui/kit-core/src/core/engine/mod.rs', lines 778:4-807:5 -/
 def core.engine.Engine.user
   (self : core.engine.Engine) (input : core.input.Input) :
   Result (core.input.Handled × core.engine.Engine)
@@ -18249,7 +18442,7 @@ def core.engine.stack.Todo.next
       core.engine.Then) s i
 
 /-- [kit_core::core::engine::{kit_core::core::engine::Engine}::awaits]:
-    Source: 'ui/kit-core/src/core/engine/mod.rs', lines 736:4-742:5
+    Source: 'ui/kit-core/src/core/engine/mod.rs', lines 769:4-775:5
     Visibility: public -/
 def core.engine.Engine.awaits
   (self : core.engine.Engine) : Result core.input.Awaits := do
@@ -18285,7 +18478,7 @@ def core.engine.Engine.awaits
     | core.engine.Then.Reselect _ => ok core.input.Awaits.Nothing
 
 /-- [kit_core::core::engine::{kit_core::core::engine::Engine}::handle]:
-    Source: 'ui/kit-core/src/core/engine/mod.rs', lines 675:4-723:5
+    Source: 'ui/kit-core/src/core/engine/mod.rs', lines 708:4-756:5
     Visibility: public -/
 def core.engine.Engine.handle
   (self : core.engine.Engine) (now : Std.U64) (input : core.input.Input) :
@@ -18490,55 +18683,55 @@ def core.engine.Engine.handle
   ok ({ effects, handled, awaits := a2 }, { self1 with out := v })
 
 /-- [kit_core::core::engine::{kit_core::core::engine::Engine}::panel]:
-    Source: 'ui/kit-core/src/core/engine/mod.rs', lines 888:4-890:5
+    Source: 'ui/kit-core/src/core/engine/mod.rs', lines 921:4-923:5
     Visibility: public -/
 def core.engine.Engine.impl.panel
   (self : core.engine.Engine) : Result core.view.Panel := do
   ok self.panel
 
 /-- [kit_core::core::engine::{kit_core::core::engine::Engine}::state]:
-    Source: 'ui/kit-core/src/core/engine/mod.rs', lines 893:4-895:5
+    Source: 'ui/kit-core/src/core/engine/mod.rs', lines 926:4-928:5
     Visibility: public -/
 def core.engine.Engine.impl.state
   (self : core.engine.Engine) : Result core.ids.StateId := do
   ok self.state
 
 /-- [kit_core::core::engine::{kit_core::core::engine::Engine}::view]:
-    Source: 'ui/kit-core/src/core/engine/mod.rs', lines 898:4-900:5
+    Source: 'ui/kit-core/src/core/engine/mod.rs', lines 931:4-933:5
     Visibility: public -/
 def core.engine.Engine.impl.view
   (self : core.engine.Engine) : Result core.view.View := do
   ok self.view
 
 /-- [kit_core::core::engine::{kit_core::core::engine::Engine}::is_shut]:
-    Source: 'ui/kit-core/src/core/engine/mod.rs', lines 903:4-905:5
+    Source: 'ui/kit-core/src/core/engine/mod.rs', lines 936:4-938:5
     Visibility: public -/
 def core.engine.Engine.is_shut (self : core.engine.Engine) : Result Bool := do
   ok self.shut
 
 /-- [kit_core::core::engine::{kit_core::core::engine::Engine}::selected]:
-    Source: 'ui/kit-core/src/core/engine/mod.rs', lines 908:4-910:5
+    Source: 'ui/kit-core/src/core/engine/mod.rs', lines 941:4-943:5
     Visibility: public -/
 def core.engine.Engine.impl.selected
   (self : core.engine.Engine) : Result (Option core.ids.RowId) := do
   ok self.selected
 
 /-- [kit_core::core::engine::{kit_core::core::engine::Engine}::focus]:
-    Source: 'ui/kit-core/src/core/engine/mod.rs', lines 913:4-915:5
+    Source: 'ui/kit-core/src/core/engine/mod.rs', lines 946:4-948:5
     Visibility: public -/
 def core.engine.Engine.impl.focus
   (self : core.engine.Engine) : Result core.engine.Focus := do
   ok self.focus
 
 /-- [kit_core::core::engine::{kit_core::core::engine::Engine}::field_place]:
-    Source: 'ui/kit-core/src/core/engine/mod.rs', lines 918:4-920:5
+    Source: 'ui/kit-core/src/core/engine/mod.rs', lines 951:4-953:5
     Visibility: public -/
 def core.engine.Engine.field_place
   (self : core.engine.Engine) : Result (Option Std.Usize) := do
   ok self.field
 
 /-- [kit_core::core::engine::{kit_core::core::engine::Engine}::edit]:
-    Source: 'ui/kit-core/src/core/engine/mod.rs', lines 923:4-928:5
+    Source: 'ui/kit-core/src/core/engine/mod.rs', lines 956:4-961:5
     Visibility: public -/
 def core.engine.Engine.impl.edit
   (self : core.engine.Engine) : Result (Option core.engine.Edit) := do
@@ -18547,7 +18740,7 @@ def core.engine.Engine.impl.edit
   | some _ => ok self.edit
 
 /-- [kit_core::core::engine::{kit_core::core::engine::Engine}::search]:
-    Source: 'ui/kit-core/src/core/engine/mod.rs', lines 931:4-933:5
+    Source: 'ui/kit-core/src/core/engine/mod.rs', lines 964:4-966:5
     Visibility: public -/
 def core.engine.Engine.search
   (self : core.engine.Engine) :
@@ -18556,14 +18749,14 @@ def core.engine.Engine.search
   ok (self.search_text, self.search_chosen)
 
 /-- [kit_core::core::engine::{kit_core::core::engine::Engine}::memory]:
-    Source: 'ui/kit-core/src/core/engine/mod.rs', lines 936:4-938:5
+    Source: 'ui/kit-core/src/core/engine/mod.rs', lines 969:4-971:5
     Visibility: public -/
 def core.engine.Engine.impl.memory
   (self : core.engine.Engine) : Result core.memory.Memory := do
   ok self.memory
 
 /-- [kit_core::core::engine::{kit_core::core::engine::Engine}::message]:
-    Source: 'ui/kit-core/src/core/engine/mod.rs', lines 942:4-947:5
+    Source: 'ui/kit-core/src/core/engine/mod.rs', lines 975:4-980:5
     Visibility: public -/
 def core.engine.Engine.message
   (self : core.engine.Engine) : Result (Option core.say.Word) := do
@@ -18572,7 +18765,7 @@ def core.engine.Engine.message
   | some _ => ok self.word
 
 /-- [kit_core::core::engine::{kit_core::core::engine::Engine}::held_back]:
-    Source: 'ui/kit-core/src/core/engine/mod.rs', lines 950:4-955:5
+    Source: 'ui/kit-core/src/core/engine/mod.rs', lines 983:4-988:5
     Visibility: public -/
 def core.engine.Engine.held_back
   (self : core.engine.Engine) : Result (Option core.say.Say) := do
@@ -18582,7 +18775,7 @@ def core.engine.Engine.held_back
               ok (some say)
 
 /-- [kit_core::core::engine::{kit_core::core::engine::Engine}::seconds_left]:
-    Source: 'ui/kit-core/src/core/engine/mod.rs', lines 958:4-963:5
+    Source: 'ui/kit-core/src/core/engine/mod.rs', lines 991:4-996:5
     Visibility: public -/
 def core.engine.Engine.seconds_left
   (self : core.engine.Engine) : Result (Option Std.U32) := do
@@ -18591,7 +18784,7 @@ def core.engine.Engine.seconds_left
   | some c => ok (some c.left)
 
 /-- [kit_core::core::engine::{kit_core::core::engine::Engine}::waiting_edit]:
-    Source: 'ui/kit-core/src/core/engine/mod.rs', lines 966:4-971:5
+    Source: 'ui/kit-core/src/core/engine/mod.rs', lines 999:4-1004:5
     Visibility: public -/
 def core.engine.Engine.waiting_edit
   (self : core.engine.Engine) : Result (Option core.memory.Carried) := do
@@ -18606,14 +18799,14 @@ def core.engine.Engine.waiting_edit
     else ok none
 
 /-- [kit_core::core::engine::{kit_core::core::engine::Engine}::gesture]:
-    Source: 'ui/kit-core/src/core/engine/mod.rs', lines 974:4-976:5
+    Source: 'ui/kit-core/src/core/engine/mod.rs', lines 1007:4-1009:5
     Visibility: public -/
 def core.engine.Engine.impl.gesture
   (self : core.engine.Engine) : Result (Option core.engine.Gesture) := do
   ok self.gesture
 
 /-- [kit_core::core::engine::{kit_core::core::engine::Engine}::covered]:
-    Source: 'ui/kit-core/src/core/engine/mod.rs', lines 980:4-985:5
+    Source: 'ui/kit-core/src/core/engine/mod.rs', lines 1013:4-1018:5
     Visibility: public -/
 def core.engine.Engine.covered
   (self : core.engine.Engine) : Result (Option core.memory.Carried) := do

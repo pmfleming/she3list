@@ -1,6 +1,6 @@
 # The keyboard and field engine, in plain language
 
-What `kit.js` does, rule by rule, and where each rule comes from. The crate ports these rules, except in the ten places that section 14 names. Names in backticks are functions in `kit/kit.js` unless a document is named; "DESIGN" is `DESIGN.md` and "STATE" is `STATE.md` in the same design folder.
+What `kit.js` does, rule by rule, and where each rule comes from. The crate ports these rules, except in the eleven places that section 14 names. Names in backticks are functions in `kit/kit.js` unless a document is named; "DESIGN" is `DESIGN.md` and "STATE" is `STATE.md` in the same design folder.
 
 Each rule has an identifier. The contracts on the code use the same subject names; `SPECS.md` is their index.
 
@@ -184,6 +184,9 @@ The three-part widths of Calendar and Storage (853 and 1440) are not in the engi
 - **Texts**: the core knows sentences as facts (`Say`) and names as numbers (`Label`). `desk::words` makes English of them. Only a search, the names it is compared with, and the text in a text box are real texts in the core, as lists of code points. The caller folds case and accents before it hands them over.
 - **A setting that hides rows** (`Act::Rows`), and what each row leads to after the record has changed (`Act::Homes`): the panel says so, the engine cannot see the record.
 - **Measuring**: `fit::ways` gives the ways to write a sentence, best first; the caller takes the first that fits.
+- **Giving the effects to the panel**: `desk::drive` and `desk::give`. They are in this crate, but outside the core.
+
+**Where the model ends.** The contracts are proved of `src/core`, one input and one answer at a time. `src/desk` is not in the model. It gives a panel all effects of one call in their order, and carries out what the panel asks for only after the panel has heard them all. So a panel can hear that a value is wrong and that the next field was opened before the first of its answers is carried out. What it then asks for about the first field reaches an engine that is further on, and no contract speaks of that. The engine keeps the two apart where it can: at a wrong value Tab opens nothing.
 
 ## 14. Where the engine departs from `kit.js`
 
