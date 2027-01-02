@@ -162,7 +162,7 @@ cache that went. When there is none left, it gives them up and tries once more.
 |---|---|
 | The disk of the state, of bytes | it is cleaned as ever |
 | The disk of the state, of files (inodes) | the same: what is given up are 8 files |
-| Only the disk of a cache that is on another one | nothing goes from that cache: there has to be a folder beside it, and what is kept is on the other disk |
+| Only the disk of a cache that is on another one | nothing goes from that cache: the folder beside it and the links in that need room there, and what is kept is on the disk of the state |
 | The disk of the state, and the cache is on another one with room | it is cleaned: the folder is there, and the link to it takes what is kept |
 | The disk of the state, from before the daemon started | nothing could be kept, and nothing goes until there is room for three links |
 

@@ -272,14 +272,15 @@ in the old place by then, both stay: `leftovers` of the state names it, waiting 
 is being removed stays, wherever it is then, and so does what is put in its place. What is
 mounted inside a cache, a folder or a single file, also from the same file system, is never
 part of it: nothing of such a cache is taken. Before anything is moved, what it is, whose, and
-where it was is written down in the state directory; what cannot be written down is not moved.
-A full disk is when a person asks for a cleanup, so the daemon keeps room for that there:
+where it was is written down beside it; what cannot be written down is not moved. A full disk
+is when a person asks for a cleanup, so the daemon keeps room for that in the state directory:
 `reserve`, 8 files of 8 KiB, made at its start. When there is no block or no file left, it
 gives them up, goes on, and makes them again as soon as the cleanup has made room. So a full
-disk is cleaned like any other. Nothing is removed there, and the run says why, in two cases:
-when that room was never there, because the disk was full already when the daemon started, or
-is used up and nothing was freed; and when a cache is on another disk which is itself so full
-that no folder can be made beside the cache. As soon as somebody frees a little, both go on.
+disk is cleaned like any other. Nothing is removed, and the run says why, in two cases: when
+that room was never there, because the disk was full already when the daemon started, or is
+used up and nothing was freed; and when a cache is on another disk than the state, and that
+disk is so full that the folder beside the cache, with what is written down in it, finds no
+room. As soon as somebody frees a little there, both go on.
 Directory and lock inodes survive when required:
 Cargo build outputs keep only the lock files at their root (Cargo's three, or
 rustdoc's `.lock` at a doc root) and lock manifests such as `Cargo.lock`; rustc's
