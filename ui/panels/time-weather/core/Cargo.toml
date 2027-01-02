@@ -2,8 +2,7 @@
 name = "time-weather-core"
 version = "0.1.0"
 edition.workspace = true
-# The translator that proves the core is built for this one.
-rust-version = "1.95.0"
+rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 description = "What the Time and weather panel knows and decides: pure state, no user interface"

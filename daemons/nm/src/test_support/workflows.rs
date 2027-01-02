@@ -40,6 +40,19 @@ pub(crate) enum Outcome {
     CancelOnSuccess,
 }
 
+/// What NetworkManager says no with when it is asked to end or to scan.
+#[derive(Debug, zbus::DBusError)]
+#[zbus(prefix = "org.freedesktop.NetworkManager")]
+enum No {
+    #[zbus(error)]
+    ZBus(zbus::Error),
+    ConnectionNotActive(String),
+    #[zbus(name = "Device.NotAllowed")]
+    NotAllowed(String),
+    #[zbus(name = "Device.Failed")]
+    CannotScan(String),
+}
+
 pub(crate) struct State {
     script: VecDeque<Outcome>,
     pub(crate) current: Option<Outcome>,
@@ -62,6 +75,10 @@ pub(crate) struct State {
     /// `Some(true)` ends a requested scan at once, `Some(false)` never. Without it
     /// this NetworkManager cannot scan.
     pub(crate) scans: Option<bool>,
+    /// The Wi-Fi device is not ready.
+    pub(crate) unavailable: bool,
+    /// A connection ends by itself in the moment before it is asked to.
+    pub(crate) ends_by_itself: bool,
     last_scan: i64,
     /// The connection leads to a sign-in page instead of the internet.
     pub(crate) captive: bool,
@@ -74,6 +91,8 @@ pub(crate) struct State {
     pub(crate) unanswered: Option<usize>,
     /// Somebody cancels while a profile that did not connect is taken away again.
     pub(crate) cancelled_on_delete: bool,
+    /// NetworkManager goes away in the same moment.
+    pub(crate) gone_on_delete: bool,
     /// How often the counters of the device are read, in milliseconds. 0 is never.
     pub(crate) refresh_rate: u32,
     /// This user may not change a radio.
@@ -205,6 +224,8 @@ impl FakeNm {
             secret_probes: 0,
             connectivity_checks: 0,
             scans: None,
+            unavailable: false,
+            ends_by_itself: false,
             last_scan: -1,
             captive: false,
             signed_in: false,
@@ -212,6 +233,7 @@ impl FakeNm {
             cancellation: Arc::new(AtomicBool::new(false)),
             unanswered: None,
             cancelled_on_delete: false,
+            gone_on_delete: false,
             refresh_rate: 0,
             denied: false,
             wireless_enabled: true,
@@ -427,9 +449,14 @@ impl Manager {
         &self,
         active: OwnedObjectPath,
         #[zbus(signal_emitter)] emitter: SignalEmitter<'_>,
-    ) {
+    ) -> Result<(), No> {
         {
             let mut state = self.0.lock().unwrap();
+            if state.ends_by_itself {
+                return Err(No::ConnectionNotActive(
+                    "The connection was not active.".into(),
+                ));
+            }
             state.deactivated.push(active.to_string());
             if active.as_str() == ACTIVE2 {
                 state.second = false;
@@ -438,6 +465,7 @@ impl Manager {
             }
         }
         self.active_connections_changed(&emitter).await.unwrap();
+        Ok(())
     }
 }
 
@@ -514,12 +542,18 @@ impl Profile {
             "Agent-owned secrets are not visible through profile GetSecrets".into(),
         ))
     }
-    fn delete(&self) {
-        let mut state = self.0.lock().unwrap();
-        state.deleted += 1;
-        state.settings.clear();
-        if state.cancelled_on_delete {
-            state.cancellation.store(true, Ordering::Release);
+    async fn delete(&self, #[zbus(connection)] bus: &zbus::Connection) {
+        let is_gone = {
+            let mut state = self.0.lock().unwrap();
+            state.deleted += 1;
+            state.settings.clear();
+            if state.cancelled_on_delete {
+                state.cancellation.store(true, Ordering::Release);
+            }
+            state.gone_on_delete
+        };
+        if is_gone {
+            bus.release_name(crate::nm::NM_DEST).await.unwrap();
         }
     }
 }
@@ -548,7 +582,9 @@ impl Device {
     }
     #[zbus(property(emits_changed_signal = "false"))]
     fn state(&self) -> u32 {
-        if matches!(
+        if self.0.lock().unwrap().unavailable {
+            20
+        } else if matches!(
             self.0.lock().unwrap().current,
             Some(Outcome::Connected | Outcome::CancelOnSuccess)
         ) {
@@ -581,13 +617,18 @@ impl Wireless {
         &self,
         _options: HashMap<String, OwnedVariant>,
         #[zbus(signal_emitter)] emitter: SignalEmitter<'_>,
-    ) -> zbus::fdo::Result<()> {
+    ) -> Result<(), No> {
         {
             let mut state = self.0.lock().unwrap();
+            if state.unavailable {
+                return Err(No::NotAllowed(
+                    "Scanning not allowed while unavailable".into(),
+                ));
+            }
             match state.scans {
                 Some(true) => state.last_scan = crate::nm::boottime_ms().unwrap_or(1),
                 Some(false) => {}
-                None => return Err(zbus::fdo::Error::UnknownMethod("RequestScan".into())),
+                None => return Err(No::CannotScan("this one cannot scan".into())),
             }
         }
         self.last_scan_changed(&emitter).await?;
