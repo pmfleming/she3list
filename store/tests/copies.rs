@@ -2421,6 +2421,37 @@ async fn a_database_with_the_same_bytes_keeps_its_log() {
     }
 }
 
+/// A known left-over, not a wish: nobody has been asked anything yet when the same bytes are
+/// put there as a new file, so nobody has noted them, and the store takes that for another
+/// database. Where nothing may be kept, the answer then deletes the log with the last change
+/// that was confirmed. All that is right is that the store says so. Whoever closes this changes
+/// this test and its place in DECISIONS.md.
+#[tokio::test(flavor = "multi_thread")]
+async fn known_left_over_the_same_bytes_as_a_new_file_cost_the_log_where_nothing_is_kept() {
+    let copies = Copies::Never;
+    let root = tempfile::tempdir().unwrap();
+    let main = main_file(root.path());
+    let store = start(root.path(), alpha(copies));
+    let handle = ready(&store, "alpha").await;
+    add(&handle, "alpha", "in the database").await.unwrap();
+    assert!(store.shutdown(SOON).await);
+    killed_with(root.path(), copies, "only in the log").await;
+    put(None, &std::fs::read(&main).unwrap(), &main);
+
+    let store = start(root.path(), alpha(copies));
+    let found = broken(&store, "alpha").await;
+    assert_eq!(found.problem, Problem::ForeignLog);
+    // As the history of the apps answers by itself.
+    let namespace = store.namespace("alpha");
+    namespace.go_on_without_log(found.found_ms).await.unwrap();
+    let rows = bodies(&ready(&store, "alpha").await, "alpha").await;
+    assert_eq!(rows, ["in the database"]);
+    assert_eq!(holding(root.path(), "only in the log"), NOTHING);
+    let health = store.health().files.remove(0);
+    assert!(health.deleted_log && !health.without_log, "{health:?}");
+    assert!(health.foreign_logs.is_empty(), "{health:?}");
+}
+
 /// A log was set aside earlier, and lies beside a database that is damaged today. Who chooses
 /// to delete that one deletes the log with it, and who keeps the one keeps the other.
 #[tokio::test(flavor = "multi_thread")]
