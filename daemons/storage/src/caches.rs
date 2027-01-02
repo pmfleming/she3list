@@ -573,9 +573,10 @@ pub(crate) fn completed_logs(path: &Path) -> bool {
 // good one: then it is enough to take the old one away.
 pub(crate) fn completed_before(path: &Path) -> bool {
     let (old, new) = (path.join(COMPLETED_BEFORE), path.join(COMPLETED));
-    old.is_file()
+    // What is there by these names, and not what a link there leads to.
+    fs::symlink_metadata(&old).is_ok_and(|it| it.is_file())
         && logs(path, &[COMPLETED, COMPLETED_BEFORE]).is_some_and(|logs| logs > 0)
-        && match new.exists() {
+        && match fs::symlink_metadata(&new).is_ok() {
             true => says_complete(&new, completion),
             false => says_complete(&old, completion_before),
         }

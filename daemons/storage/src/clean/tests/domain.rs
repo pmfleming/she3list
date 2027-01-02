@@ -456,6 +456,32 @@ fn logs_that_are_complete_in_the_old_form_stay_and_are_named() {
     assert_eq!((s.candidates.len(), note(&s)), (9, None));
 }
 
+// A link is neither of the two files, wherever it leads, and nothing that has one is named.
+#[test]
+fn logs_with_a_link_in_the_place_of_a_completion_file_are_not_named() {
+    let (_temp, c) = fixture();
+    let logs = c.workspace_roots[0].join("run/logs");
+    let (old, new) = (
+        logs.join(".storage-completed.json"),
+        logs.join(".storage-completed"),
+    );
+    let (away, nowhere) = (c.home.join("away"), c.home.join("nowhere"));
+    fs::create_dir_all(&logs).unwrap();
+    for file in ["build.log", ".storage.lock"] {
+        fs::write(logs.join(file), "log data").unwrap();
+    }
+    fs::write(&old, "{\"schema_version\":1,\"completed_at\":1}").unwrap();
+    let named = || preview(&c).observation_notes.len();
+    assert_eq!(named(), 1);
+    symlink(&nowhere, &new).unwrap();
+    assert_eq!(named(), 0, "a new one that leads nowhere");
+    fs::remove_file(&new).unwrap();
+    fs::rename(&old, &away).unwrap();
+    symlink(&away, &old).unwrap();
+    assert_eq!(named(), 0, "an old one that leads to a good one");
+    assert!(preview(&c).candidates.is_empty());
+}
+
 // Only what the new file in the place of the old one would complete is named as waiting for that.
 #[test]
 fn logs_are_named_as_waiting_only_where_the_new_completion_file_is_all_that_is_missing() {
