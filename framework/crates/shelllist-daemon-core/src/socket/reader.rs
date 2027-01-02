@@ -150,6 +150,42 @@ impl<H: Header> FrameReader<H> {
         }))
     }
 
+    /// How long the body will be that has begun and is not whole yet. `None` between two frames
+    /// and while a body is skipped.
+    #[must_use]
+    pub const fn unfinished(&self) -> Option<usize> {
+        match &self.0 {
+            At::Body { length, .. } => Some(*length),
+            _ => None,
+        }
+    }
+
+    /// How many bytes of a body are still to come, whether it is kept or skipped.
+    #[must_use]
+    pub fn left(&self) -> usize {
+        match &self.0 {
+            At::Body { length, body, .. } => *length - body.bytes().len(),
+            At::Skipping { left } => *left,
+            _ => 0,
+        }
+    }
+
+    /// Drops what there is of that body, and skips the rest: for whoever finds that there is no
+    /// room for it. Gives its header.
+    pub fn skip_unfinished(&mut self) -> Option<H> {
+        let At::Body {
+            header,
+            length,
+            body,
+        } = &self.0
+        else {
+            return None;
+        };
+        let (header, left) = (*header, *length - body.bytes().len());
+        self.0 = At::Skipping { left };
+        Some(header)
+    }
+
     /// The stream has ended. It may do so only between two frames.
     pub const fn finish(&self) -> Result<(), BadFrame> {
         match &self.0 {

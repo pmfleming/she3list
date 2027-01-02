@@ -297,6 +297,27 @@ fn the_limit_is_asked_once_and_counts_exactly() {
 }
 
 #[test]
+fn a_body_that_is_not_whole_yet_can_be_skipped() {
+    let mut reader = FrameReader::new();
+    let stream = [frame(CALL, &[1; 20]), frame(CALL, &[2])].concat();
+    let most = |_: &FromCaller| Some(20);
+    let (first, rest) = stream.split_at(HEADER_BYTES - 1);
+    assert!(drain(&mut reader, first, most).unwrap().is_empty());
+    assert_eq!(
+        (reader.unfinished(), reader.skip_unfinished()),
+        (None, None)
+    );
+    let (second, rest) = rest.split_at(5);
+    assert!(drain(&mut reader, second, most).unwrap().is_empty());
+    assert_eq!((reader.unfinished(), reader.left()), (Some(20), 16));
+    assert_eq!(reader.skip_unfinished(), Some(CALL));
+    assert_eq!((reader.unfinished(), reader.left()), (None, 16));
+    let all = drain(&mut reader, rest, most).unwrap();
+    assert_eq!(all.len(), 1, "{all:?}");
+    assert!(all[0].ends_with("[2]"), "{}", all[0]);
+}
+
+#[test]
 fn a_large_body_comes_through_in_pieces() {
     let large: Vec<u8> = (0..300_000_u32).map(|at| at as u8).collect();
     let stream = frame(CALL, &large);
