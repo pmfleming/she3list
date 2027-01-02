@@ -4,6 +4,7 @@ mod common;
 use common::*;
 use std::{
     collections::BTreeMap,
+    os::unix::fs::FileExt,
     path::{Path, PathBuf},
     time::Duration,
 };
@@ -484,8 +485,13 @@ async fn a_question_is_about_the_contents_it_was_asked_for() {
         let store = Store::start(config, alpha());
         let namespace = store.namespace("alpha");
         let first = broken(&store, "alpha").await;
-        let left = "written into the same file".repeat(1000);
-        std::fs::write(&main, &left).unwrap();
+        // In one step and of the same length. `fs::write` empties the file first, and a look at
+        // that moment asks about an empty file, which is another question.
+        let left = "something new!".repeat(1000);
+        assert_eq!(std::fs::metadata(&main).unwrap().len(), left.len() as u64);
+        let file = std::fs::File::options().write(true).open(&main).unwrap();
+        file.write_all_at(left.as_bytes(), 0).unwrap();
+        drop(file);
         if !quick {
             until("it is looked at", || {
                 namespace.broken().is_some_and(|now| now != first)
