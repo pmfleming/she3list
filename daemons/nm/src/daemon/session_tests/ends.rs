@@ -193,7 +193,9 @@ fn a_reader_that_hangs_misses_events_and_begins_again() -> Result<()> {
             let mut healthy = session.peer().await?;
             let mut health = healthy.watch::<Health>(&()).await?;
             assert_eq!(health.state().await?, HealthNews::Listening);
-            for _ in 0..200 {
+            // More than the 16 that the daemon keeps for a watch, and soon told: after 5 seconds
+            // it would give up the one that hangs.
+            for _ in 0..40 {
                 let change = (120_u32, 60_u32, 7_u32);
                 session
                     .emit(DEVICE, "Device", "StateChanged", &change)
