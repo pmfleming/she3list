@@ -98,6 +98,8 @@ pub enum DeviceOperation {
         wait_for_services: Option<bool>,
     },
     Disconnect,
+    /// Its account key goes from the keyring first. If it has one and the keyring is locked or
+    /// away, it is refused and nothing is changed.
     Remove,
     SetTrusted(bool),
     SetBlocked(bool),

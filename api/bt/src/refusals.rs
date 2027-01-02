@@ -38,13 +38,15 @@ pub enum Trouble {
     /// The keyring has more than one account key for the device, and none is used. Remove the
     /// device and pair it again: that deletes all of them.
     SeveralKeys,
-    /// The keyring is open, and the key of this device in it is locked by itself.
+    /// The keyring is open, and the key of this device in it is locked by itself. So it can be
+    /// neither used nor deleted, and the device cannot be removed.
     KeyLocked,
     /// The daemon knows no public key for this model.
     NoMetadata,
-    /// There is no keyring, and the key has nowhere to go. Nothing was given to the device.
+    /// There is no keyring: a new key has nowhere to go, and one that it has cannot be deleted.
+    /// Nothing was given to the device, and it was not removed.
     KeyringAway,
-    /// The keyring is locked. Nothing was given to the device.
+    /// The same with a keyring that is locked. Open it, and try again.
     KeyringLocked,
 }
 

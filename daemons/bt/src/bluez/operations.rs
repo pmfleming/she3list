@@ -96,7 +96,7 @@ impl Effects for DeviceEffects<'_> {
     }
 
     async fn revoke_credentials(&self) -> Result<()> {
-        // Revoke before BlueZ removal: persistence failure must leave Forget retryable.
+        // First: a device whose key cannot be deleted stays, and nothing has changed then.
         self.backend.keyring.forget(self.key).await
     }
 

@@ -37,6 +37,7 @@ fn key(number: u8) -> AccountKey {
 struct Rig {
     store: Store,
     keyring: Arc<Keyring>,
+    identities: Arc<DeviceIdentityRegistry>,
     changes: broadcast::Receiver<()>,
     watching: tokio::task::JoinHandle<()>,
     bus: Bus,
@@ -45,9 +46,11 @@ struct Rig {
 impl Rig {
     fn new() -> Self {
         let (changed, changes) = broadcast::channel(64);
+        let identities = DeviceIdentityRegistry::in_memory();
         Self {
             store: Store::default(),
-            keyring: Arc::new(Keyring::new(DeviceIdentityRegistry::in_memory(), changed)),
+            keyring: Arc::new(Keyring::new(Arc::clone(&identities), changed)),
+            identities,
             changes,
             watching: tokio::spawn(async {}),
             bus: Bus::new(),
@@ -153,8 +156,7 @@ async fn a_key_is_kept_in_the_keyring_and_nowhere_else() {
 }
 
 /// While it is locked there are no keys, not even the ones that were there, and nothing is
-/// saved or deleted. Its owner opens it, and all goes on. A device that went in the meantime
-/// has no key any more.
+/// saved or deleted. Its owner opens it, and all goes on.
 #[tokio::test]
 async fn a_locked_keyring_is_waited_for() {
     let mut rig = Rig::new();
@@ -172,8 +174,8 @@ async fn a_locked_keyring_is_waited_for() {
     rig.keyring.save("speaker", key(2)).await.unwrap();
     rig.store.lock(&service, true).await;
     rig.is(Seen::Locked).await;
-    rig.keyring.forget("speaker").await.unwrap();
-    assert_eq!(rig.keyring.owed(), 1);
+    let forgotten = rig.keyring.forget("speaker").await;
+    assert_eq!(said(forgotten), Trouble::KeyringLocked);
     assert_eq!(rig.kept_for("speaker"), [bytes(2)]);
 
     let waits = AtomicUsize::new(0);
@@ -191,9 +193,9 @@ async fn a_locked_keyring_is_waited_for() {
     opened.unwrap();
     rig.is(Seen::Open).await;
     assert_eq!(rig.has("lantern"), Some(bytes(1)));
-    assert_eq!(rig.has("speaker"), None);
+    assert_eq!(rig.has("speaker"), Some(bytes(2)));
+    rig.keyring.forget("speaker").await.unwrap();
     assert!(rig.kept_for("speaker").is_empty());
-    assert_eq!(rig.keyring.owed(), 0);
     rig.nobody_was_asked();
 }
 
@@ -297,32 +299,48 @@ async fn a_keyring_comes_and_goes() {
     }
 }
 
-/// A device is forgotten while nobody can say whether it has a key. It goes as soon as the
-/// keyring is there, and is not used in between. Until then it is said that it is owed.
+/// A device and its key go together. Only one that has a key is held up by a keyring that
+/// cannot be asked, and the daemon knows which one that is: from before, or from the search.
 #[tokio::test]
-async fn a_key_that_nobody_knew_of_is_deleted_later() {
+async fn only_a_device_with_a_key_waits_for_the_keyring_to_go() {
     let mut rig = Rig::new();
     rig.store.put(&[SCHEMA, ("device", "lantern")], &bytes(1));
-    rig.store.put(&[SCHEMA, ("device", "speaker")], &bytes(2));
+    let service = rig.serve().await;
     rig.watch().await;
-    rig.keyring.forget("lantern").await.unwrap();
-    assert_eq!(rig.kept_for("lantern"), [bytes(1)]);
-    assert_eq!(rig.keyring.owed(), 1);
-    // The bus goes, and it is owed all the same.
-    rig.watching.abort();
-    rig.keyring.close().await;
-    assert_eq!(rig.keyring.owed(), 1);
-    rig.watch().await;
-    let _service = rig.serve().await;
     rig.is(Seen::Open).await;
-    assert_eq!(rig.keyring.owed(), 0);
-    assert!(rig.kept_for("lantern").is_empty());
-    assert_eq!(rig.has("lantern"), None);
-    assert_eq!(rig.has("speaker"), Some(bytes(2)));
+    service.close().await.unwrap();
+    rig.is(Seen::Away).await;
+    let away = rig.keyring.forget("lantern").await;
+    assert_eq!(said(away), Trouble::KeyringAway);
+    rig.keyring.forget("keyboard").await.unwrap();
+
+    // Some find nothing while they are locked. That is no proof.
+    rig.store.kept().locked = true;
+    rig.store.kept().blind = true;
+    let _service = rig.serve().await;
+    rig.is(Seen::Locked).await;
+    let locked = rig.keyring.forget("lantern").await;
+    assert_eq!(said(locked), Trouble::KeyringLocked);
+    rig.keyring.forget("keyboard").await.unwrap();
+
+    // A daemon that never saw it open finds it all the same.
+    rig.identities.note_key("lantern", false);
+    rig.store.kept().blind = false;
+    let locked = rig.keyring.forget("lantern").await;
+    assert_eq!(said(locked), Trouble::KeyringLocked);
+    rig.keyring.forget("keyboard").await.unwrap();
+    assert_eq!(rig.kept_for("lantern"), [bytes(1)]);
+    rig.nobody_was_asked();
+
+    // What the keyring has lost holds up nobody.
+    rig.identities.note_key("lantern", true);
+    rig.store.kept().items.clear();
+    rig.store.kept().locked = false;
+    rig.keyring.look(false).await;
+    assert!(!rig.identities.has_key("lantern"));
 }
 
-/// Where it would open a window, it is as good as locked. The window does not come, and the
-/// daemon does not ask over and over.
+/// Where it would open a window, it is as good as locked. The window does not come.
 #[tokio::test]
 async fn a_keyring_that_wants_to_ask_first_is_not_let() {
     let mut rig = Rig::new();
@@ -334,17 +352,10 @@ async fn a_keyring_that_wants_to_ask_first_is_not_let() {
     let saved = rig.keyring.save("speaker", key(2)).await;
     assert_eq!(said(saved), Trouble::KeyringLocked);
     assert_eq!(rig.has("speaker"), None);
-    rig.keyring.forget("lantern").await.unwrap();
-    assert_eq!(rig.keyring.owed(), 1);
+    let forgotten = rig.keyring.forget("lantern").await;
+    assert_eq!(said(forgotten), Trouble::KeyringLocked);
     assert_eq!(rig.store.done("Dismiss"), 2);
-    for _ in 0..3 {
-        rig.keyring.look(false).await;
-    }
-    assert_eq!(rig.store.done("Dismiss"), 3);
-    // It is still there, and no one that the device would use or could be given beside it.
-    assert_eq!(rig.has("lantern"), None);
-    let in_the_way = rig.keyring.has_none("lantern");
-    assert_eq!(said(in_the_way), Trouble::KeyLocked);
+    assert_eq!(rig.has("lantern"), Some(bytes(1)));
     rig.nobody_was_asked();
 
     // It has no place for anything: that is as good as none.
@@ -467,31 +478,17 @@ async fn several_keys_or_a_locked_one_are_no_key() {
     rig.keyring.forget("lantern").await.unwrap();
     assert!(rig.kept_for("lantern").is_empty());
     rig.keyring.has_none("lantern").unwrap();
-    // The other one is owed, until it can be deleted.
-    rig.keyring.forget("speaker").await.unwrap();
-    assert_eq!((rig.keyring.owed(), rig.kept_for("speaker").len()), (1, 1));
+    // All of them or none: one that can be deleted stays with the one that cannot.
+    let another = [SCHEMA, ("device", "speaker"), ("more", "d")];
     service.close().await.unwrap();
     rig.is(Seen::Away).await;
-    rig.store.lock_only("device", "speaker", false);
+    rig.store.put(&another, &bytes(6));
     let _service = rig.serve().await;
     rig.is(Seen::Open).await;
-    assert_eq!((rig.keyring.owed(), rig.kept_for("speaker").len()), (0, 0));
-}
-
-/// What cannot be saved as owed is not said to be forgotten.
-#[tokio::test]
-async fn a_deletion_that_cannot_be_remembered_is_refused() {
-    let home = tempfile::tempdir().unwrap();
-    let file = home.path().join("state/device-identities.json");
-    let identities = DeviceIdentityRegistry::load(file.clone()).unwrap();
-    let keyring = Keyring::new(Arc::clone(&identities), broadcast::channel(1).0);
-    std::fs::create_dir_all(&file).unwrap();
-    assert!(keyring.forget("lantern").await.is_err());
-    assert_eq!(keyring.owed(), 0);
-    std::fs::remove_dir(&file).unwrap();
-    keyring.forget("lantern").await.unwrap();
-    assert_eq!(keyring.owed(), 1);
-    // The next daemon knows it, and that is all that it knows.
-    let next = DeviceIdentityRegistry::load(file).unwrap();
-    assert_eq!(Keyring::new(next, broadcast::channel(1).0).owed(), 1);
+    let forgotten = rig.keyring.forget("speaker").await;
+    assert_eq!(said(forgotten), Trouble::KeyLocked);
+    assert_eq!(rig.kept_for("speaker").len(), 2);
+    rig.store.lock_only("device", "speaker", false);
+    rig.keyring.forget("speaker").await.unwrap();
+    assert!(rig.kept_for("speaker").is_empty());
 }

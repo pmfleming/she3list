@@ -35,9 +35,6 @@ pub struct Snapshot {
     /// that is open. Each waits for no longer than the minute after its pairing. While the
     /// keyring is locked, [`OpenKeyring`](crate::bluetooth::OpenKeyring) lets its owner open it.
     pub keys_waiting: usize,
-    /// So many devices were removed while the keyring could not be asked. If it has keys of
-    /// theirs, they are deleted as soon as it can be.
-    pub keys_to_delete: usize,
     pub management: ManagementPolicy,
     pub adapters: Vec<Adapter>,
     pub devices: Vec<Device>,

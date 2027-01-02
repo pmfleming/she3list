@@ -70,7 +70,6 @@ pub(super) async fn build(backend: &BluezBackend) -> Result<Snapshot> {
     snapshot.radio = crate::rfkill::radio_state(switch, snapshot.adapters.len(), powered);
     snapshot.keyring = backend.keyring.seen();
     snapshot.keys_waiting = backend.keyring.waiting();
-    snapshot.keys_to_delete = backend.keyring.owed();
     snapshot.management = backend.management.policy();
     tracing::debug!(
         adapters = snapshot.adapters.len(),

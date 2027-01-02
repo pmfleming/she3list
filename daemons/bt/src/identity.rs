@@ -56,10 +56,10 @@ struct RegistryFile {
     ephemeral: HashMap<String, (String, Instant)>,
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     presentations: HashMap<String, RememberedPresentation>,
-    /// The opaque keys of devices that are gone, and whose account key may still be in the
-    /// keyring. Nothing else is left of them.
+    /// The opaque keys of the devices that have an account key in the keyring, as far as the
+    /// daemon knows. Of the account key itself nothing is here.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
-    owed: BTreeSet<String>,
+    with_account_key: BTreeSet<String>,
 }
 
 /// Stable opaque device identities and remembered presentation metadata.
@@ -196,26 +196,33 @@ impl DeviceIdentityRegistry {
         let known = state.devices.len();
         state.devices.retain(|_, key| key != device_key);
         state.ephemeral.retain(|_, (key, _)| key != device_key);
-        let changed = state.presentations.remove(device_key).is_some();
+        let changed = state.presentations.remove(device_key).is_some()
+            | state.with_account_key.remove(device_key);
         self.persist_if(changed || state.devices.len() != known, &state);
     }
 
-    /// The devices whose account key has to be deleted from the keyring.
-    pub(crate) fn owed(&self) -> BTreeSet<String> {
-        self.state().owed.clone()
+    /// Whether the keyring has an account key of this device, as far as the daemon knows: also
+    /// while the keyring cannot be asked, and also after a restart.
+    pub(crate) fn has_key(&self, device_key: &str) -> bool {
+        self.state().with_account_key.contains(device_key)
     }
 
-    /// From now on, and after [`Self::flush`] also for the next daemon, the account key of this
-    /// device has to be deleted.
-    pub(crate) fn owe(&self, device_key: &str) {
+    /// After [`Self::flush`] the next daemon knows it too.
+    pub(crate) fn note_key(&self, device_key: &str, has_one: bool) {
         let mut state = self.state();
-        let changed = state.owed.insert(device_key.to_owned());
+        let changed = if has_one {
+            state.with_account_key.insert(device_key.to_owned())
+        } else {
+            state.with_account_key.remove(device_key)
+        };
         self.persist_if(changed, &state);
     }
 
-    pub(crate) fn owe_no_more(&self, device_key: &str) {
+    /// The same for all at once, as an open keyring has them.
+    pub(crate) fn note_keys(&self, devices: BTreeSet<String>) {
         let mut state = self.state();
-        let changed = state.owed.remove(device_key);
+        let changed = state.with_account_key != devices;
+        state.with_account_key = devices;
         self.persist_if(changed, &state);
     }
 
@@ -238,7 +245,7 @@ impl DeviceIdentityRegistry {
                 adapters: state.adapters.clone(),
                 devices: state.devices.clone(),
                 presentations: state.presentations.clone(),
-                owed: state.owed.clone(),
+                with_account_key: state.with_account_key.clone(),
                 ephemeral: HashMap::new(),
             });
         }
@@ -473,6 +480,31 @@ mod tests {
         let left = fs::read_to_string(&path).unwrap();
         assert!(!left.contains("AA:BB:CC:DD:EE:FF") && !left.contains(&key));
         assert_ne!(registry.device_key("hci0", address), key);
+    }
+
+    /// An earlier version wrote down whose keys it still had to delete. That is passed over, and
+    /// goes when the file is written again.
+    #[test]
+    fn a_file_with_keys_that_are_owed_is_still_read() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("identities.json");
+        let before = r#"{"version":1,"adapters":{"hci0":"00:11:22:33:44:55"},
+            "devices":{"00:11:22:33:44:55:AA:BB:CC:DD:EE:FF":"device-lantern"},
+            "owed":["device-gone"]}"#;
+        fs::write(&path, before).unwrap();
+        let registry = DeviceIdentityRegistry::load(path.clone()).unwrap();
+        let address = "AA:BB:CC:DD:EE:FF".parse().unwrap();
+        assert_eq!(registry.device_key("hci0", address), "device-lantern");
+        registry.note_key("device-lantern", true);
+        registry.keep("device-lantern").unwrap();
+        let now = fs::read_to_string(&path).unwrap();
+        assert!(!now.contains("owed") && !now.contains("device-gone"));
+        // That a device has a key is known to the next daemon, until the device goes.
+        drop(registry);
+        let registry = DeviceIdentityRegistry::load(path).unwrap();
+        assert!(registry.has_key("device-lantern"));
+        registry.forget_device("device-lantern");
+        assert!(!registry.has_key("device-lantern"));
     }
 
     /// Whoever saves something under a key has it on the disk first.
