@@ -394,6 +394,48 @@ mod tests {
         Ok(())
     }
 
+    /// What another version of the store reads, byte for byte.
+    #[test]
+    fn the_note_has_these_bytes() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let layout = Layout {
+            directory: root.path().to_owned(),
+            only: Some("alpha"),
+            copies: store_logic::recovery::Copies::Never,
+            with_contents: false,
+        };
+        let mut head = [0; HEAD];
+        head[..4].copy_from_slice(&[0x01, 0xab, 0xf0, 0x0f]);
+        head[HEAD - 1] = 0xff;
+        let frame = Frame { at: 4152, head };
+        let digits = "01abf00f00000000000000000000000000000000000000ff";
+        let main = "12 34 56 78 90".parse::<Mark>().ok();
+        assert!(main.is_some(), "the mark of a database");
+        let note = LogNote::open(&layout)?;
+        for (state, main, text) in [
+            (
+                State::Ends(frame),
+                main,
+                format!("log=ends\nframe=4152 {digits}\ndatabase=12 34 56 78 90\n"),
+            ),
+            (State::Begun, None, "log=begun\n".into()),
+            (
+                State::Emptied(Some(frame)),
+                None,
+                format!("log=emptied\nframe=4152 {digits}\n"),
+            ),
+            (State::Emptied(None), None, "log=emptied\n".into()),
+        ] {
+            note.write(Known { state, main }, false)?;
+            let bytes = std::fs::read(layout.written())?;
+            assert_eq!(bytes.len(), 512, "{text}");
+            let (begin, rest) = bytes.split_at(text.len());
+            assert_eq!(begin, text.as_bytes());
+            assert!(rest.iter().all(|byte| *byte == b'\n'), "{text}");
+        }
+        Ok(())
+    }
+
     #[test]
     fn a_frame_is_read_as_it_was_written() {
         let mut head = [0; HEAD];
