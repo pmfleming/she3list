@@ -19,8 +19,10 @@ use crate::{
     shared::{Begun, Command, Job, Next, Shared, Work, Written},
     snapshots::{self, SnapshotRecord},
     turns,
+    written::LogNote,
 };
 use std::{
+    cell::Cell,
     panic::{AssertUnwindSafe, catch_unwind},
     path::PathBuf,
     sync::{Arc, OnceLock, mpsc},
@@ -31,7 +33,7 @@ use store_logic::{
     lifecycle::{self, Event, Refusal, State, Trouble, Waiting},
     log::{Emptying, emptying},
     queue::{AfterBusy, after_busy},
-    recovery::{Copies, Request, Suspicion, deletes, must_leave, suspect},
+    recovery::{Copies, Diagnosis, Request, Suspicion, deletes, must_leave, suspect},
     retention,
 };
 use tokio::sync::oneshot;
@@ -46,6 +48,8 @@ const DYING: Duration = Duration::from_secs(1);
 /// How often the pause between two attempts to open an unclear file doubles.
 /// Each of them reads the whole file.
 const DOUBLINGS: u32 = 5;
+/// The longest time between two looks for logs that were set aside.
+const EXPIRY: Duration = Duration::from_secs(60 * 60);
 
 /// What is said of a file that is no longer the one that was opened.
 const REPLACED: &str = "the database file was deleted or replaced";
@@ -135,6 +139,8 @@ struct Offer {
 struct Question {
     /// The file that it is about, if there is one, and how that looked.
     file: Option<Mark>,
+    /// What exactly is wrong with it.
+    diagnosis: Diagnosis,
     broken: Broken,
 }
 
@@ -157,9 +163,15 @@ pub(crate) struct Writer {
     /// How the database looked when the log was emptied last. In a file of its own
     /// nothing else changes it.
     emptied: Option<Mark>,
+    /// Where the same is written down, and how the log ends.
+    note: Option<LogNote>,
     false_alarms: u32,
+    /// When to look for logs that were set aside and whose time is over.
+    next_expiry: Cell<Instant>,
     /// How long to wait for the owner's lock of a file of its own.
     patience: Duration,
+    /// The store has deleted the log of another database since it opened this one last.
+    deleted_log: Cell<bool>,
 }
 
 impl Writer {
@@ -187,8 +199,11 @@ impl Writer {
             last: None,
             beside: Beside::default(),
             emptied: None,
+            note: None,
             false_alarms: 0,
+            next_expiry: Cell::new(Instant::now()),
             patience: DYING,
+            deleted_log: Cell::new(false),
         }
     }
 
@@ -299,7 +314,7 @@ impl Writer {
         let file = finding.mark;
         let same = self.question.take().filter(|open| {
             open.file == file
-                && open.broken.problem == finding.problem
+                && open.diagnosis == finding.diagnosis
                 && open.broken.snapshot_ms == snapshot_ms
         });
         if same.is_none() {
@@ -307,7 +322,7 @@ impl Writer {
         }
         let broken = Broken {
             found_ms: self.asked_ms,
-            problem: finding.problem,
+            problem: session::problem(finding.diagnosis),
             detail,
             last_write_ms: finding.last_write_ms,
             snapshot_ms,
@@ -320,6 +335,7 @@ impl Writer {
         }
         self.question = Some(Question {
             file,
+            diagnosis: finding.diagnosis,
             broken: broken.clone(),
         });
         shared.put_question(broken.clone(), |request| {
@@ -335,12 +351,37 @@ impl Writer {
         });
         self.tries = self.tries.saturating_add(1);
         let main = shared.layout.main();
-        shared.await_choice(until, || Mark::of(&main) != finding.mark);
+        shared.await_choice(until, || {
+            self.expire();
+            Mark::of(&main) != finding.mark
+        });
         let tried_again =
             shared.inner().asked.as_ref().map(|asked| asked.request) == Some(Request::TryAgain);
         if tried_again || Mark::of(&main) != finding.mark {
             (self.tries, self.false_alarms) = (0, 0);
         }
+    }
+
+    /// Delete the logs that were set aside and whose time is over: at the start, and then
+    /// when that of the next one is, whether the database is open or a question about it.
+    fn expire(&self) {
+        let (now, clock) = (Instant::now(), files::now_ms());
+        if now < self.next_expiry.get() {
+            return;
+        }
+        let found = files::expire_foreign_logs(&self.shared.layout, clock);
+        let (changed, next) = found.unwrap_or_else(|error| {
+            tracing::warn!(%error, "the logs that were set aside cannot be looked at");
+            (false, None)
+        });
+        if changed {
+            // Who shows where they lie looks again.
+            self.shared.changed();
+        }
+        let left = next.map_or(EXPIRY, |until| {
+            Duration::from_millis(u64::try_from(until - clock).unwrap_or_default())
+        });
+        self.next_expiry.set(now + left.min(EXPIRY));
     }
 
     /// When the newest good snapshot was taken, and how many are no use.
@@ -445,16 +486,20 @@ impl Writer {
             None => session::enter(config, &shared.layout)?,
             Some(name) => self.own_file(name)?,
         }
+        self.expire();
         // Without a question, the file was opened for him, and closed again
         // before his namespace could be used. Whatever is wrong with it now, he
         // has seen nothing of it. To look again is still what he wants.
         let asked = self.question.is_some();
-        let request = shared.take_up();
+        let (request, without_log) = shared.take_up().unzip();
         let wish = Wish {
             request: request.filter(|request| asked || *request == Request::TryAgain),
+            without_log: without_log == Some(true),
             about: self.question.as_ref().and_then(|question| question.file),
+            answers: self.question.as_ref().map(|question| question.diagnosis),
             asked,
             distrusted,
+            deleted_log: &self.deleted_log,
         };
         let opened = session::open(config, &shared.layout, wish, || shared.stopping());
         if opened.as_ref().is_err_and(|refused| refused.alarmed) {
@@ -484,7 +529,13 @@ impl Writer {
         // However short the file was closed: what a service remembers, and what
         // it has queued, was about the one before.
         let before = self.last.replace(opened.file);
-        if before.is_some_and(|before| before != opened.file) {
+        let another = before.is_some_and(|before| before != opened.file);
+        {
+            let mut inner = shared.inner();
+            inner.without_log = opened.without_log || (inner.without_log && !another);
+            inner.deleted_log = self.deleted_log.take() || (inner.deleted_log && !another);
+        }
+        if another {
             let detail = "another file has taken the place of the database";
             shared.file_closed(Waiting::Opening, detail);
         }
@@ -507,6 +558,7 @@ impl Writer {
         };
         let file = opened.file;
         (self.beside, self.emptied) = (opened.beside, Mark::of(&shared.layout.main()));
+        self.note = opened.note.take();
         let live = Live::new(opened, config.clone(), shared.layout.clone(), || {
             shared.stopping()
         })?;
@@ -553,7 +605,8 @@ impl Writer {
         if main.is_none_or(|main| main.identity != file) || (gone && main != self.emptied) {
             return;
         }
-        let done = turns::leave_no_log(connection, layout, gone).and_then(|emptied| {
+        let note = self.note.as_ref();
+        let done = turns::leave_no_log(connection, layout, note, gone).and_then(|emptied| {
             if emptied {
                 session::note_emptied(layout, file)?;
             }
@@ -607,6 +660,7 @@ impl Writer {
         let emptied = turns::tidy(
             connection,
             &self.shared.layout,
+            self.note.as_ref(),
             self.shared.config.busy_wait,
         );
         if emptied == Ok(true) {
@@ -657,6 +711,7 @@ impl Writer {
                 Err(error) => Leave::Reopen(error.to_string()),
             });
         }
+        self.expire();
         let limit = self.shared.config.busy_wait;
         let relieved = turns::relieve(connection, &self.shared.layout, limit);
         if let Some(leave) = Self::maintained(relieved) {
@@ -754,7 +809,7 @@ impl Writer {
                 namespaces::prepare(
                     connection,
                     registration,
-                    (&shared.layout, shared.config.busy_wait),
+                    (&shared.layout, self.note.as_ref(), shared.config.busy_wait),
                     deadline,
                 )
             });
@@ -866,6 +921,9 @@ impl Writer {
     /// `COMMIT`, because then it is still certain that nothing is stored. And after
     /// it, because only that makes "stored" true: the change is in the log then, and
     /// whatever takes the place of a file later takes the place of one that had it.
+    ///
+    /// Then it is written down how the log ends, before anybody hears that the change is
+    /// stored (`written`).
     fn transact<T>(
         &self,
         connection: &Connection,
@@ -894,7 +952,7 @@ impl Writer {
                 };
             }
         };
-        let (value, undo) = match body(Instant::now() + limit) {
+        let (value, mut undo) = match body(Instant::now() + limit) {
             Ok(value) => (Some(value), None),
             Err(undo) => (None, Some(undo)),
         };
@@ -909,6 +967,12 @@ impl Writer {
         };
         assert!(!faults.strikes(Fault::Panic), "injected fault: Panic");
         let mut replaced = undo.as_ref().map_or_else(|| self.replaced(), |_| None);
+        let note = self.note.as_ref();
+        if let (None, None, Some(note)) = (&undo, replaced, note)
+            && let Err(error) = note.begins()
+        {
+            undo = Some(EngineError::from(error).into());
+        }
         let mut in_place = true;
         if undo.is_none() && replaced.is_none() {
             let main = self.shared.layout.main();
@@ -924,6 +988,12 @@ impl Writer {
                 engine::run(connection, "COMMIT", &[], None)
                     .and_then(|output| faults.fail(Fault::CommitUnheard).map(|()| output))
             });
+            // An older note says less about the log and nothing that is wrong.
+            if commit == Step::Succeeded
+                && let Some(Err(error)) = note.map(|note| note.ends(connection))
+            {
+                tracing::warn!(%error, "it is not written down how the log ends");
+            }
             replaced = self.replaced();
             in_place = replaced.is_none();
         } else if engine::in_transaction(connection) {

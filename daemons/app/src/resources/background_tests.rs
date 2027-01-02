@@ -148,11 +148,13 @@ async fn windowless_apps_are_discovered_published_and_added_to_history() -> anyh
     assert_eq!(app.runtime.resources.compute.process_count, 2);
     let database = Fixture::new().await;
     let mut history = History::new(Arc::clone(&database.storage));
+    // One reading, so one time: another one would begin where the first ends.
+    let read_ms = now_milliseconds() - 30_000;
     for (id, roots) in snapshot.target_roots() {
         history
             .record(
                 id,
-                now_milliseconds() - 30_000,
+                read_ms,
                 snapshot.interval_seconds(),
                 &snapshot.usage_for_target(id, roots.iter().copied()),
             )

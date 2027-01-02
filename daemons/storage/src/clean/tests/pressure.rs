@@ -20,18 +20,19 @@ fn pressure_rechecks_free_space_between_caches_and_stops_at_the_target() {
             200 * GIB
         })
     };
+    let holder = Owner::assumed(&config);
     let cleanup = Cleanup {
-        config: &config,
+        holder: &holder,
         owners: Owners::All,
         activity: &idle,
         expired: &until_deadline,
         available: &available,
         proc: Path::new("/proc"),
         slice: crate::clean::SLICE,
+        pause: &|| (),
     };
     let cancel = AtomicBool::new(false);
     let pressure = |trigger| {
-        let _operation = state::lock(&config).unwrap();
         let run = cleanup.run(&config.policy, &snapshot, trigger, &cancel, 600, at);
         run.unwrap()
     };
@@ -51,7 +52,6 @@ fn pressure_rechecks_free_space_between_caches_and_stops_at_the_target() {
         available: &unknown,
         ..cleanup
     };
-    let _operation = state::lock(&config).unwrap();
     let run = cleanup.run(
         &config.policy,
         &snapshot,
@@ -84,12 +84,12 @@ fn a_pressure_run_goes_on_past_a_skipped_selection_to_other_cold_caches() {
     // reached once the other two are gone.
     let gone = || order.iter().filter(|m| files(m) == 0).count() as u64;
     let available = |_: &Path| Ok(10 * GIB + 70 * GIB * gone());
+    let holder = Owner::assumed(&config);
     let cleanup = Cleanup {
         available: &available,
         activity: &idle,
-        ..Cleanup::live(&config)
+        ..Cleanup::live(&holder)
     };
-    let _operation = state::lock(&config).unwrap();
     let cancel = AtomicBool::new(false);
     let run = cleanup.run(
         &config.policy,

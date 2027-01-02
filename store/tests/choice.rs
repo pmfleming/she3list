@@ -4,6 +4,7 @@ mod common;
 use common::*;
 use std::{
     collections::BTreeMap,
+    os::unix::fs::FileExt,
     path::{Path, PathBuf},
     time::Duration,
 };
@@ -45,13 +46,8 @@ async fn break_it(root: &Path, wrong: &str, copies: Copies) {
     if copies != Copies::None {
         store.snapshot().await.result.unwrap();
     }
-    let filler: Vec<_> = (0..200)
-        .map(|index| {
-            let text = format!("new {index} {}", "x".repeat(300));
-            store::sql!("INSERT INTO alpha__notes(body) VALUES (?1)", text)
-        })
-        .collect();
-    handle.write(filler).await.unwrap();
+    let filler = (0..200).map(|index| format!("new {index} {}", "x".repeat(300)));
+    add_many(&handle, "alpha", filler).await;
     assert!(store.shutdown(SOON).await);
     if copies == Copies::Damaged {
         damage_file(&snapshots(root, "alpha")[0]).unwrap();
@@ -484,8 +480,13 @@ async fn a_question_is_about_the_contents_it_was_asked_for() {
         let store = Store::start(config, alpha());
         let namespace = store.namespace("alpha");
         let first = broken(&store, "alpha").await;
-        let left = "written into the same file".repeat(1000);
-        std::fs::write(&main, &left).unwrap();
+        // In one step and of the same length. `fs::write` empties the file first, and a look at
+        // that moment asks about an empty file, which is another question.
+        let left = "something new!".repeat(1000);
+        assert_eq!(std::fs::metadata(&main).unwrap().len(), left.len() as u64);
+        let file = std::fs::File::options().write(true).open(&main).unwrap();
+        file.write_all_at(left.as_bytes(), 0).unwrap();
+        drop(file);
         if !quick {
             until("it is looked at", || {
                 namespace.broken().is_some_and(|now| now != first)

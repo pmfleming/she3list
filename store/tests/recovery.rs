@@ -7,7 +7,7 @@ use std::{
     time::Duration,
 };
 use store::{
-    Files, Overflow, Problem, Request, Store, Unavailable, Waiting, Why, WriteError, sql,
+    Files, NotDone, Overflow, Problem, Request, Store, Unavailable, Waiting, Why, WriteError, sql,
     testing::{Fault, Faults, damage_file},
 };
 
@@ -838,7 +838,17 @@ async fn a_change_whose_file_is_replaced_during_the_commit_is_uncertain() {
         let namespace = store.namespace("alpha");
         let why = namespace.ready().err().map(|error| error.why);
         assert_eq!(why, Some(Why::Fenced));
-        broken(&store, "alpha").await;
+        // The log of the first file lies beside the other one. What that is worth by itself is
+        // seen only without that log, and is another question.
+        let found = broken(&store, "alpha").await;
+        assert_eq!(found.problem, Problem::ForeignLog, "{}", found.detail);
+        let answered = answer(&store, "alpha", found.found_ms, Request::StartEmpty).await;
+        assert!(
+            matches!(answered, Err(NotDone::StillBroken(_))),
+            "{answered:?}"
+        );
+        let found = broken(&store, "alpha").await;
+        assert_eq!(found.problem, Problem::Damaged, "{}", found.detail);
         assert_eq!(std::fs::read(&main).unwrap(), garbage);
         let handle = choose(&store, "alpha", Request::StartEmpty).await;
         assert!(bodies(&handle, "alpha").await.is_empty());
@@ -918,7 +928,12 @@ async fn what_was_confirmed_outlives_the_log() {
             let saved = files() == Files::PerNamespace;
             if !saved || fate == LogFate::Strange {
                 let found = broken(&store, "alpha").await;
-                assert_eq!(found.problem, Problem::Unclear, "{case}");
+                let problem = if fate == LogFate::Strange {
+                    Problem::ForeignLog
+                } else {
+                    Problem::MissingLog
+                };
+                assert_eq!(found.problem, problem, "{case}");
                 assert!(found.detail.contains("-wal"), "{case}: {}", found.detail);
             }
             if fate == LogFate::Strange {
@@ -938,7 +953,7 @@ async fn what_was_confirmed_outlives_the_log() {
                 // Without the log it says the same again, until somebody knows it.
                 until("it asks about the missing log", || {
                     let found = namespace.broken();
-                    found.is_some_and(|found| found.detail.contains("missing"))
+                    found.is_some_and(|found| found.problem == Problem::MissingLog)
                 })
                 .await;
                 choose(&store, "alpha", Request::TryAgain).await
@@ -982,7 +997,7 @@ async fn a_change_whose_log_is_deleted_during_the_commit_is_uncertain() {
         assert_eq!(bodies(&now, "alpha").await, ["before", "during"]);
     } else {
         let found = broken(&store, "alpha").await;
-        assert!(found.detail.contains("missing"), "{}", found.detail);
+        assert_eq!(found.problem, Problem::MissingLog, "{}", found.detail);
     }
 }
 
@@ -1011,7 +1026,7 @@ async fn a_log_that_is_missing_after_a_kill_is_a_loss() {
         for _ in 0..2 {
             let store = start(root.path(), alpha());
             let found = broken(&store, "alpha").await;
-            assert_eq!(found.problem, Problem::Unclear);
+            assert_eq!(found.problem, Problem::MissingLog);
             assert!(found.detail.contains("missing"), "{}", found.detail);
             assert!(found.offers(Request::RestoreSnapshot));
             tokio::time::sleep(Duration::from_millis(300)).await;
@@ -1036,4 +1051,59 @@ async fn a_log_that_is_missing_after_a_kill_is_a_loss() {
         let there = [there, &["after"]].concat();
         assert_eq!(bodies(&now, "alpha").await, there, "{answer_with:?}");
     }
+}
+
+/// That only the log is missing is said of a database that a check has found sound. If the
+/// check finds damage, or the engine fails on it, that is the problem: whoever goes on without
+/// the log by himself must not do it with such a file.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_missing_log_is_not_named_if_the_database_itself_is_in_doubt() {
+    for (fault, problem) in [
+        (Fault::CheckErrs, Problem::Damaged),
+        (Fault::CheckPanics, Problem::Unclear),
+    ] {
+        let (root, log) = killed().await;
+        std::fs::remove_file(&log).unwrap();
+        let faults = Faults::default();
+        faults.always(fault);
+        let store = Store::start(config(root.path()).with_faults(&faults), alpha());
+        let found = broken(&store, "alpha").await;
+        assert_eq!(found.problem, problem, "{}", found.detail);
+        if problem == Problem::Unclear {
+            // The store looks again by itself, and the engine does not fail any more.
+            faults.clear();
+            until("the log is what is left to ask about", || {
+                let found = store.namespace("alpha").broken();
+                found.is_some_and(|found| found.problem == Problem::MissingLog)
+            })
+            .await;
+        }
+    }
+}
+
+/// The log was only moved away, and comes back while the store asks. The store finds that out
+/// by itself, and nothing is lost.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_missing_log_that_comes_back_is_read() {
+    let (root, log) = killed().await;
+    let away = root.path().join("away");
+    std::fs::rename(&log, &away).unwrap();
+    let store = start(root.path(), alpha());
+    let found = broken(&store, "alpha").await;
+    assert_eq!(found.problem, Problem::MissingLog);
+    std::fs::rename(&away, &log).unwrap();
+    let handle = ready(&store, "alpha").await;
+    assert_eq!(bodies(&handle, "alpha").await, ["only in the log"]);
+}
+
+/// A database whose process was killed, and its log, with the only change in it.
+async fn killed() -> (tempfile::TempDir, PathBuf) {
+    let root = tempfile::tempdir().unwrap();
+    let store = start(root.path(), alpha());
+    let handle = ready(&store, "alpha").await;
+    add(&handle, "alpha", "only in the log").await.unwrap();
+    let main = main_file(root.path());
+    let log = PathBuf::from(format!("{}-wal", main.display()));
+    end_as_if_killed(store, &main).await;
+    (root, log)
 }

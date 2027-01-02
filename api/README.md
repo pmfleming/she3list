@@ -4,9 +4,9 @@ One crate for each daemon with everything that is said on its socket: requests, 
 and events as Rust types. The daemon writes with them and its callers read with them, so
 a change on one side does not compile until the other follows.
 
-**`app`, `clip` and `nm` are on the binary socket**, where nothing is JSON. `app` is the pattern for
-all, `clip` shows large content, secrets and many refusals, and `nm` a large protocol with
-secrets and prompts.
+**`app`, `clip`, `nm` and `storage` are on the binary socket**, where nothing is JSON. `app` is
+the pattern for all, `clip` shows large content, secrets and many refusals, `nm` a large
+protocol with secrets and prompts, and `storage` is the smallest one.
 [How to move a daemon there](../framework/docs/move-to-the-socket.md) has the steps. The
 others still speak lines of JSON, and most of this file is about them, until the last has
 moved. Nothing new begins with it.
@@ -20,6 +20,7 @@ Of the others, `bar` is the example for a large protocol that is older than its 
 | `api/bt` | `bt-api` | `daemons/bt` |
 | `api/clip` | `clip-api` | `daemons/clip` |
 | `api/nm` | `nm-api` | `daemons/nm` |
+| `api/storage` | `storage-api` | `daemons/storage` |
 
 The folder is called like the folder of the daemon, the crate `<folder>-api`. That is
 also the name in the opening of the socket, and the protocol name in lines of JSON, such as
@@ -103,8 +104,8 @@ because it needs the made-up NetworkManager of the other tests.
 
 ## How to give lines of JSON their types
 
-Only for a daemon that stays on lines of JSON for a while. `storage` and `update`, which have
-no types yet, do not need it: their types can begin on the binary socket. The bytes on the
+Only for a daemon that stays on lines of JSON for a while. `update`, which has no types yet,
+does not need it: its types can begin on the binary socket. The bytes on the
 socket must not change. So:
 
 1. **Freeze first, with the old code.** Write a test that makes one message of every
@@ -195,12 +196,10 @@ is left for the crate is `neutral.rs` and the tests of what a message means, suc
 
 ## The other daemons
 
-Read from the code, not tried. In the order in which to do them:
+Read from the code, not tried:
 
 | Daemon | How far the protocol is typed | Library | Harder than `app` because |
 |---|---|---|---|
-| `storage` | 5 methods. Parameters are types, replies are put together with `json!`. The model is in a module of its own. No frozen contract | yes; `service::serve(config)` already takes a configuration, but no stop signal | **It has no socket yet**, only D-Bus. The socket comes first or with it. Little else: small, a good second one |
 | `update` | Two protocols: 9 methods `updates.*` that call themselves `bar-api`, on D-Bus only; and three system sockets with typed records in `shelllist-update-status` | five crates with libraries; the worker is a program that ends, not a daemon | It is not one daemon. Which protocol is meant has to be decided first. `src/encoding.rs` makes fingerprints from sorted keys and **depends on `preserve_order` being off**: never build it with the user interface. System sockets run with more rights |
 
-Rough size, with `app` as 1: `storage` ½, `update` 1 to 2 depending on
-the decision. What is left of `bar` is in [its README](bar/README.md).
+Rough size, with `app` as 1: `update` 1 to 2 depending on the decision. What is left of `bar` is in [its README](bar/README.md).

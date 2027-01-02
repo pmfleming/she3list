@@ -47,7 +47,8 @@
 //! An operation belongs to the connection that began it. When that ends, the operation is
 //! cancelled. To stop watching does not end it; `operation.cancel` does. What it had begun is
 //! undone, and the last state says `Cancelled`. That also comes when the daemon ends the
-//! operation itself, for example at its time limit.
+//! operation itself, for example at its time limit. A connect whose NetworkManager went away
+//! was cancelled by nobody, and ends with [`events::ConnectStep::Lost`].
 //!
 //! **An answer that got lost does not say that nothing happened.** Before a connect is begun
 //! again, `operation.status` has to have said how the last one ended.

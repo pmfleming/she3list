@@ -1,7 +1,8 @@
 use crate::auth::Credentials;
 use crate::error::{
-    DomainError, ErrorCodeExt, ErrorOperation, ErrorReport, FieldName, Rule, best_effort,
-    cancellation_requested, check_cancellation, ensure_domain, field_name, operation_result,
+    DomainError, ErrorCode, ErrorCodeExt, ErrorOperation, ErrorReport, FieldName, Rule,
+    best_effort, cancellation_requested, check_cancellation, ensure_domain, field_name,
+    operation_result,
 };
 use crate::model::{
     AccessPoint, ActiveConnectionSelector, AttemptStatus, ConnectAttemptSummary,
@@ -345,8 +346,9 @@ impl<'a> Application<'a> {
         mut tell: impl FnMut(Connecting),
     ) -> Result<ConnectOutcome> {
         tell(Connecting::of(ConnectPhase::Starting));
+        let cancelled = |wrong_password| Ok(ConnectOutcome::Cancelled { wrong_password });
         if cancellation_requested(cancellation) {
-            return Ok(ConnectOutcome::Cancelled);
+            return cancelled(false);
         }
         // A network-key request represents a roaming-compatible AP group. Try
         // at most one alternate candidate; explicit legacy BSSID/AP requests
@@ -373,10 +375,9 @@ impl<'a> Application<'a> {
                 &mut |phase| tell(trying(phase)),
             );
 
-            if cancellation_requested(cancellation) {
-                return Ok(ConnectOutcome::Cancelled);
-            }
+            let ended = cancellation_requested(cancellation);
             let error = match result {
+                Ok(_) if ended => return cancelled(false),
                 Ok(result) => {
                     return Ok(self.successful_connect_outcome(
                         result,
@@ -388,8 +389,8 @@ impl<'a> Application<'a> {
                 Err(error) => error,
             };
             let report = ErrorReport::from_error(&error, ErrorOperation::Connect);
-            if report.code == crate::error::ErrorCode::Cancelled {
-                return Ok(ConnectOutcome::Cancelled);
+            if ended || report.code == ErrorCode::Cancelled {
+                return cancelled(report.code == ErrorCode::WrongPassword);
             }
             let credential_failure = report.detail("credential_outcome").is_some();
             let reason = record_failed_attempt(&mut attempts, &candidate_info, started_at, report);
@@ -816,7 +817,10 @@ pub(crate) enum ConnectOutcome {
         result: ConnectResult,
         error: ErrorReport,
     },
-    Cancelled,
+    Cancelled {
+        /// The access point had turned the password down by then.
+        wrong_password: bool,
+    },
 }
 
 fn validate_request_timeout(
