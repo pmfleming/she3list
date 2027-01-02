@@ -208,7 +208,7 @@ impl Engine {
                 ..
             } => Some((
                 Source::Field,
-                Say::HeldMark {
+                Say::EditingEnd {
                     end: *editing,
                     value: match editing {
                         End::Lower => *lower,

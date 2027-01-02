@@ -756,7 +756,9 @@ fn the_engine_keeps_to_the_words() {
 fn a_word_of_the_engine_that_was_put_aside_is_found() {
     let code = "pub enum Control { Pair { held: u8 }, Own { said: u8 } }
          pub struct Row { pub quiet: bool } pub struct Bar { pub told: bool }
-         struct Inner { held: u8 } pub enum Work { Running }";
+         struct Inner { held: u8 } pub enum Work { Running }
+         pub enum Act { Wrong(u8), Hold(u8) } pub enum Source { Held }
+         pub enum Say { HeldMark { end: u8 } }";
     let words = Words {
         engine: ["Bar::told".into(), "Bar::dead".into()].into(),
         ..Words::read()
@@ -769,10 +771,14 @@ fn a_word_of_the_engine_that_was_put_aside_is_found() {
              kit does not use. Call it `editing`",
             "`Row::quiet` has a word that the kit does not use. Call it `away`",
             "`Work::Running` has a name that the kit does not use. Say `Busy`",
+            "`Act::Wrong` has a name that the kit does not use. Say `Invalid`",
+            "`Act::Hold` has a name that the kit does not use. Say `EditPart`",
+            "`Source::Held` has a name that the kit does not use. Say `Editing`",
+            "`Say::HeldMark` has a name that the kit does not use. Say `EditingEnd`",
             "the engine has no public field `Bar::dead`",
         ],
     );
-    assert_eq!(wrong.len(), 4);
+    assert_eq!(wrong.len(), 8);
 }
 
 #[test]

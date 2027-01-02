@@ -103,7 +103,7 @@ pub enum Say {
         value: Spoken,
     },
     /// "Upper mark 80%. ↑ ↓ takes the other"
-    HeldMark {
+    EditingEnd {
         /// Which mark.
         end: End,
         /// Its value.
@@ -164,11 +164,11 @@ impl Clone for Say {
                 name: *name,
                 value: value.clone(),
             },
-            Say::HeldMark {
+            Say::EditingEnd {
                 end,
                 value,
                 wording,
-            } => Say::HeldMark {
+            } => Say::EditingEnd {
                 end: *end,
                 value: *value,
                 wording: *wording,

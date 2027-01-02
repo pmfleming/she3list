@@ -126,7 +126,7 @@ pub fn sentence<T: Texts>(texts: &T, say: &Say) -> String {
         Say::Flips { name: l, value: v } => {
             format!("{} {}. Space flips it", name(l), value(texts, v))
         }
-        Say::HeldMark {
+        Say::EditingEnd {
             end,
             value,
             wording,

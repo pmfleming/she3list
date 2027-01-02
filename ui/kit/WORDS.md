@@ -115,6 +115,10 @@ thing is often the kind of another.
 | `Lit` | `Moving`, if it moves on by itself |
 | `Dead` | `Away` |
 | `Blocked` | the field `locked`, with the reason |
+| `Wrong` | `Invalid` |
+| `Held` | `Editing` |
+| `Hold` | `EditPart`, if it says which part the keys go to |
+| `HeldMark` | `EditingEnd` |
 
 ## Where a word that is not used says something else
 
