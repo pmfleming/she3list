@@ -456,6 +456,88 @@ fn logs_that_are_complete_in_the_old_form_stay_and_are_named() {
     assert_eq!((s.candidates.len(), note(&s)), (9, None));
 }
 
+// Only what the new file in the place of the old one would complete is named as waiting for that.
+#[test]
+fn logs_are_named_as_waiting_only_where_the_new_completion_file_is_all_that_is_missing() {
+    let old = |at| Some(format!("{{\"schema_version\":1,\"completed_at\":{at}}}"));
+    let new = |at| Some(format!("1\n{at}\n"));
+    let text = |it: &str| Some(it.to_owned());
+    let (past, future) = (now() - DAY, now() + DAY);
+    let cases = [
+        ("old", old(past), None, true),
+        ("both", old(past), new(past), true),
+        ("only the new one is complete", text(""), new(past), true),
+        ("an empty old one", text(""), None, false),
+        ("no JSON", text("done"), None, false),
+        (
+            "another version",
+            text("{\"schema_version\":2,\"completed_at\":1}"),
+            None,
+            false,
+        ),
+        (
+            "something more",
+            text("{\"schema_version\":1,\"completed_at\":1,\"x\":1}"),
+            None,
+            false,
+        ),
+        ("no time", old(0), None, false),
+        ("a time to come", old(future), None, false),
+        ("both, the new one empty", old(past), text(""), false),
+        (
+            "both, the new one in the old form",
+            old(past),
+            old(past),
+            false,
+        ),
+        (
+            "both, the new one of a time to come",
+            old(past),
+            new(future),
+            false,
+        ),
+    ];
+    // And never the workspace itself, which is not for the daemon to clean.
+    let mut wrong = vec![];
+    for inside in ["run/logs", ""] {
+        for (case, old, new, waits) in &cases {
+            let (_temp, c) = fixture();
+            let logs = c.workspace_roots[0].join(inside);
+            fs::create_dir_all(&logs).unwrap();
+            for file in ["build.log", ".storage.lock"] {
+                fs::write(logs.join(file), "log data").unwrap();
+            }
+            let (before, now) = (".storage-completed.json", ".storage-completed");
+            for (file, content) in [(before, old), (now, new)] {
+                if let Some(content) = content {
+                    fs::write(logs.join(file), content).unwrap();
+                }
+            }
+            let s = preview(&c);
+            assert!(
+                s.complete && s.errors.is_empty() && s.candidates.is_empty(),
+                "{case}"
+            );
+            let waits = *waits && !inside.is_empty();
+            if s.observation_notes.len() != usize::from(waits) {
+                wrong.push(format!("{inside}: {case}"));
+            }
+            // What the note asks for is enough, and it is not enough where there is none.
+            if inside.is_empty() || (new.is_none() && !waits) {
+                continue;
+            }
+            if new.is_none() {
+                fs::write(logs.join(now), format!("1\n{past}\n")).unwrap();
+            }
+            fs::remove_file(logs.join(before)).unwrap();
+            let s = preview(&c);
+            assert_eq!(s.candidates.len(), usize::from(waits), "{case}");
+            assert!(s.observation_notes.is_empty(), "{case}");
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
 #[test]
 #[expect(
     clippy::disallowed_methods,

@@ -871,8 +871,9 @@ impl Scanner<'_> {
         }
         let children = self.children(&path, room);
         let old = |it: &PathBuf| it.file_name().is_some_and(|it| it == COMPLETED_BEFORE);
-        let workspace = discover && walk.category == Category::Projects;
-        if workspace && children.iter().any(old) && completed_before(&path) {
+        // The workspace itself is not for the daemon to clean.
+        let inside = discover && walk.category == Category::Projects && path != walk.root;
+        if inside && children.iter().any(old) && completed_before(&path) {
             self.completed_before.add(path);
         }
         let children = children.into_iter().rev();
