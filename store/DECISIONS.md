@@ -318,6 +318,8 @@ it checks the file, or while it replaces it. This is what the store does about i
   has everything that was stored, and no older copy has it, neither of this log nor of an earlier one.
   If it is not there, the log is foreign; if the log is empty and should not be, it is missing. The note
   says when the log is empty, too, and after an orderly end every log with something in it is foreign.
+  "Empty" means that no change is stored in it. The engine writes the beginning of a log, and the pages
+  of a change, before the change is stored, and a kill at that moment leaves them there.
   It costs one small write for each commit, without waiting for the disk, and three that wait each
   time the log is emptied. What may be lost of it in a power failure makes it ask for less, so the right
   log always passes.

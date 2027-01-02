@@ -841,7 +841,7 @@ async fn a_change_whose_file_is_replaced_during_the_commit_is_uncertain() {
         // The log of the first file lies beside the other one. What that is worth by itself is
         // seen only without that log, and is another question.
         let found = broken(&store, "alpha").await;
-        assert_eq!(found.problem, Problem::Unclear, "{}", found.detail);
+        assert_eq!(found.problem, Problem::ForeignLog, "{}", found.detail);
         let answered = answer(&store, "alpha", found.found_ms, Request::StartEmpty).await;
         assert!(
             matches!(answered, Err(NotDone::StillBroken(_))),
@@ -929,7 +929,7 @@ async fn what_was_confirmed_outlives_the_log() {
             if !saved || fate == LogFate::Strange {
                 let found = broken(&store, "alpha").await;
                 let problem = if fate == LogFate::Strange {
-                    Problem::Unclear
+                    Problem::ForeignLog
                 } else {
                     Problem::MissingLog
                 };

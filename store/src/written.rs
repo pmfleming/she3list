@@ -114,9 +114,9 @@ pub(crate) enum Found {
     Whole,
     /// It is another one, or an older copy.
     Other,
-    /// There is nothing in it, and nothing should be.
+    /// No change is in it, and none should be.
     Empty,
-    /// There is nothing in it, and something was.
+    /// No change is in it, and there was one.
     Lost,
     /// The notes do not say: the first commit had just begun, another database is there, or an
     /// earlier version of the store had it last.
@@ -142,11 +142,49 @@ pub(crate) fn look(layout: &Layout, main: Mark) -> io::Result<Found> {
     let empty = files::length(log) == 0;
     Ok(match known.state {
         State::Begun => Found::Unknown,
-        State::Emptied(_) if empty => Found::Empty,
-        State::Ends(_) if empty => Found::Lost,
-        State::Emptied(Some(frame)) | State::Ends(frame) if frame.is_in(log)? => Found::Whole,
+        State::Emptied(Some(frame)) | State::Ends(frame) if !empty && frame.is_in(log)? => {
+            Found::Whole
+        }
+        State::Emptied(_) if empty || no_change_in(log)? => Found::Empty,
+        State::Ends(_) if empty || no_change_in(log)? => Found::Lost,
         State::Emptied(_) | State::Ends(_) => Found::Other,
     })
+}
+
+/// Whether no change is stored in this log. The engine writes the beginning of a log, and the
+/// pages of a large change, before the change is stored. If the process is killed then, they
+/// stay, and nobody reads them.
+///
+/// The last frame of a change has the size of the database in its head, and the frames of a log
+/// have the two numbers that stand in its beginning. What comes after another number is left
+/// over from an earlier log.
+fn no_change_in(log: &Path) -> io::Result<bool> {
+    let log = files::private_file(log, Create::Never)?;
+    let length = log.metadata()?.len();
+    if length <= BEFORE {
+        return Ok(true);
+    }
+    let mut begin = [0; BEFORE as usize];
+    log.read_exact_at(&mut begin, 0)?;
+    let page = u32::from_be_bytes([begin[8], begin[9], begin[10], begin[11]]);
+    if begin[..3] != [0x37, 0x7f, 0x06] || !page.is_power_of_two() || page < 512 {
+        // This is no log at all, so nobody knows.
+        return Ok(false);
+    }
+    let frame = HEAD as u64 + u64::from(page);
+    let mut at = BEFORE;
+    while at + frame <= length {
+        let mut head = [0; HEAD];
+        log.read_exact_at(&mut head, at)?;
+        if head[8..16] != begin[16..24] {
+            break;
+        }
+        if head[4..8] != [0; 4] {
+            return Ok(false);
+        }
+        at += frame;
+    }
+    Ok(true)
 }
 
 fn read(layout: &Layout) -> io::Result<Option<Known>> {
@@ -260,6 +298,56 @@ impl LogNote {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_change_is_found_by_the_frame_that_ends_it() -> io::Result<()> {
+        const NUMBERS: [u8; 8] = [1, 2, 3, 4, 5, 6, 7, 8];
+        let root = tempfile::tempdir()?;
+        let path = root.path().join("log");
+        let mut begin = [0; BEFORE as usize];
+        begin[..4].copy_from_slice(&0x377f_0682_u32.to_be_bytes());
+        begin[8..12].copy_from_slice(&512_u32.to_be_bytes());
+        begin[16..24].copy_from_slice(&NUMBERS);
+        let frame = |size: u8, numbers: [u8; 8]| {
+            let mut frame = vec![0; HEAD + 512];
+            frame[7] = size;
+            frame[8..16].copy_from_slice(&numbers);
+            frame
+        };
+        let (open, ends, older) = (frame(0, NUMBERS), frame(9, NUMBERS), frame(9, [0; 8]));
+        let half = &ends[..300];
+        for (name, log, nothing) in [
+            ("cut in its beginning", begin[..20].to_vec(), true),
+            ("only its beginning", begin.to_vec(), true),
+            (
+                "no change is finished",
+                [&begin, &open[..], &open].concat(),
+                true,
+            ),
+            (
+                "one is half there",
+                [&begin, &open[..], half].concat(),
+                true,
+            ),
+            (
+                "one of an earlier log",
+                [&begin, &open[..], &older].concat(),
+                true,
+            ),
+            (
+                "one is finished",
+                [&begin, &open[..], &ends].concat(),
+                false,
+            ),
+            ("one and a part", [&begin, &ends[..], &open].concat(), false),
+            ("something else", vec![b'x'; 2000], false),
+        ] {
+            std::fs::write(&path, log)?;
+            files::private_file(&path, Create::IfMissing)?;
+            assert_eq!(no_change_in(&path)?, nothing, "{name}");
+        }
+        Ok(())
+    }
 
     #[test]
     fn a_frame_is_read_as_it_was_written() {

@@ -2586,6 +2586,63 @@ async fn a_log_that_was_cut_is_missed() {
     }
 }
 
+/// The engine begins the log and writes the pages of a change into it before the change is
+/// stored. If the process is killed then, there is something in the log and no change. The next
+/// one has nothing to empty and leaves that there, and may be killed as well. Nobody is asked about
+/// it, and nothing is missing.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_log_without_a_finished_change_is_an_empty_one() {
+    for (copies, pages) in [Copies::Snapshots]
+        .into_iter()
+        .chain(NO_SNAPSHOTS)
+        .flat_map(|copies| [(copies, false), (copies, true)])
+    {
+        let case = format!("{copies:?}, pages {pages}");
+        let root = tempfile::tempdir().unwrap();
+        let main = main_file(root.path());
+        let store = start(root.path(), alpha(copies));
+        let handle = ready(&store, "alpha").await;
+        add(&handle, "alpha", "before").await.unwrap();
+        let mut log = std::fs::read(log_of(&main)).unwrap();
+        assert!(store.shutdown(SOON).await);
+
+        let store = start(root.path(), alpha(copies));
+        ready(&store, "alpha").await;
+        // As it is while the first change is being stored: the beginning, and perhaps a page that
+        // is not the last of the change.
+        let frame = 24 + u32::from_be_bytes(log[8..12].try_into().unwrap()) as usize;
+        assert_eq!(log[32 + 4..32 + 8], [0; 4], "{case}");
+        log.truncate(if pages { 32 + frame } else { 32 });
+        end_as_if_killed_idle(store, &main).await;
+        std::fs::write(log_of(&main), &log).unwrap();
+        let note = std::fs::read_to_string(main.with_extension("written")).unwrap();
+        assert!(note.starts_with("log=emptied"), "{case}: {note}");
+
+        for kill in 0..3 {
+            let store = start(root.path(), alpha(copies));
+            looked_at(&store).await;
+            assert_eq!(store.namespace("alpha").broken(), None, "{case}, {kill}");
+            let handle = ready(&store, "alpha").await;
+            assert_eq!(bodies(&handle, "alpha").await, ["before"], "{case}, {kill}");
+            assert!(!store.health().files[0].without_log, "{case}, {kill}");
+            if kill == 2 {
+                add(&handle, "alpha", "after").await.unwrap();
+            }
+            end_as_if_killed_idle(store, &main).await;
+        }
+
+        // If there should be a change in it, that is missing, and the log is no other one.
+        let log = std::fs::read(log_of(&main)).unwrap();
+        std::fs::write(log_of(&main), &log[..32]).unwrap();
+        let store = start(root.path(), alpha(copies));
+        let found = broken(&store, "alpha").await;
+        assert_eq!(found.problem, Problem::MissingLog, "{case}");
+        let handle = choose(&store, "alpha", Request::TryAgain).await;
+        assert_eq!(bodies(&handle, "alpha").await, ["before"], "{case}");
+        assert!(store.health().files[0].without_log, "{case}");
+    }
+}
+
 /// Another process for the next test. It writes rows until it is killed, and says of each in
 /// a file that it is stored.
 #[tokio::test(flavor = "multi_thread")]

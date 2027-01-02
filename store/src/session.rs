@@ -603,6 +603,9 @@ fn log_of(layout: &Layout, main: Mark) -> io::Result<LogBeside> {
                 gone: true,
             }
         }
+        // That a log is there does not say that anything is in it.
+        _ if found == Found::Lost => LogBeside::Missing,
+        _ if found == Found::Empty => LogBeside::Fits,
         // Somebody may have copied another one over it, and it is the same file.
         Some(log) if found == Found::Other => foreign(log),
         Some(log) if same && another && emptied.is_none_or(|emptied| emptied == main) => {
@@ -611,8 +614,6 @@ fn log_of(layout: &Layout, main: Mark) -> io::Result<LogBeside> {
         // There was nothing in it when the store closed it. But if the power failed then, the
         // log may be back as it was before.
         Some(log) if same && emptied == Some(main) && found != Found::Whole => foreign(log),
-        None if found == Found::Lost => LogBeside::Missing,
-        None if found == Found::Empty => LogBeside::Fits,
         None if same && another && emptied.is_none() => LogBeside::Missing,
         _ => LogBeside::Fits,
     })
