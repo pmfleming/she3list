@@ -235,6 +235,84 @@ fn a_full_disk_takes_nothing_of_what_is_in_the_place_of_the_reserve() {
     }
 }
 
+// The start does not fail for want of room. With what is kept it tries all that it has to try,
+// and without that the removal finds out for itself.
+#[test]
+fn the_look_at_the_start_needs_no_room_on_a_full_disk() {
+    if !where_mounts_are_private("room::the_look_at_the_start_needs_no_room_on_a_full_disk") {
+        return;
+    }
+    // A short link needs no block of its own here, but each needs a file.
+    let (_temp, config, modules) = small_disk("size=64m,nr_inodes=200");
+    let at = now() + 31 * DAY;
+    let kept =
+        || fs::read_dir(state::directory(&config).join("reserve")).map_or(0, Iterator::count);
+    let able = || crate::clean::able(&Owner::assumed(&config)).map_err(|it| format!("{it:#}"));
+    left_over(&config);
+    let snapshot = measured(&config, at, &idle);
+    fill(&config.home, true);
+    assert_eq!((able(), kept()), (Ok(()), 0));
+    fill_more(&config.home);
+    assert_eq!((able(), kept()), (Ok(()), 0));
+    assert_eq!(fs::read_dir(state::removals(&config)).unwrap().count(), 0);
+    let run = run(&config, &snapshot, Trigger::Manual, at, &idle, &|_| false);
+    assert_eq!((run.removed, run.skipped), (0, 1), "{run:?}");
+    assert_eq!((files(&modules), on_its_way(&config)), (3, 0));
+}
+
+// What has become free since.
+fn fill_more(folder: &Path) {
+    let more = folder.join("more");
+    fs::create_dir(&more).unwrap();
+    fill(&more, true);
+}
+fn next_month() -> u64 {
+    now() + 31 * DAY
+}
+async fn settled(storage: &crate::service::Storage) -> storage_api::model::State {
+    let idle = storage.idle();
+    tokio::time::timeout(Duration::from_secs(60), idle)
+        .await
+        .unwrap();
+    storage.state()
+}
+
+#[tokio::test]
+async fn pressure_begins_on_a_disk_without_a_block_and_not_on_one_without_a_file() {
+    use crate::service::Storage;
+    let name = "room::pressure_begins_on_a_disk_without_a_block_and_not_on_one_without_a_file";
+    if !where_mounts_are_private(name) {
+        return;
+    }
+    for (options, files_only, begins) in [
+        ("size=2m", false, true),
+        ("size=64m,nr_inodes=200", true, false),
+    ] {
+        let (_temp, config, modules) = small_disk(options);
+        let automatic = Policy {
+            auto_enabled: true,
+            min_free_gib: 1,
+            target_free_gib: 1,
+            ..Policy::default()
+        };
+        let storage = Storage::with_clock(config.clone(), next_month).unwrap();
+        storage.set_policy(automatic).unwrap();
+        storage.scan().unwrap();
+        assert_eq!(settled(&storage).await.error, None);
+        fill(&config.home, files_only);
+        // What is due first is a thorough inventory, and then the cleanup.
+        for _ in 0..2 {
+            storage.look(true);
+            settled(&storage).await;
+        }
+        let history = storage.history();
+        println!("{options}: {history:?}");
+        assert_eq!(!history.is_empty(), begins, "{options}");
+        assert_eq!(files(&modules), if begins { 0 } else { 3 }, "{options}");
+        assert!(history.iter().all(|it| it.trigger == Trigger::Pressure));
+    }
+}
+
 #[test]
 fn the_state_says_why_no_room_is_kept() {
     use crate::service::Storage;
