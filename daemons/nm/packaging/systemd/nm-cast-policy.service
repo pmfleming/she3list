@@ -4,6 +4,8 @@ Documentation=https://github.com/pmfleming/nm-daemon/blob/main/docs/mdns-discove
 After=dbus.service nftables.service
 Before=NetworkManager.service
 Wants=dbus.service
+# The unit never gives up, and waits longer each time: 2, 4, 8, 15, then 30 seconds.
+StartLimitIntervalSec=0
 
 [Service]
 Type=dbus
@@ -11,7 +13,9 @@ BusName=org.laufan.NmCastPolicy
 ExecStart=@out@/bin/nm-cast-policy serve --nft @nft@
 ExecStopPost=@out@/bin/nm-cast-policy close --nft @nft@
 Restart=on-failure
-RestartSec=1s
+RestartSec=2
+RestartSteps=4
+RestartMaxDelaySec=30
 TimeoutStartSec=15s
 TimeoutStopSec=5s
 User=root

@@ -103,22 +103,25 @@ fn a_lost_system_bus_is_a_failure_of_the_process() {
 /// and waits longer each time.
 #[test]
 fn the_unit_starts_it_again_for_as_long_as_it_takes() {
-    let text = include_str!("../packaging/systemd/nm-daemon.service");
-    let (unit, service) = text.split_once("[Service]\n").unwrap();
-    let says = |section: &'static str, name| -> Vec<_> {
-        let lines = section.lines();
-        lines.filter(|line| line.starts_with(name)).collect()
-    };
-    assert_eq!(says(unit, "StartLimit"), ["StartLimitIntervalSec=0"]);
-    assert_eq!(
-        says(service, "Restart"),
-        [
-            "Restart=on-failure",
-            "RestartSec=2",
-            "RestartSteps=4",
-            "RestartMaxDelaySec=30"
-        ]
-    );
-    // Without it systemd does not hear of a healthy minute.
-    assert_eq!(says(service, "NotifyAccess"), ["NotifyAccess=main"]);
+    let user = include_str!("../packaging/systemd/nm-daemon.service");
+    let system = include_str!("../packaging/systemd/nm-cast-policy.service");
+    // Without the last one systemd does not hear of a healthy minute. The policy does not tell.
+    for (text, access) in [(user, &["NotifyAccess=main"][..]), (system, &[])] {
+        let (unit, service) = text.split_once("[Service]\n").unwrap();
+        let says = |section: &'static str, name| -> Vec<_> {
+            let lines = section.lines();
+            lines.filter(|line| line.starts_with(name)).collect()
+        };
+        assert_eq!(says(unit, "StartLimit"), ["StartLimitIntervalSec=0"]);
+        assert_eq!(
+            says(service, "Restart"),
+            [
+                "Restart=on-failure",
+                "RestartSec=2",
+                "RestartSteps=4",
+                "RestartMaxDelaySec=30"
+            ]
+        );
+        assert_eq!(says(service, "NotifyAccess"), access);
+    }
 }

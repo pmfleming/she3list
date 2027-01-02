@@ -80,6 +80,8 @@ Enabled-interface permissions are **ten-second nft set leases**, renewed by the
 companion. Incomplete NM snapshots withdraw all permissions. If the process, bus,
 or nft update fails, old permissions expire rather than remaining enabled
 indefinitely. Normal service stop closes permissions immediately via `ExecStopPost`.
+After a failure the service is started again for as long as it takes, after waits that grow
+from 2 to 30 seconds. All Wi-Fi interfaces stay closed meanwhile.
 Rules deliberately remain installed on service stop; removing enforcement entirely
 requires an administrator to delete `inet nm_cast_policy`.
 

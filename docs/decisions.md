@@ -58,6 +58,7 @@ The store's own part of all of these is built
 | A refusal never repeats a secret. When a secret was sent in the wrong form, the refusal names the field and what was expected, never the value. Only the wording of these errors changes. The rule comes from the network daemon. | 31 Dec 2026 |
 | While something a daemon needs is away, such as the system bus, its service never gives up, but slows down: systemd has no limit on the starts, and waits 2 seconds before the first and at most 30 before a later one. Built for the services of the session ([how](../daemons/README.md#when-a-daemon-ends-with-an-error)). | 1 Jan 2027 |
 | After a daemon has run well for a minute, it tells systemd to begin again with the wait of 2 seconds. Run well means: it was ready and did not end. | 2 Jan 2027 |
+| `nm-cast-policy` and `location-timezone-agent`, two services of the system, never give up either and slow down in the same way. | 2 Jan 2027 |
 
 ## The clipboard
 

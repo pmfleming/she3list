@@ -7,6 +7,7 @@
 let
   cfg = config.services.location-timezone;
   geoclueAgent = config.services.geoclue2.package.override { withDemoAgent = true; };
+  comeBack = import ./come-back.nix;
 in
 {
   options.services.location-timezone = {
@@ -70,10 +71,13 @@ in
       description = "GeoClue authorization agent for the timezone authority";
       requires = [ "geoclue.service" ];
       after = [ "geoclue.service" ];
+      unitConfig = comeBack.Unit;
       serviceConfig = {
         User = "automatic-timezoned";
         ExecStart = "${geoclueAgent}/libexec/geoclue-2.0/demos/agent";
         Restart = "on-failure";
+        # Not `NotifyAccess`: this program of GeoClue never says that it has run well.
+        inherit (comeBack.Service) RestartSec RestartSteps RestartMaxDelaySec;
         PrivateTmp = true;
         NoNewPrivileges = true;
         ProtectSystem = "strict";

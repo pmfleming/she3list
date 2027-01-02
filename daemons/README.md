@@ -129,9 +129,10 @@ A program that a daemon starts inherits `NOTIFY_SOCKET`. `app-daemon` takes it a
 applications it starts.
 
 Not like this are the jobs of `storage` and `update`, which end by themselves, and
-`storage-daemon`, which has no `Restart` and runs when it is called. The services of the system
-(`nm-cast-policy`, `bt-rssi-helper`, `bar-battery-helper`, `location-timezone` and its agent)
-keep the limits they had.
+`storage-daemon`, which has no `Restart` and runs when it is called. Of the services of
+the system, `nm-cast-policy` and `location-timezone-agent` have the five settings above. Neither
+says that it has run well: the policy waits for no stop signal, and the agent is a program of
+GeoClue. `bt-rssi-helper`, `bar-battery-helper` and `location-timezone` keep the limits they had.
 
 ## Moving a daemon onto the store
 

@@ -81,6 +81,7 @@ assert session.systemd.user.services.hypridle.serviceConfig.Type == "notify";
 assert !(helper.systemd.user.services ? bar-daemon);
 assert !(location.systemd.user.services ? bar-daemon);
 assert location.systemd.services ? location-timezone-agent;
+assert comesBack location.systemd.services.location-timezone-agent;
 assert location.services.geoclue2.enable;
 assert !location.services.geoclue2.enableDemoAgent;
 assert !(location.systemd.user.services ? geoclue-agent);

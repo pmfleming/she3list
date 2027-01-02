@@ -23,6 +23,7 @@ let
       ./test_support
       ./config
       ./data
+      ./packaging/systemd/nm-cast-policy.service
       ./packaging/systemd/nm-daemon.service
       ./tests/arguments.rs
       ./tests/debug_logs.rs
