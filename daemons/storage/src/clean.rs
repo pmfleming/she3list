@@ -132,6 +132,8 @@ pub(crate) struct Cleanup<'a> {
     pub(crate) proc: &'a Path,
     // How long a band holds its profile's locks in one go.
     pub(crate) slice: Duration,
+    // What it does between two slices, for a build that waits to get in.
+    pub(crate) pause: &'a dyn Fn(),
 }
 fn past(deadline: Instant) -> bool {
     Instant::now() >= deadline
@@ -153,6 +155,7 @@ impl<'a> Cleanup<'a> {
             available: &live_available,
             proc: Path::new("/proc"),
             slice: SLICE,
+            pause: &remove::pause,
         }
     }
     pub(crate) fn config(&self) -> &'a Config {
@@ -358,6 +361,7 @@ struct Pass<'a> {
     available: &'a dyn Fn(&Path) -> Result<u64>,
     proc: &'a Path,
     slice: Duration,
+    pause: &'a dyn Fn(),
     cancel: &'a AtomicBool,
     deadline: Instant,
     // The free space a pressure run works towards; None for other triggers.
@@ -398,6 +402,7 @@ impl<'a> Pass<'a> {
             available: cleanup.available,
             proc: cleanup.proc,
             slice: cleanup.slice,
+            pause: cleanup.pause,
             cancel,
             deadline,
             target,

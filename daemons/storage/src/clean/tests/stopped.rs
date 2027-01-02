@@ -342,6 +342,7 @@ fn each_trigger_has_its_own_time_cap_and_opt_in() {
             available: &plenty,
             proc: Path::new("/proc"),
             slice: crate::clean::SLICE,
+            pause: &|| (),
         };
         let cancel = AtomicBool::new(false);
         let started = Instant::now();

@@ -370,6 +370,7 @@ mod tests {
             available,
             proc: Path::new("/proc"),
             slice: Duration::from_secs(2),
+            pause: &|| (),
         };
         let tend = Tend {
             cleanup,

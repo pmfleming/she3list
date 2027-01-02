@@ -29,6 +29,7 @@ fn pressure_rechecks_free_space_between_caches_and_stops_at_the_target() {
         available: &available,
         proc: Path::new("/proc"),
         slice: crate::clean::SLICE,
+        pause: &|| (),
     };
     let cancel = AtomicBool::new(false);
     let pressure = |trigger| {

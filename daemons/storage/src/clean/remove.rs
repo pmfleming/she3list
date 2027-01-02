@@ -237,6 +237,9 @@ fn hold_locks(kind: Kind, tree: &tree::Tree) -> Result<Vec<File>> {
 // waiting build is woken when it is released.
 pub(super) const SLICE: Duration = Duration::from_secs(2);
 const PAUSE: Duration = Duration::from_millis(100);
+pub(super) fn pause() {
+    std::thread::sleep(PAUSE);
+}
 
 impl Pass<'_> {
     // The checks the band's profile would pass to be removed whole, then each
@@ -298,7 +301,7 @@ impl Pass<'_> {
             return true;
         }
         locks.clear();
-        std::thread::sleep(PAUSE);
+        (self.pause)();
         match caches::native_locks(Kind::Cargo, profile, &self.config.home) {
             Ok(taken) => {
                 *locks = taken;

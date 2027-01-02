@@ -69,6 +69,7 @@ fn run(
         available: &plenty,
         proc: Path::new("/proc"),
         slice: super::SLICE,
+        pause: &|| (),
     };
     let cancel = AtomicBool::new(false);
     let run = cleanup.run(&config.policy, snapshot, trigger, &cancel, 30, at);

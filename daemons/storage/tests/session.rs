@@ -21,6 +21,7 @@ use std::{
     os::unix::fs::PermissionsExt as _,
     path::{Path, PathBuf},
     process::{Child, Command, ExitStatus, Output, Stdio},
+    sync::{PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard},
     time::{Duration, Instant},
 };
 use storage_api::{
@@ -96,10 +97,33 @@ struct File<T> {
 struct Home {
     _root: tempfile::TempDir,
     config: Config,
+    _turn: Turn,
+}
+
+/// The daemon gives who reads from it five seconds for a frame. What sends the largest ones does
+/// not share the machine with the other tests here.
+static TURNS: RwLock<()> = RwLock::new(());
+enum Turn {
+    Together {
+        _turn: RwLockReadGuard<'static, ()>,
+    },
+    Alone {
+        _turn: RwLockWriteGuard<'static, ()>,
+    },
 }
 
 impl Home {
     fn new() -> Result<Self> {
+        let turn = TURNS.read().unwrap_or_else(PoisonError::into_inner);
+        Self::with(Turn::Together { _turn: turn })
+    }
+
+    fn alone() -> Result<Self> {
+        let turn = TURNS.write().unwrap_or_else(PoisonError::into_inner);
+        Self::with(Turn::Alone { _turn: turn })
+    }
+
+    fn with(turn: Turn) -> Result<Self> {
         let root = tempfile::Builder::new().prefix("storage-").tempdir()?;
         let home = root.path().canonicalize()?;
         let uid = rustix::process::getuid().as_raw();
@@ -114,6 +138,7 @@ impl Home {
         let made = Self {
             _root: root,
             config,
+            _turn: turn,
         };
         fs::create_dir(made.path("run"))?;
         fs::set_permissions(made.path("run"), fs::Permissions::from_mode(0o700))?;
@@ -1029,7 +1054,7 @@ fn large(bytes: usize) -> Snapshot {
 
 #[tokio::test]
 async fn the_largest_answers_arrive_and_who_does_not_read_them_holds_nobody_up() -> Result<()> {
-    let home = Home::new()?;
+    let home = Home::alone()?;
     let large = large(MOST);
     home.keep("snapshot.json", &large)?;
     let left = vec![PathBuf::from(format!("/{:0>4000}", 1)); 70];

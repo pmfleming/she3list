@@ -339,6 +339,13 @@ fn inventory(profile: &Profile, policy: &Policy) -> Snapshot {
     state::save_snapshot(&profile.config, &snapshot);
     snapshot
 }
+// The units of its build folder in the order in which they go: by their last use in whole
+// seconds, and so by the moment at which this test has written them too.
+fn in_order(profile: &Profile, snapshot: &Snapshot) -> Vec<PathBuf> {
+    let band = profile.path.join("build");
+    let units = &snapshot.membership.as_ref().unwrap().bands[&band];
+    units.iter().map(|unit| band.join(&unit.path)).collect()
+}
 fn noted(run: &Run, text: &str) -> bool {
     run.details.iter().any(|d| d.contains(text))
 }
@@ -540,14 +547,25 @@ fn a_shared_cargo_lock_holder_on_the_profile_blocks_its_bands() {
 
 #[test]
 fn a_band_lets_a_waiting_build_in_between_slices_and_stops_there() {
+    a_band_lets_a_build_in(|_| ());
+    // The same when a busy machine has written one of them in the next second.
+    a_band_lets_a_build_in(|profile| {
+        let later = crate::model::now() + 5;
+        profile.read_at("build/app/0000000000000002/out/app-0b", later);
+    });
+}
+fn a_band_lets_a_build_in(used: impl Fn(&Profile)) {
     use std::sync::mpsc;
     let profile = Profile::modern();
+    used(&profile);
     let policy = armed();
     let snapshot = inventory(&profile, &policy);
     // Once the first unit is gone a build starts and waits for the
     // profile's first lock, as Cargo does when it finds it taken.
-    let first = profile.path.join("build/app/0000000000000002");
+    let mut order = in_order(&profile, &snapshot);
+    let first = order.remove(0);
     let lock = profile.path.join(".cargo-build-lock");
+    let inode = fs::metadata(&lock).unwrap().ino();
     let (got, locked) = mpsc::channel();
     let (release, held) = mpsc::channel::<()>();
     let held = std::sync::Mutex::new(Some(held));
@@ -563,10 +581,20 @@ fn a_band_lets_a_waiting_build_in_between_slices_and_stops_there() {
                 got.send(()).unwrap();
                 held.recv().unwrap();
             })));
-            std::thread::sleep(Duration::from_millis(200));
+            // The kernel lists who waits for which lock.
+            let waits = |line: &str| line.contains("->") && line.contains(&format!(":{inode} "));
+            while !fs::read_to_string("/proc/locks")
+                .unwrap()
+                .lines()
+                .any(waits)
+            {
+                std::thread::sleep(Duration::from_millis(1));
+            }
         }
         false
     };
+    // The band lets go, and the build gets in. How long that takes is the machine's affair.
+    let pause = || locked.recv_timeout(Duration::from_secs(60)).unwrap();
     // Every unit is a slice of its own here.
     let run = {
         let holder = state::Owner::assumed(&profile.config);
@@ -575,6 +603,7 @@ fn a_band_lets_a_waiting_build_in_between_slices_and_stops_there() {
             available: &|_| Ok(u64::MAX),
             expired: &expired,
             slice: Duration::ZERO,
+            pause: &pause,
             ..Cleanup::live(&holder)
         };
         let cancel = AtomicBool::new(false);
@@ -588,10 +617,10 @@ fn a_band_lets_a_waiting_build_in_between_slices_and_stops_there() {
         );
         run.unwrap()
     };
-    locked.recv_timeout(Duration::from_secs(5)).unwrap();
     assert!(!first.exists());
-    for unit in [COLD[0], COLD[2]] {
-        assert!(profile.path.join(unit).exists(), "{unit}");
+    assert_eq!(order.len(), 2);
+    for unit in order {
+        assert!(unit.exists(), "{}", unit.display());
     }
     assert!(
         noted(
@@ -614,7 +643,8 @@ fn a_pressure_run_stops_inside_a_band_once_the_target_is_reached() {
     profile.read_at("libp.rlib", profile.at - 3600);
     let policy = armed();
     let snapshot = inventory(&profile, &policy);
-    let first = profile.path.join("build/app/0000000000000002");
+    let mut order = in_order(&profile, &snapshot);
+    let first = order.remove(0);
     let available = |_: &Path| Ok(if first.exists() { GIB } else { 1000 * GIB });
     let holder = state::Owner::assumed(&profile.config);
     let cleanup = Cleanup {
@@ -634,8 +664,8 @@ fn a_pressure_run_stops_inside_a_band_once_the_target_is_reached() {
     let run = run.unwrap();
     assert_eq!(run.skipped, 0, "{:?}", run.details);
     assert!(!first.exists());
-    for unit in [COLD[0], COLD[2]] {
-        assert!(profile.path.join(unit).exists(), "{unit}");
+    for unit in order {
+        assert!(unit.exists(), "{}", unit.display());
     }
 }
 
