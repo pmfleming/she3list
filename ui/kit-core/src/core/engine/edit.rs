@@ -153,9 +153,9 @@ impl Engine {
 
     /// An edit that is open in this place gives way to a carried one.
     fn give_way(&mut self, place: usize) {
-        // No panel gets here with an edit that it has not answered: a carried one comes
-        // back only with a new drawing, or after one, and that has ended the other. But
-        // `kit.draft.waited` and its like hold for an engine in any state.
+        // No panel gets here with a save that it has not answered. A new drawing ends that, and
+        // one told since then ends first: its `Then::Saved` lies above the return to this place.
+        // But `kit.draft.waited` and its like hold for an engine in any state.
         self.sent = None;
         if !is(self.field, place) {
             return;

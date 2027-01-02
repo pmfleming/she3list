@@ -856,6 +856,43 @@ fn enter_never_saves_an_old_text_that_nobody_typed() {
     });
 }
 
+/// The same in a field that leads to another state: nothing is saved, so it does not
+/// lead there. A value that is saved does.
+#[test]
+fn an_old_text_that_nobody_typed_leads_nowhere() {
+    let leads = |letter| Field {
+        leads_to: Some(StateId(3)),
+        ..holding(letter)
+    };
+    for (typed, whole) in [(false, true), (false, false), (true, true), (true, false)] {
+        let now = RefCell::new(leads(65));
+        let draw = |state| covered_by(state, now.borrow().clone());
+        let mut open = start(panel(true, false), &draw);
+        if typed {
+            type_b(&mut open, 1, &draw);
+        } else {
+            turn(&mut open, 1, press(), &draw);
+        }
+        now.replace(leads(67));
+        let news = match whole {
+            true => Input::Act(Act::Show(StateId(1))),
+            false => follow(leads(67)),
+        };
+        turn(&mut open, 2, news, &draw);
+        for input in saving() {
+            let mut e = open.clone();
+            let told = turn(&mut e, 3, input, &draw);
+            if typed {
+                assert!(told.contains(&Effect::Save(FIELD, text(66))), "{told:?}");
+                assert_eq!(e.state(), StateId(3));
+            } else {
+                assert!(is_dropped(&told), "{told:?}");
+                assert_eq!((e.state(), shown(&e)), (StateId(1), Some(text(67))));
+            }
+        }
+    }
+}
+
 /// It closes too if the service is busy or the old text is wrong by now: there is
 /// nothing to save, and so nothing to wait for or to refuse.
 #[test]
