@@ -85,6 +85,8 @@ struct View {
     leftovers: Vec<Leftover>,
     // Why no room is kept for cleaning a full disk.
     no_reserve: Option<String>,
+    // How often that was made anew and looked at, by work and by a policy.
+    reserves: u64,
     running: Option<Running>,
     error: Option<String>,
     // The daemon is going away and begins nothing new.
@@ -117,6 +119,7 @@ impl View {
             history: state::history(holder),
             leftovers: left(holder, &standing, can_clean),
             no_reserve: no_reserve(holder, can_clean),
+            reserves: 0,
             standing,
             running: None,
             error: None,
@@ -149,6 +152,7 @@ impl View {
             tracing::warn!("{why}");
         }
         self.no_reserve = no_reserve;
+        self.reserves += 1;
     }
     // Whether something may be begun.
     fn free<E>(&self, running: E) -> Result<(), Refused<E>> {
@@ -335,15 +339,21 @@ impl Storage {
     // What callers ask. All of these read or write files: not for an async thread.
 
     pub(crate) fn state(&self) -> State {
-        let live = scan::space(&self.config().home).ok();
-        // Somebody can put something into the place of the reserve at any time. While work goes
-        // on it is given up and made again, and what holds is what was seen before. It is looked
-        // at without the view: whoever wants that does not wait for a disk.
-        let idle = self.view().running.is_none();
         let can_clean = self.cannot_clean.is_none();
-        let no_reserve = idle.then(|| no_reserve(&self.holder, can_clean));
+        self.state_with(|| no_reserve(&self.holder, can_clean))
+    }
+    // With a look at the reserve, which takes a moment in which anything can happen.
+    fn state_with(&self, no_reserve: impl FnOnce() -> Option<String>) -> State {
+        let live = scan::space(&self.config().home).ok();
+        // Somebody can put something into the place of the reserve at any time. Work gives it up
+        // and makes it again, and so does a policy: who looks then sees it half made, and what
+        // holds is what was seen before or after that. It is looked at without the view: whoever
+        // wants that does not wait for a disk.
+        let quiet = |view: &View| view.running.is_none().then_some(view.reserves);
+        let before = quiet(&self.view());
+        let no_reserve = before.map(|_| no_reserve());
         let view = self.view();
-        let no_reserve = no_reserve.filter(|_| view.running.is_none());
+        let no_reserve = no_reserve.filter(|_| quiet(&view) == before);
         let snapshot = view.snapshot.clone();
         let state = State {
             work: view.running.as_ref().map(|it| it.work),

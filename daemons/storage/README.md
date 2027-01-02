@@ -90,7 +90,7 @@ then deleted. What is not the same goes back. A name there says how far it has c
 
 | Name | What it is | After a crash |
 |---|---|---|
-| `<run>-<n>.held` | moved, not compared yet | goes back to its place at the next start |
+| `<run>-<n>.held` | moved, and not compared yet or not to go after all | goes back to its place at the next start |
 | `<run>-<n>.gone` | compared, and in no cache any more | a folder is deleted by the next cleanup that may (below), a single file goes back at the next start |
 | `<run>-<n>.in`, `.from` | links to the cache in which it was, and to its place | go with the other |
 | `<run>-<n>.of` | a link whose text says what it is, when it was taken out (by the clock, and since which start of the machine), and whose it is | goes with the other |
@@ -206,8 +206,8 @@ there is enough, and the next cleanup works.
 - A session that somebody begins to use during a request, after the daemon has last looked, is away
   from its place for a moment. That look is at most a second old, and the time that it took. When
   its program makes the folder anew in that moment, the old one waits for its `Place`. A later
-  request that names the session then deletes the new folder, the old one comes back into its place,
-  and only another request deletes that one too.
+  request that names the session then deletes the new folder, once nothing uses it; the old one
+  comes back into its place, and only another request deletes that one too.
 - What somebody puts into something that waits here through a folder that they had open, while the
   clock is set back to before it was taken out, goes with the rest if the clock is right again, to 2
   seconds, or the machine was started anew, before a cleanup looks at it. So does what they put

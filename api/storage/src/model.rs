@@ -115,8 +115,8 @@ pub enum WaitsFor {
     /// The owner to keep it no longer: the place where it was is pinned.
     Unpinning,
     /// Its old place, where something else is by now, or which is not known. It is not what was
-    /// measured, or nobody had compared it yet. The daemon never deletes it, and puts it back
-    /// when that can be done.
+    /// measured, nobody had compared it yet, or it was not to go after all, as an agent session
+    /// that came into use. The daemon never deletes it, and puts it back when that can be done.
     Place,
     /// The disk that it is on, which is not mounted where it was.
     Disk,

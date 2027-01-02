@@ -1,7 +1,7 @@
 // What is in the place of the reserve and is not ours. Nothing here needs a full disk or a mount:
 // the error of one is enough.
 use super::*;
-use rustix::fs::{CWD, FileType, mknodat};
+use rustix::fs::{CWD, mknodat};
 use std::{
     fs,
     os::unix::fs::{PermissionsExt as _, symlink},
@@ -136,4 +136,33 @@ fn what_is_in_the_way_of_one_that_is_being_written_stays() {
     let folder = File::open(&reserve.path).unwrap();
     assert!(keep(&folder, "0").is_err());
     assert_eq!(fs::read_to_string(theirs).unwrap(), "mine");
+}
+
+// A program that waits at a pipe until somebody reads from it is not let through: nothing but a
+// plain file is opened.
+#[test]
+fn a_pipe_in_the_place_of_one_of_ours_is_not_opened() {
+    for name in ["0", MAKING] {
+        let (_temp, reserve) = place();
+        fs::create_dir(&reserve.path).unwrap();
+        fs::set_permissions(&reserve.path, fs::Permissions::from_mode(0o700)).unwrap();
+        let (pipe, mode) = (FileType::Fifo, Mode::RUSR | Mode::WUSR);
+        let path = reserve.path.join(name);
+        mknodat(CWD, &path, pipe, mode, 0).unwrap();
+        let waits = path.clone();
+        let writer =
+            std::thread::spawn(move || fs::File::options().write(true).open(waits).is_ok());
+        // Long enough for it to have come there.
+        for _ in 0..50 {
+            assert!(reserve.missing().is_some());
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        let through = writer.is_finished();
+        while !writer.is_finished() {
+            let flags = OFlags::RDONLY | OFlags::NONBLOCK | OFlags::CLOEXEC;
+            drop(openat(CWD, &path, flags, Mode::empty()).unwrap());
+        }
+        assert!(writer.join().unwrap());
+        assert!(!through, "{name} was opened");
+    }
 }
