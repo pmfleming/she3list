@@ -19,7 +19,7 @@ enum Event {
 }
 
 #[derive(Default)]
-struct Watches {
+pub(super) struct Watches {
     streams: SelectAll<BoxStream<'static, Event>>,
     handles: HashMap<String, AbortHandle>,
 }
@@ -102,7 +102,8 @@ impl Watches {
     }
 }
 
-pub(super) async fn run(backend: &BluezBackend) -> Result<()> {
+/// When this returns, nothing that BlueZ says is missed any more. [`run`] hears it.
+pub(super) async fn begin(backend: &BluezBackend) -> Result<Watches> {
     let mut watches = Watches::default();
     watches.insert(
         "disconnects".into(),
@@ -118,6 +119,10 @@ pub(super) async fn run(backend: &BluezBackend) -> Result<()> {
     for name in backend.session.adapter_names().await? {
         watches.adapter(backend, &name).await?;
     }
+    Ok(watches)
+}
+
+pub(super) async fn run(backend: &BluezBackend, mut watches: Watches) -> Result<()> {
     let mut advertisements = AdvertisementRefresh::default();
     loop {
         // An observation expiring or a held advertisement change both republish.

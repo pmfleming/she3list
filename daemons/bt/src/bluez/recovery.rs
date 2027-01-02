@@ -330,7 +330,9 @@ impl RecoveringBackend {
             .await
             .context("restore the Bluetooth pairing agent")?;
         replacement.backend.apply_startup_policy().await;
-        replacement.backend.start_monitoring();
+        // Before anybody is told that BlueZ is there.
+        let monitoring = replacement.backend.start_monitoring().await;
+        monitoring.context("listen to BlueZ")?;
         replacement.backend.start_lifecycle_monitoring();
         Ok((replacement, agent))
     }

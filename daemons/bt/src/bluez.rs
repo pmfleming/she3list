@@ -496,7 +496,9 @@ impl BluezBackend {
         }
     }
 
-    pub fn start_monitoring(self: &Arc<Self>) {
+    /// When this returns, nothing that BlueZ says is missed any more.
+    pub async fn start_monitoring(self: &Arc<Self>) -> Result<()> {
+        let watches = monitor::begin(self).await?;
         tracing::info!("BlueZ event monitor started");
         let backend = Arc::clone(self);
         self.tasks.spawn("bluez-link-rssi", async move {
@@ -504,8 +506,16 @@ impl BluezBackend {
         });
         let backend = Arc::clone(self);
         self.tasks.spawn("bluez-monitor", async move {
+            let mut first = Some(watches);
             loop {
-                if let Err(error) = monitor::run(&backend).await {
+                let watched = async {
+                    let watches = match first.take() {
+                        Some(watches) => watches,
+                        None => monitor::begin(&backend).await?,
+                    };
+                    monitor::run(&backend, watches).await
+                };
+                if let Err(error) = watched.await {
                     tracing::warn!(error = %error, "BlueZ event monitor is retrying");
                     tokio::time::sleep(Duration::from_secs(1)).await;
                 }
@@ -513,6 +523,7 @@ impl BluezBackend {
                 let _ = backend.changes.send(());
             }
         });
+        Ok(())
     }
 
     async fn adapters(&self) -> Result<Vec<BluezAdapter>> {

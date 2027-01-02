@@ -1,13 +1,13 @@
 //! What is done with a device, from the answer that it has begun to its end.
 use bt_api::{
     bluetooth::{
-        CancelOperation, GetRequests, OperateDevice, OperationProgress, OperationStatus,
-        UpdateDevicePolicy,
+        CancelOperation, GetRequests, OperateDevice, OperationProgress, OperationStatus, StartScan,
+        UpdateDevicePolicy, UpdateManagement,
     },
     model::{AudioRoute, DeviceState, NoiseMode},
     params::{
         DeviceOperation, DeviceOperationParams, DevicePolicyChange, DevicePolicyUpdate,
-        RequestParams,
+        ManagementChange, RequestParams,
     },
     refusals::{Fault, NoRequest, NotBegun, Trouble},
     requests::{Operation, Stage},
@@ -516,4 +516,44 @@ async fn a_pairing_after_one_that_was_left_is_not_cancelled() {
     let over = |it: &Operation| it.stage.is_over();
     let last = asked.then().until(over).await.unwrap();
     assert_eq!(last.stage, Stage::Completed);
+}
+
+/// The daemon listens to BlueZ before it does anything for a caller. What BlueZ says from then on
+/// is heard, and it says it once.
+#[tokio::test]
+async fn nothing_is_missed_from_the_moment_bluez_is_there() {
+    let mut story = Story::starts(&["Modalias"]).await;
+    let held = story.radio.held.clone();
+    let server = story.bluez.object_server();
+    let path = bluez::device(bluez::STUDY, KEYBOARD);
+    let keyboard = server.interface::<_, bluez::Device>(path).await.unwrap();
+    let since = std::time::Instant::now();
+    loop {
+        // Nothing is changed. Without BlueZ that is refused at once, and with it the answer waits
+        // for the list of all that BlueZ has.
+        let nothing = ManagementChange::default();
+        let asked = story.caller.ask::<UpdateManagement>(&nothing).await;
+        let mut asked = asked.unwrap();
+        let soon = std::time::Duration::from_secs(2);
+        match tokio::time::timeout(soon, asked.answer()).await {
+            Ok(away) => assert_eq!(away.unwrap(), Err(Refused::Said(Trouble::BluezAway))),
+            Err(_) => break,
+        }
+        assert!(since.elapsed() < peer::PATIENCE, "never there");
+        if held.waiting("Modalias") > 0 {
+            held.answer_one("Modalias");
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    let heard = keyboard.get().await;
+    heard.heard(keyboard.signal_emitter()).await;
+    drop(heard);
+    held.release();
+    story.until_there().await;
+    // Only now: what was heard is shown while an adapter searches.
+    ask::<StartScan>(&mut story.caller, &Default::default()).await;
+    let address = "02:00:00:00:00:02";
+    story
+        .until_state(|it| it.devices.iter().any(|it| it.identity.address == address))
+        .await;
 }

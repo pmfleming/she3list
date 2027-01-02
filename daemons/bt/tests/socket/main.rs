@@ -74,6 +74,13 @@ struct Story {
 impl Story {
     /// Returns when the daemon has found BlueZ.
     async fn begins() -> Self {
+        let mut story = Self::starts(&[]).await;
+        story.until_there().await;
+        story
+    }
+
+    /// Returns when the daemon lets somebody in. BlueZ holds these methods.
+    async fn starts(held: &[&'static str]) -> Self {
         let files = tempfile::tempdir().unwrap();
         std::fs::set_permissions(files.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
         let home = files.path().canonicalize().unwrap();
@@ -89,9 +96,11 @@ impl Story {
             .object_server()
             .at("/org/bluez", profiles::Profiles::default());
         assert!(profiles.await.unwrap().is_none());
+        // Not before: what is new on the bus is told with all its properties.
+        held.iter().for_each(|it| radio.held.hold(it));
         let obexd = obexd::serve(bus.builder(), &desk).await;
         let daemon = Process(program(&bus, &home, "daemon").spawn().unwrap());
-        let mut story = Self {
+        Self {
             caller: enters(&home).await,
             daemon,
             bluez,
@@ -101,9 +110,7 @@ impl Story {
             bus,
             home,
             _files: files,
-        };
-        story.until_there().await;
-        story
+        }
     }
 
     /// The daemon is killed, and there is another one.
@@ -155,27 +162,18 @@ impl Story {
         device(&*self.state().await, last).key.clone()
     }
 
-    /// The device is heard, again and again as from a real one. One that is not paired is shown
-    /// only while an adapter searches.
+    /// The device is heard, once. One that is not paired is shown only while an adapter searches.
     async fn hears(&mut self, last: &str) -> String {
         let path = bluez::device(bluez::STUDY, last);
         let server = self.bluez.object_server();
         let heard = server.interface::<_, bluez::Device>(path).await.unwrap();
-        let since = Instant::now();
-        loop {
-            heard.get().await.heard(heard.signal_emitter()).await;
-            sleep(Duration::from_millis(100)).await;
-            let state = self.state().await;
-            let address = address(last);
-            if let Some(there) = state
-                .devices
-                .iter()
-                .find(|it| it.identity.address == address)
-            {
-                return there.key.clone();
-            }
-            assert!(since.elapsed() < peer::PATIENCE, "never heard");
-        }
+        heard.get().await.heard(heard.signal_emitter()).await;
+        let address = address(last);
+        let there = |it: &Snapshot| {
+            let mut devices = it.devices.iter();
+            devices.any(|it| it.identity.address == address)
+        };
+        device(&*self.until_state(there).await, last).key.clone()
     }
 
     /// Searches until the device is found, and gives its key.

@@ -18,7 +18,7 @@ use crate::{
 /// BlueZ cannot be asked.
 pub async fn bluez(config: &Config) -> Result<String> {
     let bluez = Arc::new(BluezBackend::new(config).await?);
-    bluez.start_monitoring();
+    bluez.start_monitoring().await?;
     Ok(devices(&bluez.snapshot().await?))
 }
 
