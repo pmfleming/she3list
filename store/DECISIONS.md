@@ -861,6 +861,10 @@ log is emptied.
   changes each, in turns, 1 January 2027). That differs by less than the rounds among themselves, half
   of which lie between 3,500 and 5,500 in a file for one namespace. On an SSD under load there
   were 40 to 260 changes a second, and no difference can be seen (`measure_small_changes` in `tests/writer.rs`).
+- The note of how the log ends ("An old log is known by what is in it") costs more than these looks: with it
+  there were 1,222 small changes a second in a file for one namespace, and 1,551 without it (RAM disk, busy
+  machine, tests without optimisation, medians of 20 rounds of 1,000 changes each, in turns, 2 January 2027).
+  That is about 0.17 ms for a change. On an SSD, where a change waits for the disk, no difference can be seen.
 - Uncommitted pages stay in memory (`cache_spill=OFF`), so a transaction has a byte
   limit, 32 MiB by default.
 
