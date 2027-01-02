@@ -19,6 +19,7 @@ use crate::{
     shared::{Begun, Command, Job, Next, Shared, Work, Written},
     snapshots::{self, SnapshotRecord},
     turns,
+    written::LogNote,
 };
 use std::{
     panic::{AssertUnwindSafe, catch_unwind},
@@ -159,6 +160,8 @@ pub(crate) struct Writer {
     /// How the database looked when the log was emptied last. In a file of its own
     /// nothing else changes it.
     emptied: Option<Mark>,
+    /// Where the same is written down, and how the log ends.
+    note: Option<LogNote>,
     false_alarms: u32,
     /// How long to wait for the owner's lock of a file of its own.
     patience: Duration,
@@ -189,6 +192,7 @@ impl Writer {
             last: None,
             beside: Beside::default(),
             emptied: None,
+            note: None,
             false_alarms: 0,
             patience: DYING,
         }
@@ -516,6 +520,7 @@ impl Writer {
         };
         let file = opened.file;
         (self.beside, self.emptied) = (opened.beside, Mark::of(&shared.layout.main()));
+        self.note = opened.note.take();
         let live = Live::new(opened, config.clone(), shared.layout.clone(), || {
             shared.stopping()
         })?;
@@ -562,7 +567,8 @@ impl Writer {
         if main.is_none_or(|main| main.identity != file) || (gone && main != self.emptied) {
             return;
         }
-        let done = turns::leave_no_log(connection, layout, gone).and_then(|emptied| {
+        let note = self.note.as_ref();
+        let done = turns::leave_no_log(connection, layout, note, gone).and_then(|emptied| {
             if emptied {
                 session::note_emptied(layout, file)?;
             }
@@ -616,6 +622,7 @@ impl Writer {
         let emptied = turns::tidy(
             connection,
             &self.shared.layout,
+            self.note.as_ref(),
             self.shared.config.busy_wait,
         );
         if emptied == Ok(true) {
@@ -763,7 +770,7 @@ impl Writer {
                 namespaces::prepare(
                     connection,
                     registration,
-                    (&shared.layout, shared.config.busy_wait),
+                    (&shared.layout, self.note.as_ref(), shared.config.busy_wait),
                     deadline,
                 )
             });
@@ -875,6 +882,9 @@ impl Writer {
     /// `COMMIT`, because then it is still certain that nothing is stored. And after
     /// it, because only that makes "stored" true: the change is in the log then, and
     /// whatever takes the place of a file later takes the place of one that had it.
+    ///
+    /// Then it is written down how the log ends, before anybody hears that the change is
+    /// stored (`written`).
     fn transact<T>(
         &self,
         connection: &Connection,
@@ -903,7 +913,7 @@ impl Writer {
                 };
             }
         };
-        let (value, undo) = match body(Instant::now() + limit) {
+        let (value, mut undo) = match body(Instant::now() + limit) {
             Ok(value) => (Some(value), None),
             Err(undo) => (None, Some(undo)),
         };
@@ -918,6 +928,12 @@ impl Writer {
         };
         assert!(!faults.strikes(Fault::Panic), "injected fault: Panic");
         let mut replaced = undo.as_ref().map_or_else(|| self.replaced(), |_| None);
+        let note = self.note.as_ref();
+        if let (None, None, Some(note)) = (&undo, replaced, note)
+            && let Err(error) = note.begins()
+        {
+            undo = Some(EngineError::from(error).into());
+        }
         let mut in_place = true;
         if undo.is_none() && replaced.is_none() {
             let main = self.shared.layout.main();
@@ -933,6 +949,12 @@ impl Writer {
                 engine::run(connection, "COMMIT", &[], None)
                     .and_then(|output| faults.fail(Fault::CommitUnheard).map(|()| output))
             });
+            // An older note says less about the log and nothing that is wrong.
+            if commit == Step::Succeeded
+                && let Some(Err(error)) = note.map(|note| note.ends(connection))
+            {
+                tracing::warn!(%error, "it is not written down how the log ends");
+            }
             replaced = self.replaced();
             in_place = replaced.is_none();
         } else if engine::in_transaction(connection) {

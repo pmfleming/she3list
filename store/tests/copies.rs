@@ -32,6 +32,23 @@ fn main_file(root: &Path) -> PathBuf {
     common::main_file(root, "alpha")
 }
 
+/// Run the cases of a test, several at a time: each has a directory of its own and mostly
+/// waits.
+async fn side_by_side<T: Future<Output = ()> + Send + 'static>(cases: impl Iterator<Item = T>) {
+    let few = std::sync::Arc::new(tokio::sync::Semaphore::new(6));
+    let mut running = tokio::task::JoinSet::new();
+    for case in cases {
+        let few = std::sync::Arc::clone(&few);
+        running.spawn(async move {
+            let _turn = few.acquire().await.unwrap();
+            case.await;
+        });
+    }
+    while let Some(ended) = running.join_next().await {
+        ended.unwrap_or_else(|error| std::panic::resume_unwind(error.into_panic()));
+    }
+}
+
 /// Every file below the directory that contains the text.
 fn holding(root: &Path, text: &str) -> Vec<PathBuf> {
     let mut found = Vec::new();
@@ -2201,5 +2218,262 @@ async fn a_log_that_is_back_in_time_is_no_loss() {
         until("it is looked at", || !store.health().open).await;
         ready(&store, "alpha").await;
         assert_eq!(store.health().files[0].without_log, lost, "{when}");
+    }
+}
+
+/// Whoever copies an older log of the same database back writes into the file that is there,
+/// so only what is in it says that it is not the last one. Its pages are older than those of
+/// the database or of the log that it has taken the place of. It is not read, whether the
+/// store ended in order or was killed, and nothing happens to the database.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_old_log_that_is_copied_back_is_not_read() {
+    side_by_side(
+        [Copies::Snapshots]
+            .into_iter()
+            .chain(NO_SNAPSHOTS)
+            .flat_map(|copies| {
+                [
+                    "in order",
+                    "killed",
+                    "killed after another start",
+                    "killed after the log was emptied",
+                    "killed before anything was written",
+                ]
+                .map(|ending| (copies, ending))
+            })
+            .map(|(copies, ending)| one_an_old_log_that_is_copied_back_is_not_read(copies, ending)),
+    )
+    .await;
+}
+
+async fn one_an_old_log_that_is_copied_back_is_not_read(copies: Copies, ending: &'static str) {
+    let case = format!("{copies:?}, {ending}");
+    let root = tempfile::tempdir().unwrap();
+    let main = main_file(root.path());
+    let log = log_of(&main);
+    let store = start(root.path(), alpha(copies));
+    let handle = ready(&store, "alpha").await;
+    add(&handle, "alpha", "first").await.unwrap();
+    let old = std::fs::read(&log).unwrap();
+    let more = async |handle: &store::Ready| {
+        for row in 0..50 {
+            let text = format!("row {row} {}", "x".repeat(200));
+            add(handle, "alpha", &text).await.unwrap();
+        }
+    };
+    let (rows, lost) = match ending {
+        "in order" => {
+            more(&handle).await;
+            assert!(store.shutdown(SOON).await);
+            (51, 0)
+        }
+        "killed" => {
+            more(&handle).await;
+            end_as_if_killed(store, &main).await;
+            (51, 50)
+        }
+        "killed after another start" => {
+            assert!(store.shutdown(SOON).await);
+            let store = start(root.path(), alpha(copies));
+            more(&ready(&store, "alpha").await).await;
+            end_as_if_killed(store, &main).await;
+            (51, 50)
+        }
+        "killed after the log was emptied" => {
+            let large = "x".repeat(700_000);
+            for row in 0..8 {
+                let text = format!("large {row} {large}");
+                add(&handle, "alpha", &text).await.unwrap();
+            }
+            until("the log is emptied", || {
+                std::fs::metadata(&log).unwrap().len() < 4 << 20
+            })
+            .await;
+            more(&handle).await;
+            end_as_if_killed(store, &main).await;
+            (59, 50)
+        }
+        _ => {
+            more(&handle).await;
+            assert!(store.shutdown(SOON).await);
+            let store = start(root.path(), alpha(copies));
+            ready(&store, "alpha").await;
+            end_as_if_killed_idle(store, &main).await;
+            (51, 0)
+        }
+    };
+    let before = std::fs::read(&main).unwrap();
+    std::fs::write(&log, &old).unwrap();
+
+    let store = start(root.path(), alpha(copies));
+    looked_at(&store).await;
+    let found = store.namespace("alpha").broken();
+    let found =
+        found.unwrap_or_else(|| panic!("{case}: it was read; {:?}", store.health().last_recovery));
+    assert!(found.detail.contains("log beside"), "{case}: {found:?}");
+    assert!(std::fs::read(&main).unwrap() == before, "{case}");
+    assert!(std::fs::read(&log).unwrap() == old, "{case}");
+    // The person takes it away again.
+    std::fs::remove_file(&log).unwrap();
+    if lost > 0 {
+        until("the right one is missed", || {
+            let open = store.namespace("alpha").broken();
+            open.is_some_and(|open| open.problem == Problem::MissingLog)
+        })
+        .await;
+        choose(&store, "alpha", Request::TryAgain).await;
+    }
+    let handle = ready(&store, "alpha").await;
+    let found = bodies(&handle, "alpha").await.len();
+    // What was only in the log that is gone may be more than the last rows.
+    assert!(
+        found <= rows - lost && found + lost + 9 >= rows,
+        "{case}: {found}"
+    );
+    assert_eq!(store.health().files[0].without_log, lost > 0, "{case}");
+    assert_eq!(store.health().last_recovery, None, "{case}");
+}
+
+/// The log that was there at a kill is cut to nothing, or an empty one is copied over it. It
+/// is the same file, and what was in it is missing all the same.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_log_that_was_cut_is_missed() {
+    for copies in [Copies::Snapshots].into_iter().chain(NO_SNAPSHOTS) {
+        let root = tempfile::tempdir().unwrap();
+        killed(root.path(), copies).await;
+        std::fs::write(log_of(&main_file(root.path())), "").unwrap();
+        let store = start(root.path(), alpha(copies));
+        looked_at(&store).await;
+        let found = store.namespace("alpha").broken();
+        let found = found.unwrap_or_else(|| panic!("{copies:?}: nobody hears of it"));
+        assert_eq!(found.problem, Problem::MissingLog, "{copies:?}");
+        choose(&store, "alpha", Request::TryAgain).await;
+        assert!(store.health().files[0].without_log, "{copies:?}");
+    }
+}
+
+/// Another process for the next test. It writes rows until it is killed, and says of each in
+/// a file that it is stored.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "only as another process of `a_killed_process_leaves_a_log_that_is_known`"]
+async fn writes_until_it_is_killed() {
+    use std::io::Write as _;
+    let Some(root) = std::env::var_os("SHE3LIST_KILLED").map(PathBuf::from) else {
+        return;
+    };
+    let store = start(&root, alpha(Copies::Never));
+    let handle = ready(&store, "alpha").await;
+    let mut row = bodies(&handle, "alpha").await.len();
+    let mut stored = std::fs::File::create(root.join("stored")).unwrap();
+    loop {
+        let text = format!("row {row} {}", "x".repeat(row % 7 * 900));
+        add(&handle, "alpha", &text).await.unwrap();
+        writeln!(stored, "{row}").unwrap();
+        row += 1;
+    }
+}
+
+/// A real kill, at any moment. The own log is always known again, so nobody is asked anything
+/// and every row is there that was stored. An older copy of it, of this process or of an
+/// earlier one, never is.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_killed_process_leaves_a_log_that_is_known() {
+    let root = tempfile::tempdir().unwrap();
+    let (main, stored) = (main_file(root.path()), root.path().join("stored"));
+    let log = log_of(&main);
+    let lines = || {
+        let text = std::fs::read_to_string(&stored).unwrap_or_default();
+        text.lines()
+            .last()
+            .map_or(0, |row| row.parse::<usize>().unwrap() + 1)
+    };
+    let run_until_killed = async |rows: usize, copied_after: usize| {
+        let _ = std::fs::remove_file(&stored);
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "writes_until_it_is_killed", "--ignored"])
+            .env("SHE3LIST_KILLED", root.path())
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let written = || {
+            let text = std::fs::read_to_string(&stored).unwrap_or_default();
+            text.lines().count()
+        };
+        until("it has written", || written() >= copied_after).await;
+        let old = std::fs::read(&log).unwrap();
+        until("it has written more", || written() >= rows).await;
+        child.kill().unwrap();
+        child.wait().unwrap();
+        old
+    };
+    let mut older = Vec::new();
+    for round in 0..12 {
+        let old = run_until_killed(4 + round * 3, 1 + round).await;
+        let acknowledged = lines();
+        if round % 3 == 2 {
+            let right = std::fs::read(&log).unwrap();
+            for (which, wrong) in [("this process", &old), ("an earlier one", &older)] {
+                std::fs::write(&log, wrong).unwrap();
+                let store = start(root.path(), alpha(Copies::Never));
+                looked_at(&store).await;
+                let found = store.namespace("alpha").broken();
+                assert!(found.is_some(), "{round}: a log of {which} was read");
+                assert!(store.shutdown(SOON).await);
+            }
+            std::fs::write(&log, right).unwrap();
+        }
+        let store = start(root.path(), alpha(Copies::Never));
+        looked_at(&store).await;
+        assert_eq!(store.namespace("alpha").broken(), None, "{round}");
+        let handle = ready(&store, "alpha").await;
+        let rows = bodies(&handle, "alpha").await;
+        assert!(
+            rows.len() >= acknowledged,
+            "{round}: {} {acknowledged}",
+            rows.len()
+        );
+        for (number, row) in rows.iter().enumerate() {
+            assert!(row.starts_with(&format!("row {number} ")), "{round}: {row}");
+        }
+        assert!(!store.health().files[0].without_log, "{round}");
+        assert!(store.shutdown(SOON).await);
+        older = old;
+    }
+}
+
+/// Somebody puts yet another log there as soon as the store has set the first one aside. Nobody
+/// has looked at the database without that one, so nothing is replaced: the store begins again,
+/// and sets that one aside as well.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_second_foreign_log_is_set_aside_as_well() {
+    for copies in [Copies::Snapshots].into_iter().chain(NO_SNAPSHOTS) {
+        let root = tempfile::tempdir().unwrap();
+        let main = main_file(root.path());
+        let log = log_of(&main);
+        let [first, second] =
+            ["first", "other"].map(|name| PathBuf::from(format!("{}.{name}", log.display())));
+        // Two logs without which the store has gone on.
+        for away in [&first, &second] {
+            killed_with(root.path(), copies, &format!("in {}", away.display())).await;
+            std::fs::rename(&log, away).unwrap();
+            let store = start(root.path(), alpha(copies));
+            choose(&store, "alpha", Request::TryAgain).await;
+            assert!(store.shutdown(SOON).await);
+        }
+        let before = std::fs::read(&main).unwrap();
+        std::fs::rename(&first, &log).unwrap();
+
+        let faults = Faults::default();
+        faults.once(Fault::LogAfterParting);
+        let store = Store::start(config(root.path()).with_faults(&faults), alpha(copies));
+        let found = broken(&store, "alpha").await;
+        let _ = answer(&store, "alpha", found.found_ms, answers(copies)[0]).await;
+        looked_at(&store).await;
+        assert!(!second.exists(), "{copies:?}: it was put there");
+        assert_eq!(store.health().last_recovery, None, "{copies:?}");
+        assert!(std::fs::read(&main).unwrap() == before, "{copies:?}");
+        ready(&store, "alpha").await;
+        let kept = &store.health().files[0].foreign_logs;
+        assert_eq!(kept.len(), 2, "{copies:?}: {kept:?}");
     }
 }

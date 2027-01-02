@@ -28,6 +28,7 @@ mod statement;
 pub mod testing;
 mod turns;
 mod writer;
+mod written;
 
 pub use choice::{Broken, NotDone, Problem};
 pub use config::{Migration, ReadOnly, Registration, StoreConfig, TableLimit};

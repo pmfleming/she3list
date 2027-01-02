@@ -15,7 +15,8 @@ use crate::{
         self, BESIDE, Beside, Create, Identity, Layout, Lock, Mark, SIDE_FILES, Sight, beside,
     },
     live::{CONNECTIONS, locked},
-    snapshots,
+    snapshots, turns,
+    written::{self, Found, LogNote},
 };
 use std::{
     collections::BTreeMap,
@@ -339,6 +340,8 @@ pub(crate) struct Opened {
     pub(crate) beside: Beside,
     /// Its log was missing, and somebody who knew that has gone on without it.
     pub(crate) without_log: bool,
+    /// Where it is written down how the log ends. Only for a file of its own.
+    pub(crate) note: Option<LogNote>,
     // Dropped after the database. `None` if nobody else may open the file.
     _session: Option<Lock>,
     _only: Only,
@@ -569,8 +572,8 @@ enum LogBeside {
 }
 
 /// What is known: the two files that were there together when the store opened them
-/// last, whether the log was emptied when it closed them, and the two that were there
-/// when it asked a person about them.
+/// last, how the log ended that it wrote (`written`), whether that was emptied when it
+/// closed them, and the two that were there when it asked a person about them.
 ///
 /// A file that was put back with its own log has a log that nobody knows, and is
 /// read with it. Only if the store has gone on without this very log once, it is never read
@@ -588,6 +591,11 @@ fn log_of(layout: &Layout, main: Mark) -> io::Result<LogBeside> {
     let log = log_beside(layout);
     let another = with.is_some_and(|with| Identity::of(&layout.log()).ok() != Some(with));
     let given_up = given_up(layout)?;
+    let found = if same {
+        written::look(layout, main)?
+    } else {
+        Found::Unknown
+    };
     Ok(match log {
         Some(log) if given_up.contains(&log.identity) => LogBeside::Strange(FOREIGN_LOG),
         Some(log)
@@ -597,9 +605,18 @@ fn log_of(layout: &Layout, main: Mark) -> io::Result<LogBeside> {
         {
             LogBeside::Strange(STRANGE_LOG)
         }
+        // Somebody may have copied another one over it, and it is the same file.
+        Some(_) if found == Found::Other => LogBeside::Strange(FOREIGN_LOG),
         Some(_) if same && another && emptied.is_none_or(|emptied| emptied == main) => {
             LogBeside::Strange(FOREIGN_LOG)
         }
+        // There was nothing in it when the store closed it. But if the power failed then, the
+        // log may be back as it was before.
+        Some(_) if same && emptied == Some(main) && found != Found::Whole => {
+            LogBeside::Strange(FOREIGN_LOG)
+        }
+        None if found == Found::Lost => LogBeside::Missing,
+        None if found == Found::Empty => LogBeside::Fits,
         None if same && another && emptied.is_none() => LogBeside::Missing,
         _ => LogBeside::Fits,
     })
@@ -620,8 +637,9 @@ fn has_foreign_log(layout: &Layout) -> io::Result<bool> {
     Ok(log.is_some() && with.is_some() && log != with)
 }
 
-/// The database has everything, and nothing is missing if its log is not there at the
-/// next start. That holds until somebody opens it again (`settle_in`).
+/// The database has everything, nothing is missing if its log is not there at the next
+/// start, and no log that is there then is its own. That holds until somebody opens it again
+/// (`settle_in`).
 pub(crate) fn note_emptied(layout: &Layout, file: Identity) -> io::Result<()> {
     let Some(main) = Mark::of(&layout.main()).filter(|main| main.identity == file) else {
         return Ok(());
@@ -904,7 +922,15 @@ pub(crate) fn open(
         // Nobody has looked at this database without that log yet. It may be sound, and then
         // it stays, whatever was chosen. Its own log may be missing as well.
         files::part(&main)?;
+        config
+            .faults
+            .replace(Fault::LogAfterParting, &layout.log())?;
         log = look_beside()?;
+        if matches!(log, LogBeside::Strange(_)) {
+            // Somebody has put another one there meanwhile, and nobody has answered
+            // for that.
+            return Err(NotOpened::new(Waiting::Opening, REPLACED));
+        }
     }
     let mut beside_it = log_beside(layout).map(|log| log.identity);
     // A check does not find that out. Only who was asked about that, and wants to try again,
@@ -1049,13 +1075,14 @@ pub(crate) fn open(
                     only.database = Some(database.trace());
                     still_there()?;
                     let beside = layout.beside_open();
+                    let mut note = None;
                     if alone {
                         // The log came back after it was missed, or has gone since it was
                         // seen. What was decided was about the other case.
                         if log_beside(layout).map(|log| log.identity) != beside_it {
                             return Err(EngineError::Other(REPLACED.into()));
                         }
-                        settle_in(layout, &database, version, (expected, beside), missing)?;
+                        note = settle_in(layout, &database, version, (expected, beside), missing)?;
                         // The log is empty, whatever the last writer left.
                         if let Some(together) = &together {
                             together.turn.note(false)?;
@@ -1069,10 +1096,10 @@ pub(crate) fn open(
                     if beside[0].is_none() || layout.beside_open() != beside {
                         return Err(EngineError::Other(REPLACED.into()));
                     }
-                    Ok((database, connections, beside))
+                    Ok((database, connections, beside, note))
                 };
                 match insist(&mut attempt) {
-                    Ok((database, connections, beside)) => {
+                    Ok((database, connections, beside, note)) => {
                         if clear_marker {
                             fs::remove_file(layout.marker())?;
                         }
@@ -1098,6 +1125,7 @@ pub(crate) fn open(
                             file: expected,
                             beside,
                             without_log: missing,
+                            note,
                             _session: session,
                             _only: only,
                         });
@@ -1255,18 +1283,25 @@ fn meet_engine(
 /// What the first process to have the file does for those that follow, while
 /// it is still alone: empty the log and say which engine is in use, and with which
 /// files. If the log of the last time is missing, it is never read again, also if it comes back.
+///
+/// All of that is written down before anything is written into the database: until then the
+/// notes of the last time hold, and after that they would call this log a foreign one.
 fn settle_in(
     layout: &Layout,
     database: &Database,
     version: &str,
     (file, beside): (Identity, Beside),
     without_log: bool,
-) -> Result<(), EngineError> {
+) -> Result<Option<LogNote>, EngineError> {
     let connection = database.connect()?;
     engine::run(&connection, "PRAGMA synchronous=FULL", &[], None)?;
-    container::note_engine(&connection, version)?;
-    engine::empty_log(&connection)?;
+    let known = container::knows_engine(&connection, version)?;
+    let note = layout.only.map(|_| LogNote::open(layout)).transpose()?;
+    if let Some(note) = &note {
+        note.empties(&connection)?;
+    }
     let mut lines = vec![("version", version.to_owned()), ("file", file.to_string())];
+    lines.extend(note.iter().map(|_| (written::NOTED, "1".into())));
     let named = BESIDE.into_iter().zip(beside);
     lines.extend(named.filter_map(|(name, file)| Some((name, file?.to_string()))));
     let mut logs = given_up(layout)?;
@@ -1277,7 +1312,17 @@ fn settle_in(
     }
     lines.extend(logs.iter().map(|log| (GIVEN_UP, log.to_string())));
     files::write_record(&layout.engine(), &lines)?;
-    Ok(())
+    if !known {
+        if let Some(note) = &note {
+            note.begins()?;
+        }
+        container::note_engine(&connection, version)?;
+        if let Some(note) = &note {
+            note.ends(&connection)?;
+        }
+    }
+    turns::empty_noted(&connection, layout, note.as_ref())?;
+    Ok(note)
 }
 
 fn stand_back(detail: &str) -> NotOpened {

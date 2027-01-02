@@ -369,6 +369,26 @@ pub(crate) fn empty_log(connection: &Connection) -> Result<(), EngineError> {
     }
 }
 
+/// The last frame of the log that this connection knows, and its number. `None`: there is
+/// none. Read through the engine, because whoever opens the file and closes it again takes
+/// the engine's lock on it away.
+pub(crate) fn last_frame(connection: &Connection) -> Result<Option<(u64, Vec<u8>)>, EngineError> {
+    let number = contained(|| Ok(connection.wal_state().map_err(classify)?.max_frame))?;
+    if number == 0 {
+        return Ok(None);
+    }
+    let page = integer(connection, "PRAGMA page_size", &[])?;
+    let page = page.and_then(|page| usize::try_from(page).ok());
+    let page = page.ok_or_else(|| EngineError::Other("the pages have no size".into()))?;
+    let mut frame = vec![0; 24 + page];
+    contained(|| {
+        connection
+            .wal_get_frame(number, &mut frame)
+            .map_err(classify)
+    })?;
+    Ok(Some((number, frame)))
+}
+
 /// Whether this connection has a transaction open.
 pub(crate) fn in_transaction(connection: &Connection) -> bool {
     !connection.get_auto_commit()

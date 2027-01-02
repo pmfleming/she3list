@@ -120,6 +120,10 @@ impl Layout {
     pub(crate) fn engine(&self) -> PathBuf {
         self.named("engine")
     }
+    /// How the log ends that lies beside the database (`written`). Only for a file of its own.
+    pub(crate) fn written(&self) -> PathBuf {
+        self.named("written")
+    }
     /// Exists while the database needs to be checked.
     pub(crate) fn marker(&self) -> PathBuf {
         self.named("recover")

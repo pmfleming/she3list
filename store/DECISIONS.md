@@ -294,6 +294,27 @@ it checks the file, or while it replaces it. This is what the store does about i
   over new ones, so it is foreign, also if the database looks as if the two had been put back together.
   If it comes back before the store has opened the database without it, it is simply read.
   `FileHealth::without_log` says which of the two it was, so nobody has to guess from his answer.
+- **An old log is known by what is in it.** `cp old-wal <database>-wal` writes into the file that
+  is there, so which file it is says nothing. In a file of its own the store therefore notes
+  after every commit, before the change is called stored, what the last frame of the log is and
+  where (`she3list.<namespace>.written`). The sum in its head is made of everything before it, and of
+  two numbers that the engine makes anew each time the log begins again. So a log with that frame
+  has everything that was stored, and no older copy has it, neither of this log nor of an earlier one.
+  If it is not there, the log is foreign; if the log is empty and should not be, it is missing. The note
+  says when the log is empty, too, and after an orderly end every log with something in it is foreign.
+  It costs one small write for each commit, without waiting for the disk, and three that wait each
+  time the log is emptied. What may be lost of it in a power failure makes it ask for less, so the right
+  log always passes.
+- **What that does not see.** (1) The first commit after the log was emptied: between the moment
+  before it and the moment when its end is noted, the store does not know how the log ends. If the
+  process is killed in these few milliseconds, whatever log is put there then is read. (2) A kill
+  between any other commit and its note: a copy that was made in exactly that state lacks at most the
+  one change that nobody was told is stored. (3) After a power failure the last notes may be missing, so a
+  copy from the last seconds before it may pass, without the changes of those seconds; if the first
+  note since the log was emptied is missing as well, so may any. (4) If somebody writes over the
+  database as well, the store takes the two for a pair that was put back together, as before.
+  (5) The shared file: its log is that of several processes, and only its identity is compared.
+  (6) The first start after an earlier version of the store, which has left no note.
 - **After an orderly end there is no log.** With a file for each namespace the store empties it
   when it ends, if nobody is reading. So whoever stops the service, puts a backup there in any
   way and starts it again is not asked anything.

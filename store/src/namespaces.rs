@@ -7,6 +7,7 @@ use crate::{
     guard::{self, Allowed},
     statement::Row,
     turns,
+    written::LogNote,
 };
 use std::time::{Duration, Instant};
 use store_logic::{
@@ -160,7 +161,7 @@ fn check_tables(connection: &Connection, registration: &Registration) -> Result<
 pub(crate) fn prepare(
     connection: &Connection,
     registration: &Registration,
-    (layout, busy_wait): (&Layout, Duration),
+    (layout, note, busy_wait): (&Layout, Option<&LogNote>, Duration),
     deadline: Instant,
 ) -> Result<(), NotPrepared> {
     {
@@ -174,7 +175,14 @@ pub(crate) fn prepare(
     if result.is_ok() {
         // If the outcome is unknown the file is reopened, and the recorded
         // version then says whether the migration happened.
-        engine::run(connection, "COMMIT", &[], None).map_err(NotPrepared::Later)?;
+        let commit = || {
+            if let Some(note) = note {
+                note.begins()?;
+            }
+            engine::run(connection, "COMMIT", &[], None)?;
+            note.map_or(Ok(()), |note| note.ends(connection))
+        };
+        commit().map_err(NotPrepared::Later)?;
     } else if engine::in_transaction(connection) {
         engine::run(connection, "ROLLBACK", &[], None)?;
     }
