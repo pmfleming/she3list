@@ -326,9 +326,7 @@ it checks the file, or while it replaces it. This is what the store does about i
   the times of files are made with the same one. A computer without a battery begins far in the past until
   the network corrects it. So a log is deleted only if it seems to be between seven and thirty days old. If it
   seems older, or comes from the future, the clock was wrong then or is now: it gets the present time in its
-  name, and the seven days begin again. So a log may stay longer, if the computer was off for a month. It goes
-  early only if the clock jumps ahead by a few days or weeks, so that the log seems to be of an age that can be
-  true. Against that there would have to be a second clock that goes on while the computer is off.
+  name, and the seven days begin again. So a log may stay longer, if the computer was off for a month.
   **A clock that begins in the past at every start**, and is corrected minutes later, neither deletes a log too early
   nor keeps it for ever. Both happened until 2 January 2027. For the first hour of a process, a log that comes
   from the future says that the clock is not right yet, and keeps its name and its time. (Before, its seven days
@@ -337,11 +335,24 @@ it checks the file, or while it replaces it. This is what the store does about i
   again. And if the last change in a log is younger than the time in its name, the clock was behind when it was
   set aside, because nobody writes into it after that: its seven days begin when the clock has passed that
   change. (Before, a clock that was ten days behind had a log deleted minutes after it was set aside.)
-  What stays: a clock that begins where the computer was switched off, which is later than the last change. If
-  the log is set aside before the clock is corrected by seven to thirty days, it goes at the next look. And where
-  the clock is not corrected within the hour, the days begin again at every start, as before.
+  **A correction while the store runs** takes no days from a log. The system also counts how long the computer has
+  been on, without that clock, and the process that has a database open compares the two at every look, before it
+  deletes anything. If the clock has jumped ahead by a minute or more, each log that this process has given its
+  name gets one that is later by as much. So it goes seven days after it was set aside, and not before. It does
+  not matter how old the last change in it is, nor by how much the clock was behind. A log that was there when
+  the process began keeps its time, because nobody knows by which clock it has it. If it were made younger as
+  well, a computer that is ten days behind at every start could keep it for ever.
+  **The rule that is left:** a log goes too early, by as much as the clock was behind, exactly if all of this is
+  so. Its name is from a clock that was behind by a minute up to thirty days, and later than the last change in
+  the log. And the process that gave the name did not see the correction: it had ended, another process had the
+  database by then, or the clock was corrected while the computer was off. If it was behind by more than thirty
+  days, the seven days begin again when it is right. Under a minute nothing is done, and the log goes earlier by
+  that. The name can also come from such a clock if the log was set aside with the right one: where the clock is
+  still behind after the first hour, every log from the future gets its time. If that is so at every start, the
+  days begin again each time. The test `known_left_over_a_correction_that_nobody_sees_takes_days_from_a_log` holds
+  this as it is. Against it there would have to be a second clock that goes on while the computer is off.
   A log cannot be lost by its new name: that never replaces another file, and whoever is killed meanwhile
-  leaves it under one of the two.
+  leaves it under one of its names.
 - **Who deletes, deletes all of it.** Decided by the owner on the same day. If a person chooses to
   delete the database, every log that was set aside for it goes in the same act. If the question was
   about the log itself, that log and the earlier ones are deleted and the database stays if it is sound. A log

@@ -43,6 +43,8 @@ const LOG: &str = SIDE_FILES[0];
 const KEPT_ASIDE_MS: i64 = 7 * 24 * 60 * 60 * 1000;
 /// How old such a log can be. If it seems to be older, the clock was wrong, then or now.
 const BELIEVED_MS: i64 = 30 * 24 * 60 * 60 * 1000;
+/// By how much the clock has to be corrected before a log gets another time for it.
+const CORRECTED_MS: i64 = 60 * 1000;
 /// The ending of a log while the store takes it away and has not looked at it there yet. If the
 /// process is killed then, the next start gives the name back (`return_log`).
 const PARTING: &str = ".parting-wal";
@@ -915,6 +917,66 @@ pub(crate) fn delete_foreign_logs(layout: &Layout) -> io::Result<()> {
     sync_directory(&layout.directory)
 }
 
+/// The clock of the computer, as long as one process runs. If it was behind and is corrected, the
+/// process finds that out: how long the computer has been on is counted without this clock.
+#[derive(Debug, Default)]
+pub(crate) struct Clock {
+    /// When the computer was started, as the clock had it at the last look.
+    started_ms: i64,
+    /// The logs that were there at the first look. Their names are not from this process, and
+    /// nobody knows by which clock they are.
+    earlier: Option<Vec<PathBuf>>,
+}
+
+/// For how long the computer has been on, also asleep.
+pub(crate) fn up_ms() -> i64 {
+    let up = rustix::time::clock_gettime(rustix::time::ClockId::Boottime);
+    up.tv_sec * 1000 + up.tv_nsec / 1_000_000
+}
+
+impl Clock {
+    /// If the clock was behind until now, the logs that this process has set aside have names
+    /// that are too old by as much. Give them the right ones, and say whether there were any.
+    ///
+    /// Not those from before. A computer may be that much behind at every start, and then each
+    /// of them would make such a log younger, so that it is never deleted.
+    pub(crate) fn correct(&mut self, layout: &Layout, now: i64, up: i64) -> io::Result<bool> {
+        let logs = parted(layout)?;
+        let started = now.saturating_sub(up);
+        let behind = started.saturating_sub(self.started_ms);
+        let Some(earlier) = &self.earlier else {
+            self.earlier = Some(logs.into_iter().map(|(path, _)| path).collect());
+            self.started_ms = started;
+            return Ok(false);
+        };
+        if behind.saturating_abs() < CORRECTED_MS {
+            return Ok(false);
+        }
+        let mut changed = false;
+        if behind > 0 {
+            let is_log = |path: &Path| {
+                path.as_os_str()
+                    .as_encoded_bytes()
+                    .ends_with(LOG.as_bytes())
+            };
+            let own = |path: &Path| is_log(path) && !earlier.iter().any(|known| known == path);
+            for (path, since) in logs.iter().filter(|(path, _)| own(path)) {
+                let name = free_name(&layout.main(), since.saturating_add(behind))?;
+                rename_new(path, &name)?;
+                changed = true;
+                tracing::warn!(
+                    path = %name.display(),
+                    "the clock was behind when this log was set aside, and now it has the right time"
+                );
+            }
+        }
+        // If it did not work, the next look tries again. A log that has its new name already
+        // gets a later one then, and stays for longer.
+        self.started_ms = started;
+        Ok(changed)
+    }
+}
+
 /// Delete the logs whose time is over. Say whether anything was changed, and when the time of
 /// the next one is over.
 ///
@@ -1305,8 +1367,11 @@ mod tests {
                 // Started every day, a little later each time.
                 for day in 0..7 {
                     let now = NOW + day * (DAY + 1) + 1;
-                    for (clock, settled) in [(now - late, false), (now + 60_000, true)] {
-                        expire_foreign_logs(&layout, clock, settled)?;
+                    let mut clock = Clock::default();
+                    for (now, up, settled) in [(now - late, 1, false), (now + 60_000, 60_001, true)]
+                    {
+                        clock.correct(&layout, now, up)?;
+                        expire_foreign_logs(&layout, now, settled)?;
                         assert_eq!(foreign_logs(&layout)?.len(), 1, "{case}: day {day}");
                     }
                 }
@@ -1319,6 +1384,89 @@ mod tests {
                 assert_eq!(foreign_logs(&layout)?, [], "{case}");
                 drop(root);
             }
+        }
+        Ok(())
+    }
+
+    /// The clock is behind, is later than the last change of a log, and is corrected while the
+    /// process runs that has given the log its name. The log stays for seven days all the same.
+    /// So does one that came by its name earlier and by the right clock, if this process has
+    /// given it another one because its own clock was behind for so long.
+    #[test]
+    fn a_clock_that_is_corrected_takes_no_days_from_a_log() -> io::Result<()> {
+        const DAY: i64 = 24 * 60 * 60 * 1000;
+        const HOUR: i64 = DAY / 24;
+        const NOW: i64 = 20_000 * DAY;
+        for late in [2, 3, 6, 7, 10, 20, 29, 31, 400].map(|days| days * DAY) {
+            for earlier in [false, true] {
+                let case = format!("{} days late, set aside earlier: {earlier}", late / DAY);
+                let (_root, layout) = one_directory()?;
+                let named = |at: i64| beside(&layout.main(), &format!("{FOREIGN}{at}{LOG}"));
+                // The computer starts at this moment, and its clock is right two hours later.
+                let mut clock = Clock::default();
+                let mut look = |after: i64, late: i64| {
+                    let now = NOW + after - late;
+                    clock.correct(&layout, now, after)?;
+                    expire_foreign_logs(&layout, now, after > HOUR)?;
+                    foreign_logs(&layout)
+                };
+                let set_aside = if earlier { NOW - DAY } else { NOW + HOUR };
+                let put = |at: i64| -> io::Result<()> {
+                    fs::write(named(at), "a log")?;
+                    date(&named(at), NOW - 500 * DAY)
+                };
+                if earlier {
+                    put(set_aside)?;
+                }
+                look(1, late)?;
+                if !earlier {
+                    put(set_aside - late)?;
+                }
+                look(HOUR + 1, late)?;
+                look(2 * HOUR, 0)?;
+                for day in 1..6 {
+                    assert_eq!(look(day * DAY, 0)?.len(), 1, "{case}: after {day} days");
+                }
+                let until = foreign_logs(&layout)?[0].until_ms;
+                if !earlier {
+                    assert_eq!(until, set_aside + 7 * DAY, "{case}");
+                }
+                assert!(until <= NOW + 2 * HOUR + 7 * DAY, "{case}: {until}");
+                assert_eq!(look(until - 1 - NOW, 0)?.len(), 1, "{case}: too early");
+                assert_eq!(look(until - NOW, 0)?, [], "{case}: too late");
+            }
+        }
+        Ok(())
+    }
+
+    /// The rule that is left. Nobody sees it if the clock is corrected while the store does not
+    /// run, and then a log loses as many days as the clock was behind, unless it seems to be older
+    /// than thirty. A correction of less than a minute is not made good.
+    #[test]
+    fn known_left_over_a_correction_that_nobody_sees_takes_days_from_a_log() -> io::Result<()> {
+        const DAY: i64 = 24 * 60 * 60 * 1000;
+        const NOW: i64 = 20_000 * DAY;
+        for (late, seen, left) in [
+            (3 * DAY, false, Some(4 * DAY)),
+            (10 * DAY, false, None),
+            (30 * DAY, false, None),
+            (30 * DAY + 1, false, Some(7 * DAY)),
+            (59_999, true, Some(7 * DAY - 59_999)),
+            (60_000, true, Some(7 * DAY)),
+        ] {
+            let (_root, layout) = one_directory()?;
+            let mut clock = Clock::default();
+            clock.correct(&layout, NOW - late, 1000)?;
+            let log = beside(&layout.main(), &format!("{FOREIGN}{}{LOG}", NOW - late));
+            fs::write(&log, "a log")?;
+            date(&log, NOW - 500 * DAY)?;
+            if !seen {
+                clock = Clock::default();
+            }
+            clock.correct(&layout, NOW, 1000)?;
+            expire_foreign_logs(&layout, NOW, true)?;
+            let found = foreign_logs(&layout)?.first().map(|log| log.until_ms - NOW);
+            assert_eq!(found, left, "{late} ms late, seen: {seen}");
         }
         Ok(())
     }
