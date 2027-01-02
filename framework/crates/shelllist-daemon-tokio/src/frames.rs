@@ -55,6 +55,19 @@
 //!   connection goes on after each of these.
 //! - A call has its place until its answer is written. A caller that does not read its answers
 //!   runs out of places, not the daemon out of memory.
+//! - **The body of a request has 30 seconds** to be whole once its header is there
+//!   ([`FrameLimits::request`]). After that the connection is closed. A caller that has sent no
+//!   header may be silent for as long as it likes.
+//! - **Requests have a limit for the whole daemon**, 192 MiB ([`FrameLimits::all_request_bytes`]).
+//!   Each counts from its header until its work has ended, whether its caller is still there or
+//!   not. One for which there is no room is skipped and turned away with [`NotDone::Busy`]. One of
+//!   64 KiB or less does not count and always has room, so nobody is kept from asking something
+//!   small.
+//! - **Answers that are not written have one too**, also 192 MiB
+//!   ([`FrameLimits::all_answer_bytes`]), and one connection may have half of it. They do not
+//!   share with states, which can be asked for again. An answer for which there is no room is
+//!   lost: the caller gets [`Unknown::Unwritable`], and the journal a warning. One of 64 KiB or
+//!   less does not count and is always kept.
 //! - After the time of its method the answer is [`Unknown::Late`]. If the method panics it is
 //!   [`Unknown::Broke`] with a ticket, and the journal has the same ticket.
 //! - A method that is declared without a policy has the limits of [`MethodPolicy::new`], and
@@ -82,20 +95,20 @@
 //!   ([`FrameLimits::all_watches`]). One more ends with [`NotDone::Busy`], also one that follows
 //!   an answer.
 //! - **What waits to be written has a limit for the whole daemon**, 256 MiB
-//!   ([`FrameLimits::all_unsent_bytes`]), and one connection may have 64 MiB of that
+//!   ([`FrameLimits::all_unsent_bytes`]), and one connection may have 128 MiB of that
 //!   ([`FrameLimits::unsent_bytes`]). The first state counts as an event does, and a body that
-//!   several connections share counts for each. A single state can be 64 MiB: no stream is
-//!   declared with more, and one that were would go over the limit by what it has more. When
-//!   there is no room:
+//!   several connections share counts for each. When there is no room:
 //!   - An event is left out, and the reader is a slow one: `Missed`, and then the whole state.
-//!   - The whole state is not kept. The service is asked for it again when there is room. After
-//!     `Missed` this may take as long as it takes, because who does not read is cut off. A
-//!     watch that begins has 30 seconds ([`FrameLimits::state`]) and ends with
+//!   - The whole state is not kept, and nothing listens for changes of it meanwhile. When there
+//!     is room for as much, that room is kept and the service is asked for the state again. After
+//!     `Missed` this may take as long as it takes: who does not read is cut off after 30 seconds,
+//!     and what it had is free then. It takes longer only if others are quicker to use that. A
+//!     watch that begins has 30 seconds in all ([`FrameLimits::state`]) and ends with
 //!     [`NotDone::Busy`] then.
 //!   - While nothing at all is left, a new watch ends with [`NotDone::Busy`] at once.
-//!   - The end of a watch is always sent. It can be over the limit, by 64 KiB for each.
-//!
-//!   Answers have a limit of their own: each has a place among the calls until it is written.
+//! - The end of a watch always comes. It can have 64 KiB ([`api::MOST_ENDED`]), so the watch
+//!   counts until its end is written. Only when its caller has stopped it, or the daemon goes away,
+//!   is its place free at once: those ends have a few bytes.
 //! - If the service panics, the watch ends with [`Refused::Failed`] and a ticket.
 //!
 //! # The end of a connection
@@ -103,13 +116,26 @@
 //! - **After a bad frame** nothing more is read, and the connection is closed.
 //! - When the caller closes its side the connection is over. What was not written is not.
 //! - While 128 last frames wait to be written ([`FrameLimits::unsent_ends`]) nothing more is
-//!   read, so that a caller who asks and never reads is held back. A caller must therefore read
-//!   while it writes.
+//!   read, and before that never more than can lead to so many. So a caller who asks and never
+//!   reads is held back, and a caller must read while it writes.
 //! - **When the daemon goes away**, nobody can connect any more, and every watch ends with
 //!   `Ended::Closing`. New calls are answered [`NotDone::Stopping`]. Calls that are under way
 //!   have 3 seconds ([`FrameLimits::closing`]) and are answered. Then the connection is closed.
+//! - What waits for a caller that has gone is dropped at once, and its watches are over, also
+//!   while work that it has asked for goes on.
 //! - [`FrameService::gone`] is told when a connection has ended, and once more after each work
 //!   that went on and ended later.
+//!
+//! # How much there can be
+//!
+//! - **What a daemon declares may be at most half of what there is for it**: a state half of
+//!   [`FrameLimits::unsent_bytes`], a request or an answer half of what there is for all. So a
+//!   large one does not have to wait until nothing else is there.
+//!   What says which part of a stream is watched may be 64 KiB, because it is kept with the watch.
+//!   [`FrameListener::serve`] gives an error at once for a daemon that declares more.
+//! - The journal has a warning once each time the watches or the bytes of all callers are used
+//!   up, and not again before half of them was free.
+//! - The sum of all this is in `framework/contracts/socket-connection.md`.
 //!
 //! # Secrets
 //!
@@ -160,7 +186,7 @@ mod tables;
 use places::Places;
 pub use refusal::{refusal, refuse, say};
 use room::Room;
-use shares::Shares;
+use shares::{SMALL, Shares};
 pub use states::States;
 #[doc(hidden)]
 pub use tables::of_the_macro;
@@ -174,6 +200,10 @@ pub use tables::of_the_macro;
 pub trait FrameService: Send + Sync + 'static {
     /// The same constant that the callers have.
     const OPENING: Opening;
+
+    /// The most bytes that its tables declare, for [`FrameListener::serve`] to see at its start
+    /// whether there can be room for them. [`serve_tables!`](crate::serve_tables) knows them.
+    const LARGEST: Largest = Largest::NOTHING;
 
     /// What is behind the number of a method. `None`: this daemon does not serve it.
     fn method(&self, method: u16) -> Option<ServedMethod>;
@@ -241,6 +271,40 @@ pub struct ServedStream {
     pub name: &'static str,
     /// The most bytes of what says which part of it.
     pub part: u32,
+}
+
+/// The most bytes of a body, of each sort, that a daemon declares.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Largest {
+    pub request: u32,
+    pub answer: u32,
+    /// The whole state, or what follows it.
+    pub state: u32,
+    /// What says which part of a stream is watched.
+    pub part: u32,
+}
+
+impl Largest {
+    pub const NOTHING: Self = Self {
+        request: 0,
+        answer: 0,
+        state: 0,
+        part: 0,
+    };
+
+    /// The larger one of each sort.
+    #[must_use]
+    pub const fn or(self, other: Self) -> Self {
+        const fn larger(one: u32, other: u32) -> u32 {
+            if one > other { one } else { other }
+        }
+        Self {
+            request: larger(self.request, other.request),
+            answer: larger(self.answer, other.answer),
+            state: larger(self.state, other.state),
+            part: larger(self.part, other.part),
+        }
+    }
 }
 
 /// Who asks: one connection, by a name that the listener made. Nothing a caller sends is in
@@ -390,11 +454,18 @@ pub struct FrameLimits {
     pub unsent_bytes: usize,
     /// The same of all connections together.
     pub all_unsent_bytes: usize,
+    /// Of requests in all, from their header until their work has ended. Small ones do not count.
+    pub all_request_bytes: usize,
+    /// Of answers in all that are not written. One connection may have half. Small ones do not
+    /// count.
+    pub all_answer_bytes: usize,
     /// Last frames that wait on one connection before its caller is not heard any more.
     pub unsent_ends: usize,
     /// Work that still runs although nobody waits for it.
     pub abandoned: usize,
     pub opening: Duration,
+    /// For the body of a request, from its header to its end.
+    pub request: Duration,
     /// For one frame.
     pub write: Duration,
     /// How much longer a caller may let the daemon wait than there is nothing for it.
@@ -417,11 +488,14 @@ impl Default for FrameLimits {
             all_watches: 1024,
             unsent_events: 16,
             unsent_event_bytes: 4 * 1024 * 1024,
-            unsent_bytes: 64 * 1024 * 1024,
+            unsent_bytes: 128 * 1024 * 1024,
             all_unsent_bytes: 256 * 1024 * 1024,
+            all_request_bytes: 192 * 1024 * 1024,
+            all_answer_bytes: 192 * 1024 * 1024,
             unsent_ends: 128,
             abandoned: 64,
             opening: Duration::from_secs(5),
+            request: Duration::from_secs(30),
             write: Duration::from_secs(5),
             behind: Duration::from_secs(30),
             state: Duration::from_secs(30),
@@ -443,6 +517,8 @@ impl FrameLimits {
                 self.unsent_events,
                 self.unsent_bytes,
                 self.all_unsent_bytes,
+                self.all_request_bytes,
+                self.all_answer_bytes,
                 self.unsent_ends,
                 self.abandoned,
             ]
@@ -450,6 +526,7 @@ impl FrameLimits {
             .all(|it| *it > 0)
                 && [
                     self.opening,
+                    self.request,
                     self.write,
                     self.behind,
                     self.state,
@@ -459,6 +536,41 @@ impl FrameLimits {
                 .all(|it| !it.is_zero()),
             "the limits of a socket must be more than nothing"
         );
+        Ok(())
+    }
+
+    /// Whether all that a daemon declares is at most half of what there may be. What is larger
+    /// would have to wait until nearly nothing else is there, and could wait for ever.
+    fn have_room_for(&self, largest: Largest) -> Result<()> {
+        let unsent = self.unsent_bytes.min(self.all_unsent_bytes);
+        // It is kept as long as the watch, and there are limits for how many those are, and not for
+        // their bytes.
+        ensure!(
+            largest.part as usize <= SMALL,
+            "this daemon declares a part of a stream of {} bytes, and that may be at most {SMALL}",
+            largest.part
+        );
+        for (what, declared, most, limit) in [
+            (
+                "request",
+                largest.request,
+                self.all_request_bytes,
+                "all_request_bytes",
+            ),
+            (
+                "answer",
+                largest.answer,
+                self.all_answer_bytes,
+                "all_answer_bytes",
+            ),
+            ("state", largest.state, unsent, "unsent_bytes"),
+        ] {
+            ensure!(
+                declared as usize <= most / 2,
+                "this daemon declares a {what} of {declared} bytes, and that may be at most half \
+                 of the {most} that there are for it (`FrameLimits::{limit}`)"
+            );
+        }
         Ok(())
     }
 }
@@ -478,6 +590,7 @@ impl FrameListener {
     }
 
     /// Serves until `stop`, and then until every connection has ended.
+    /// An error at once when the daemon declares more than there can be room for.
     pub async fn serve<S: FrameService>(
         self,
         service: Arc<S>,
@@ -485,6 +598,7 @@ impl FrameListener {
         stop: impl Future<Output = ()>,
     ) -> Result<()> {
         limits.validate()?;
+        limits.have_room_for(S::LARGEST)?;
         let JsonlListener {
             listener,
             uid,

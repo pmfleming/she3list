@@ -88,6 +88,18 @@ async fn work_is_held_to_its_end_and_a_daemon_that_ends_lets_nobody_in() {
         go: Notify::new(),
         gone,
     });
+    // What its tables declare is seen at the start.
+    let too_small = FrameLimits {
+        unsent_bytes: 1024 * 1024,
+        ..FrameLimits::default()
+    };
+    let other = FrameListener::bind(&folder, "other").await.unwrap();
+    let refused = other.serve(service.clone(), too_small, std::future::pending());
+    let said = refused.await.unwrap_err().to_string();
+    assert!(
+        said.contains("declares a state of 16777216 bytes"),
+        "{said}"
+    );
     let limits = FrameLimits::default();
     let serving = tokio::spawn(listener.serve(service.clone(), limits, std::future::pending()));
 

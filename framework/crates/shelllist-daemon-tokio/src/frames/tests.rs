@@ -131,6 +131,8 @@ pub enum Part {
     Done,
     /// The newest value of a channel.
     Newest,
+    /// 200 bytes, which never change.
+    Wide,
     /// Its first state is larger than an event may be.
     Large,
     /// And this one grows too large.
@@ -159,6 +161,12 @@ struct Service {
     /// Lets one of them on.
     go: Notify,
     gone: Mutex<Vec<String>>,
+    /// The most that its methods take.
+    request_bytes: usize,
+    /// How long the answer of the slow method is, if it is not as declared.
+    answer_bytes: Option<usize>,
+    /// How long a state takes.
+    slow: Duration,
     numbers: broadcast::Sender<Arc<Body>>,
     newest: tokio::sync::watch::Sender<(u64, Vec<u8>)>,
     number: AtomicU64,
@@ -176,6 +184,9 @@ impl Service {
             ended: AtomicUsize::new(0),
             go: Notify::new(),
             gone: Mutex::default(),
+            request_bytes: MOST as usize,
+            answer_bytes: None,
+            slow: Duration::ZERO,
             numbers: broadcast::channel(1_000).0,
             newest: tokio::sync::watch::Sender::default(),
             number: AtomicU64::new(0),
@@ -224,7 +235,7 @@ impl FrameService for Service {
             _ => return None,
         };
         let policy = MethodPolicy {
-            request_bytes: MOST as usize,
+            request_bytes: self.request_bytes,
             ack_budget_ms: self.time,
             max_owner_in_flight: self.at_once,
             ..MethodPolicy::new(execution, Sensitivity::Effect, "test")
@@ -244,7 +255,15 @@ impl FrameService for Service {
     async fn call(&self, asker: Asker, method: u16, parameters: Body) -> Body {
         let method = test_api::Method::from_number(method).unwrap();
         match test_api::Request::read(method, &parameters) {
-            Ok(request) => request.answer(self, asker).await.unwrap_or_else(api::lost),
+            Ok(request) => {
+                let answer = request.answer(self, asker).await.unwrap_or_else(api::lost);
+                let long = self
+                    .answer_bytes
+                    .filter(|_| method == test_api::Method::Work);
+                long.map_or(answer, |long| {
+                    body(&Ok::<_, Refused<Never>>(vec![7_u8; long]))
+                })
+            }
             Err(_) => api::refusal(&Refused::NotDone(NotDone::Unreadable)),
         }
     }
@@ -270,6 +289,11 @@ impl test_api::Handler for Service {
         match asked.passphrase.reveal_secret().as_str() {
             PASSPHRASE => Ok(()),
             "" => panic!("what was sent: {PASSPHRASE}"),
+            slow if slow.starts_with("slow") => {
+                self.begun.fetch_add(1, Ordering::SeqCst);
+                self.go.notified().await;
+                Ok(())
+            }
             _ => Err(Refused::Said(NotUnlocked::Wrong)),
         }
     }
@@ -308,6 +332,7 @@ impl test_api::Handler for Service {
 
     async fn count(&self, part: Part, _: Asker) -> Answer<States<test_api::Count>, NotWatched> {
         self.watched.fetch_add(1, Ordering::SeqCst);
+        sleep(self.slow).await;
         // Before the state is read, so that nothing falls between the two.
         let changes = self.numbers.subscribe();
         let now = (self.number.load(Ordering::SeqCst), Vec::new());
@@ -320,6 +345,7 @@ impl test_api::Handler for Service {
                 self.newest.send_modify(|(number, _)| *number += 1);
                 States::of(values)
             }
+            Part::Wide => States::new(&(0, vec![0; 200]), futures::stream::pending()),
             Part::Large => States::new(&(0, vec![0; MOST as usize]), futures::stream::empty()),
             Part::Grows => {
                 let later = [(1, vec![0; MOST as usize]), (2, vec![])];
@@ -525,6 +551,7 @@ async fn all(stream: &mut UnixStream) -> Vec<u8> {
     read
 }
 
+mod bounds;
 mod calls;
 mod ends;
 mod goes_on;

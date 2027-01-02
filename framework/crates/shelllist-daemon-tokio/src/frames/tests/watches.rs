@@ -273,8 +273,8 @@ async fn until_taken(peer: &mut Peer, first: u64) {
     }
 }
 
-/// A door behind which one caller does not read, and has nearly all that may be unsent: fewer
-/// than 100 bytes are left.
+/// A door behind which one caller does not read, and has nearly all that may be unsent: there is
+/// room for a small state, and none for one of 200 bytes.
 async fn nearly_full(state: Duration) -> (Door, Peer) {
     const ALL: usize = 4 * 1024 * 1024;
     let limits = FrameLimits {
@@ -289,8 +289,8 @@ async fn nearly_full(state: Duration) -> (Door, Peer) {
     let mut stuck = door.caller().await;
     stuck.watch(1, &Part::Numbers).await;
     stuck.count(1).await;
-    let event = door.service.count(ALL - 100);
-    assert!((ALL - 100..ALL).contains(&(event.length() as usize)));
+    let event = door.service.count(ALL - 256 - 400);
+    assert!((ALL - 256 - 400..ALL - 256 - 300).contains(&(event.length() as usize)));
     sleep(SOON).await;
     assert_eq!(Arc::strong_count(&event), 2, "it waits");
     (door, stuck)

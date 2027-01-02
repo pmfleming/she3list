@@ -24,9 +24,11 @@ Of the listener. The tests are in `src/frames/` of `shelllist-daemon-tokio`.
 | `socket.listener.state_first` | The first event of a watch is the whole state, and so is the first event after every `Missed`. | `a_watch_begins_with_the_whole_state_and_ends_once`, `a_watcher_that_does_not_read_misses_events_and_gets_the_whole_state` |
 | `socket.listener.missed` | An event that a watcher does not get is counted in a `Missed` that it gets, unless its watch ends before. | `a_watcher_that_does_not_read_misses_events_and_gets_the_whole_state`, `a_reader_that_is_too_slow_misses_what_waits_and_nothing_else` |
 | `socket.listener.same_bytes` | All watchers of an event get the same body, which is encoded and kept once. | `two_watchers_get_the_same_bytes_and_they_are_written_once`, `unsent_events_share_their_body` |
-| `socket.listener.bounded` | What is kept for one connection has a limit that the caller cannot raise, whether it reads or not. | `one_caller_has_only_its_share`, `a_caller_that_asks_and_never_reads_is_held_back_and_cut_off`, `a_call_counts_until_its_answer_is_written`, `there_are_so_many_watches_on_a_connection`, `there_are_so_many_connections_and_one_that_ends_makes_room` |
-| `socket.listener.bounded_in_all` | So has what is kept for all connections together: the number of watches, and the bytes of states and events that are not written. A caller that reads still gets every change while another uses all of it, if need be as `Missed` and the whole state. | `all_callers_together_have_so_many_watches`, `what_waits_for_all_callers_together_is_bounded_and_first_states_count`, `a_caller_that_reads_goes_on_while_another_has_all_the_room`, `a_first_state_waits_for_room_and_is_refused_when_none_comes` |
-| `socket.listener.caught_up` | A caller that lets the daemon wait for longer than there is nothing for it, by the time for this, is cut off, also when it takes each frame in time. | `a_reader_that_never_catches_up_is_cut_off_and_a_quick_one_is_not` |
+| `socket.listener.bounded` | What is kept for one connection has a limit that the caller cannot raise, whether it reads or not. | `one_caller_has_only_its_share`, `no_more_is_read_than_there_may_be_answers_that_wait`, `a_caller_that_asks_and_never_reads_is_held_back_and_cut_off`, `a_call_counts_until_its_answer_is_written`, `there_are_so_many_watches_on_a_connection`, `there_are_so_many_connections_and_one_that_ends_makes_room` |
+| `socket.listener.bounded_in_all` | So has what is kept for all connections together: the number of watches, and the bytes of requests, of answers, and of states and events that are not written. It is free at once when its caller has gone, except a request whose work goes on. While others use all there is for states and events, a caller that reads hears of a change as `Missed`, and gets the whole state once there is room for it. That is after 30 seconds at the latest, when whoever does not read is cut off, unless others are quicker to use what is free then. | `all_callers_together_have_so_many_watches`, `what_waits_for_all_callers_together_is_bounded_and_first_states_count`, `a_caller_that_has_left_has_nothing_any_more`, `the_watches_of_a_caller_that_has_left_are_free_while_its_work_goes_on`, `what_waits_for_a_caller_that_has_left_is_free_while_its_work_goes_on`, `a_caller_that_reads_gets_the_state_when_who_has_the_room_is_cut_off`, `a_first_state_waits_for_room_and_is_refused_when_none_comes`, `long_requests_have_a_share_until_their_work_has_ended_and_small_ones_always_room`, `answers_that_nobody_reads_have_a_share_and_one_over_it_is_lost`, `an_end_always_comes_and_keeps_the_place_of_its_watch_until_it_is_written` |
+| `socket.listener.caught_up` | A caller that lets the daemon wait for longer than there is nothing for it, by the time for this, is cut off, also when it takes each frame in time. | `a_reader_that_never_catches_up_is_cut_off_and_a_quick_one_is_not`, `a_caller_that_catches_up_again_and_again_is_not_cut_off` |
+| `socket.listener.whole_request` | A caller that has begun to send a request, and has not sent the whole of it within the time for this, is cut off. One that sends nothing is not. | `a_request_that_comes_drop_by_drop_closes_the_connection_and_makes_room` |
+| `socket.listener.declared` | A daemon whose tables declare a state, a request or an answer that is larger than half of what there is for it does not start, and says so. | `what_a_daemon_declares_is_at_most_half_of_what_there_is_for_it`, `work_is_held_to_its_end_and_a_daemon_that_ends_lets_nobody_in` |
 | `socket.listener.goes_on` | The stream that a method declares with `then:` follows every result of it, and no refusal. | `a_result_is_followed_by_the_stream_and_its_end_is_the_last_frame`, `after_a_refusal_nothing_follows`, `another_stream_than_the_declared_one_does_not_follow` |
 | `socket.listener.goes_away` | A daemon that goes away ends every watch with `Closing`, begins no call, and is gone within the time for it. | `a_daemon_that_goes_away_ends_watches_answers_calls_and_begins_nothing`, `a_daemon_that_goes_away_does_not_wait_for_ever` |
 | `socket.listener.no_secrets` | Nothing of a body is in a line of its journal. | `nothing_of_a_secret_parameter_is_in_the_journal_or_in_an_error` |
@@ -43,6 +45,40 @@ Of the client of the shell. The tests are in `ui/client/tests/frames.rs` and
 | `socket.client.no_secrets` | Nothing of a body is in its log or in an error, except what a refusal of a method itself says. | `nothing_of_a_secret_is_in_the_log_or_in_an_error` |
 
 These are tests of examples and of random play. None of it is proved.
+
+## The most that a daemon keeps
+
+With the limits that every daemon has (`FrameLimits::default`) and 512 connections, whatever
+their callers send and however little they read. In bytes, and the same in MiB:
+
+| What | How many, and how large | Bytes | MiB |
+|---|---|---:|---:|
+| Room to read into | 512 connections, 32 KiB each | 16,777,216 | 16 |
+| Requests over 64 KiB, from their header until their work has ended | a limit for all | 201,326,592 | 192 |
+| Requests of 64 KiB or less | 512 that are being read and 64 calls | 37,748,736 | 36 |
+| Which part of a stream is watched | 1,024 watches, 64 KiB each | 67,108,864 | 64 |
+| States and events that are not written, each with 256 bytes more | a limit for all | 268,435,456 | 256 |
+| Answers over 64 KiB that are not written | a limit for all | 201,326,592 | 192 |
+| Answers of 64 KiB or less that are not written | 64 calls | 4,194,304 | 4 |
+| Ends that the daemon gave and that are not written | 1,024 watches, 64 KiB each | 67,108,864 | 64 |
+| Frames of a few bytes that are not written: refusals, `Stopped`, `Missed` | 320 on a connection, 256 bytes each | 41,943,040 | 40 |
+| **Together** | | **905,969,664** | **864** |
+
+It is a sum of limits, not what a daemon uses. In real use there are a few connections, and
+nearly nothing waits. What is not in it:
+
+- **What the daemon itself has of a body**: a value that it has read from a request, a state or
+  an answer while it is being encoded. A state for which there is no room is dropped at once, so
+  there is one of these for each thread that encodes one. An answer is counted when its work has
+  ended.
+- **The listener itself**: its tasks and tables were 1.2 MiB for 1,024 quiet watches when it was
+  measured.
+- **The rest of the last step.** A body that grows while it is encoded can have room for twice its
+  bytes. Nothing is written into that room, and it is not counted.
+- **What the allocator keeps.** It does not give all of it back to the system when it is free.
+
+A daemon that has other limits has another sum. An answer over its limit is lost
+(`Unknown::Unwritable`), a request over it is refused (`NotDone::Busy`), and a state waits.
 
 ## What is not promised
 

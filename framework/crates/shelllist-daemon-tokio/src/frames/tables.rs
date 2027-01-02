@@ -46,6 +46,31 @@ macro_rules! serve_tables {
 
             impl framework::FrameService for $service {
                 const OPENING: framework::Opening = <$daemon as framework::Daemon>::OPENING;
+                const LARGEST: framework::Largest = {
+                    let mut largest = framework::Largest::NOTHING;
+                    $({
+                        use $($table)::+::{Method, Stream};
+                        let mut at = 0;
+                        while at < Method::ALL.len() {
+                            largest = largest.or(framework::Largest {
+                                request: Method::ALL[at].most_params(),
+                                answer: Method::ALL[at].most_answer(),
+                                ..framework::Largest::NOTHING
+                            });
+                            at += 1;
+                        }
+                        let mut at = 0;
+                        while at < Stream::ALL.len() {
+                            largest = largest.or(framework::Largest {
+                                state: Stream::ALL[at].most_event(),
+                                part: Stream::ALL[at].most_part(),
+                                ..framework::Largest::NOTHING
+                            });
+                            at += 1;
+                        }
+                    })+
+                    largest
+                };
 
                 fn method(&self, number: u16) -> Option<framework::ServedMethod> {
                     $(if let Some(method) = $($table)::+::Method::from_number(number) {
@@ -110,7 +135,9 @@ macro_rules! serve_tables {
 /// For [`serve_tables!`](crate::serve_tables) alone.
 #[doc(hidden)]
 pub mod of_the_macro {
-    pub use super::super::{Asker, Caller, FrameService, ServedMethod, ServedStream, Watched};
+    pub use super::super::{
+        Asker, Caller, FrameService, Largest, ServedMethod, ServedStream, Watched,
+    };
     use super::{Ended, Refused, api};
     pub use shelllist_daemon_core::{
         api::{Daemon, lost, of_the_macro::one_number_each},

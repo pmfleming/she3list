@@ -6,10 +6,18 @@
   their number rises to 64 (`FrameLimits::connections`, `FrameLimits::many_connections`).
 
 - Bound what all callers of a binary socket have together: 1024 watches
-  (`FrameLimits::all_watches`) and 256 MiB of states and events that are not written
-  (`FrameLimits::all_unsent_bytes`), of which one caller may have 64 MiB
-  (`FrameLimits::unsent_bytes`). Cut off a caller that has not caught up after 30 seconds
-  (`FrameLimits::behind`).
+  (`FrameLimits::all_watches`), 256 MiB of states and events that are not written
+  (`FrameLimits::all_unsent_bytes`), of which one caller may have 128 MiB
+  (`FrameLimits::unsent_bytes`), 192 MiB of requests (`FrameLimits::all_request_bytes`) and 192 MiB
+  of answers (`FrameLimits::all_answer_bytes`). The sum for 512 connections is in
+  `contracts/socket-connection.md`. The journal has a warning each time one of them is used up.
+
+- Cut off a caller of a binary socket that has not caught up after 30 seconds
+  (`FrameLimits::behind`), or whose request is not whole 30 seconds after its header
+  (`FrameLimits::request`).
+
+- Do not serve a daemon whose tables declare more than half of what there is for a state, a
+  request or an answer: `FrameListener::serve` gives an error at once.
 
 - Tell systemd after a healthy minute that the next failure counts as the first:
   `Shutdown::wait` sends `RESTART_RESET=1` once a listener of the framework has taken

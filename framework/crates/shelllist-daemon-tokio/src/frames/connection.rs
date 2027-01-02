@@ -4,15 +4,15 @@ use std::{
     io::{self, ErrorKind},
     panic::AssertUnwindSafe,
     sync::{Arc, atomic::Ordering},
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 use futures::{FutureExt as _, StreamExt as _, stream::BoxStream};
 use shelllist_daemon_core::{
     ExecutionMode, ReadBuffer, api,
     socket::{
-        Arrived, BadFrame, Body, Ended, Fingerprint, FrameReader, FromCaller, Mismatch, NotDone,
-        OPENING_BYTES, Opening, Outgoing, Refused, Unknown,
+        Arrived, BadFrame, Body, Ended, Fingerprint, FrameReader, FromCaller, HEADER_BYTES,
+        Mismatch, NotDone, OPENING_BYTES, Opening, Outgoing, Refused, Unknown,
     },
 };
 use tokio::{
@@ -23,13 +23,14 @@ use tokio::{
     },
     sync::{Notify, watch},
     task::JoinSet,
-    time::{sleep, timeout},
+    time::{Instant, sleep, timeout, timeout_at},
 };
 
 use super::{
     Asker, Caller, Change, Daemon, FrameService, ServedMethod, Watched, new_ticket,
-    outbox::{Misused, Outbox, Over},
+    outbox::{Holds, Misused, Outbox, Over},
     places::Place,
+    shares::{Part, SMALL},
 };
 use crate::{
     AbortOnDrop,
@@ -49,6 +50,8 @@ enum End {
     TooSlow,
     /// It takes each frame in time, and never comes to the last one.
     Behind,
+    /// It began a frame, and the rest did not come.
+    Unfinished,
     BadFrame(BadFrame),
     Misused(Misused),
     Broken(ErrorKind),
@@ -77,6 +80,7 @@ impl End {
             Self::Stopped => return tracing::debug!(caller, "a connection was closed: stopping"),
             Self::TooSlow => "it did not take a frame in time".to_owned(),
             Self::Behind => "it has not caught up in time".to_owned(),
+            Self::Unfinished => "a frame of it was not whole in time".to_owned(),
             Self::BadFrame(error) => error.to_string(),
             Self::Misused(Misused::Number) => "a number that is not above all earlier ones".into(),
             Self::Misused(Misused::Stop) => "a stop for a number that was never used".into(),
@@ -121,13 +125,15 @@ struct Connection<S: FrameService> {
     outbox: Outbox,
 }
 
-/// Tells the service that the caller has gone, also if the connection's task is dropped.
+/// Frees what the caller has, and tells the service that it has gone, also if the task of the
+/// connection is dropped.
 struct Leave<S: FrameService>(Option<Arc<Connection<S>>>);
 
 impl<S: FrameService> Drop for Leave<S> {
     fn drop(&mut self) {
         if let Some(connection) = self.0.take() {
             connection.caller.gone.store(true, Ordering::SeqCst);
+            connection.outbox.leave();
             tokio::spawn(connection.clean_up());
         }
     }
@@ -184,6 +190,8 @@ pub(super) async fn serve<S: FrameService>(
     connection.caller.gone.store(true, Ordering::SeqCst);
     // Those who wait for answers, not the work itself: it may go on.
     tasks.shutdown().await;
+    // Work that goes on still has this connection, and nothing that waits on it.
+    connection.outbox.leave();
     leave.0 = None;
     connection.clean_up().await;
 }
@@ -195,6 +203,15 @@ struct Asked {
     served: ServedMethod,
     parameters: Body,
     place: Arc<Place>,
+    /// For its parameters, if they are large.
+    room: Option<Part>,
+}
+
+/// A body that has begun and is not whole yet.
+struct Unfinished {
+    /// It is, by then.
+    until: Instant,
+    room: Option<Part>,
 }
 
 impl<S: FrameService> Connection<S> {
@@ -234,9 +251,21 @@ impl<S: FrameService> Connection<S> {
     async fn read(self: &Arc<Self>, mut stream: OwnedReadHalf, tasks: &mut JoinSet<()>) -> End {
         let mut buffer = ReadBuffer::default();
         let mut frames = FrameReader::new();
+        let mut unfinished: Option<Unfinished> = None;
         loop {
-            self.outbox.room().await;
-            let count = match stream.read(buffer.space()).await {
+            // Each frame can lead to one that waits for the caller, and has a header at least.
+            let most = self.outbox.room().await.saturating_mul(HEADER_BYTES);
+            let space = buffer.space();
+            let most = most.saturating_add(frames.left()).min(space.len());
+            let reading = stream.read(&mut space[..most]);
+            let count = match &unfinished {
+                None => reading.await,
+                Some(body) => match timeout_at(body.until, reading).await {
+                    Ok(count) => count,
+                    Err(_) => return End::Unfinished,
+                },
+            };
+            let count = match count {
                 Ok(0) => return frames.finish().map_or_else(End::BadFrame, |()| End::Left),
                 Ok(count) => count,
                 Err(error) => return error.into(),
@@ -246,11 +275,13 @@ impl<S: FrameService> Connection<S> {
                     .feed(&mut bytes, |header| self.limit(header))
                     .map_err(End::BadFrame)?
                 {
-                    self.take(arrived, tasks)?;
+                    let room = unfinished.take().and_then(|it| it.room);
+                    self.take(arrived, room, tasks)?;
                 }
                 Ok(())
             });
-            if let Err(end) = read {
+            let begun = read.and_then(|()| self.make_room(&mut frames, &mut unfinished, tasks));
+            if let Err(end) = begun {
                 return end;
             }
             while tasks.try_join_next().is_some() {}
@@ -268,9 +299,34 @@ impl<S: FrameService> Connection<S> {
         }
     }
 
+    /// A body that has just begun has a time to be whole, and room if it is a large one. When too
+    /// many bytes of requests are in this daemon already it is refused, and skipped.
+    fn make_room(
+        self: &Arc<Self>,
+        frames: &mut FrameReader<FromCaller>,
+        unfinished: &mut Option<Unfinished>,
+        tasks: &mut JoinSet<()>,
+    ) -> Result<(), End> {
+        let Some(length) = frames.unfinished().filter(|_| unfinished.is_none()) else {
+            return Ok(());
+        };
+        let room = (length > SMALL).then(|| self.daemon.shares.requests.take(length));
+        if matches!(room, Some(None))
+            && let Some(header) = frames.skip_unfinished()
+        {
+            return self.begin(header, Err(NotDone::Busy), None, tasks);
+        }
+        *unfinished = Some(Unfinished {
+            until: Instant::now() + self.daemon.limits.request,
+            room: room.flatten(),
+        });
+        Ok(())
+    }
+
     fn take(
         self: &Arc<Self>,
         arrived: Arrived<FromCaller>,
+        room: Option<Part>,
         tasks: &mut JoinSet<()>,
     ) -> Result<(), End> {
         let (header, body) = match arrived {
@@ -278,11 +334,21 @@ impl<S: FrameService> Connection<S> {
             Arrived::TooLarge { header, most, .. } => (header, Err(NotDone::TooLarge { most })),
             Arrived::Unexpected { header } => (header, Err(NotDone::NotServed)),
         };
+        self.begin(header, body, room, tasks)
+    }
+
+    fn begin(
+        self: &Arc<Self>,
+        header: FromCaller,
+        body: Result<Body, NotDone>,
+        room: Option<Part>,
+        tasks: &mut JoinSet<()>,
+    ) -> Result<(), End> {
         match header {
             FromCaller::Stop { number } => self.outbox.stop(number)?,
             FromCaller::Call { number, method } => {
                 self.outbox.begin(number)?;
-                match self.admit_call(number, method, body) {
+                match self.admit_call(number, method, body, room) {
                     Ok(asked) => {
                         let over = self.outbox.open_call(number);
                         tasks.spawn(self.clone().call(asked, over));
@@ -320,6 +386,7 @@ impl<S: FrameService> Connection<S> {
         number: u64,
         method: u16,
         body: Result<Body, NotDone>,
+        room: Option<Part>,
     ) -> Result<Asked, NotDone> {
         if self.outbox.is_closing() {
             return Err(NotDone::Stopping);
@@ -338,6 +405,7 @@ impl<S: FrameService> Connection<S> {
             served,
             parameters,
             place: Arc::new(place.ok_or(NotDone::Busy)?),
+            room,
         })
     }
 
@@ -362,6 +430,7 @@ impl<S: FrameService> Connection<S> {
             served,
             parameters,
             place,
+            room,
         } = asked;
         let ticket = WorkTicket::new(
             "socket call",
@@ -375,7 +444,8 @@ impl<S: FrameService> Connection<S> {
             let (this, ticket, place) = (self.clone(), ticket.clone(), place.clone());
             let asker = asker.clone();
             async move {
-                let _place = place;
+                // What was asked stays in memory as long as the work has it.
+                let (_place, _room) = (place, room);
                 this.work(asker, method, served.name, parameters, &ticket)
                     .await
             }
@@ -418,10 +488,11 @@ impl<S: FrameService> Connection<S> {
         };
         let late = || api::refusal(&Refused::Unknown(Unknown::Late));
         let answer = answer.unwrap_or_else(late);
+        let (answer, holds) = self.keep(answer, place, served.name);
         let Some(stream) = served.then.filter(|_| answer.is_result()) else {
-            return self.outbox.answer(number, answer, Some(place));
+            return self.outbox.answer(number, answer, holds);
         };
-        let Some(caught_up) = self.outbox.answer_and_go_on(number, answer, Some(place)) else {
+        let Some(caught_up) = self.outbox.answer_and_go_on(number, answer, holds) else {
             return;
         };
         match asker.take() {
@@ -441,6 +512,19 @@ impl<S: FrameService> Connection<S> {
                 self.outbox.end(number, api::ended(&ended));
             }
         }
+    }
+
+    /// An answer that there is no room for is lost: it cannot be asked for again as a state can,
+    /// and whoever does not read would have all of them kept.
+    fn keep(&self, answer: Body, place: Arc<Place>, operation: &str) -> (Body, Holds) {
+        if let Some(holds) = self.outbox.room_for_answer(&answer, place.clone()) {
+            return (answer, holds);
+        }
+        let (caller, bytes) = (self.caller.id(), answer.length());
+        tracing::warn!(caller, operation, bytes, "there was no room for an answer");
+        let lost = api::refusal(&Refused::Unknown(Unknown::Unwritable));
+        let holds = self.outbox.room_for_answer(&lost, place);
+        (lost, holds.unwrap_or_default())
     }
 
     async fn work(
@@ -510,8 +594,8 @@ impl<S: FrameService> Connection<S> {
     /// Passes on what the service tells, and gives how it ended.
     async fn follow(&self, number: u64, stream: u16, part: &Body, caught_up: &Notify) -> Body {
         let mut finished = false;
-        let most = Some(self.daemon.limits.state);
-        let mut changes = match self.whole(number, stream, part, most).await {
+        let until = Instant::now() + self.daemon.limits.state;
+        let mut changes = match self.whole(number, stream, part, Some(until)).await {
             Ok(changes) => changes,
             Err(ended) => return ended,
         };
@@ -524,6 +608,8 @@ impl<S: FrameService> Connection<S> {
                 biased;
                 // Until here the old changes were counted. Now they begin anew.
                 () = caught_up.notified(), if behind => {
+                    // Whoever tells of them must not wait for this caller.
+                    drop(changes);
                     // However long it takes to have room: who does not read is cut off.
                     changes = match self.whole(number, stream, part, None).await {
                         Ok(changes) => changes,
@@ -542,31 +628,31 @@ impl<S: FrameService> Connection<S> {
     }
 
     /// Sends the whole state, and gives what comes after it. While too much waits to be
-    /// written the state is not kept, but asked for again when there is room, which may take
-    /// `most`.
+    /// written the state is not kept, but asked for again when there is room for as much. That
+    /// room is kept meanwhile, so of many who wait only those ask for whom there is some.
+    ///
+    /// All of it may take `until` then.
     async fn whole(
         &self,
         number: u64,
         stream: u16,
         part: &Body,
-        most: Option<Duration>,
+        until: Option<Instant>,
     ) -> Result<BoxStream<'static, Change>, Body> {
+        let mut room = None;
         loop {
-            let Watched { state, changes } = self.begin(stream, part).await?;
+            let Watched { state, changes } = self.ask(stream, part, until).await?;
             let size = state.length() as usize;
-            if self.outbox.state(number, state) {
+            if self.outbox.state(number, state, room.take()) {
                 return Ok(changes);
             }
             drop(changes);
-            let has_room = self.outbox.has_bytes(size);
-            let late = match most {
-                Some(most) => timeout(most, has_room).await.is_err(),
-                None => {
-                    has_room.await;
-                    false
-                }
+            let waiting = self.outbox.room_for_state(size);
+            room = match until {
+                Some(until) => timeout_at(until, waiting).await.ok(),
+                None => Some(waiting.await),
             };
-            if late {
+            if room.is_none() {
                 self.turned_away(number, NotDone::Busy);
                 let busy = Refused::NotDone(NotDone::Busy);
                 return Err(api::ended(&Ended::Refused(busy)));
@@ -574,9 +660,10 @@ impl<S: FrameService> Connection<S> {
         }
     }
 
-    async fn begin(&self, stream: u16, part: &Body) -> Result<Watched, Body> {
+    async fn ask(&self, stream: u16, part: &Body, until: Option<Instant>) -> Result<Watched, Body> {
+        let until = until.unwrap_or_else(|| Instant::now() + self.daemon.limits.state);
         let watch = self.daemon.service.watch(&self.caller, stream, part);
-        match timeout(self.daemon.limits.state, watch).await {
+        match timeout_at(until, watch).await {
             Ok(watched) => watched,
             Err(_) => {
                 tracing::warn!(
