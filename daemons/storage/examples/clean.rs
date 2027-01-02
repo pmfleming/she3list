@@ -48,6 +48,7 @@ fn main() -> Result<()> {
     let history = daemon.call::<History>(&(), PATIENCE);
     let history = history.map_err(|error| anyhow!("{error}"))?;
     println!("{:?}", history.first().context("no history")?);
+    println!("{error:?}");
     ensure!(as_measured || error.is_none(), "{error:?}");
     Ok(())
 }

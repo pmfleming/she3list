@@ -146,16 +146,37 @@ pkgs.testers.runNixOSTest {
     started()
     cleaned(last, cache)
 
-    # A disk without a block left for the owner is when a person asks for a cleanup.
-    cache = cold_cache("on-a-full-disk")
-    owner("storage-daemon scan")
+    # A full disk is when a person asks for a cleanup: first one without a block left for the
+    # owner, then one without a file.
     full = "/home/owner/full"
-    for size in ["1M", "4k"]:
-        owner(f"true; dd if=/dev/zero bs={size} status=none >> {full} || true")
-    machine.fail(f"su owner -c 'echo no room > {full}-no-more'")
-    print(owner(client + " --as-measured"))
-    assert files(cache) == 0
-    assert machine.succeed(f"ls {state}/removals") == ""
-    machine.succeed(f"rm {full}*")
+
+    def given_up():
+        log = machine.succeed("journalctl --no-pager _UID=1000 | grep 'kept for that are given up' || true")
+        print(log)
+        return len(log.splitlines())
+
+    def fill_blocks():
+        for size in ["1M", "4k"]:
+            owner(f"true; dd if=/dev/zero bs={size} status=none >> {full}/blocks || true")
+
+    def fill_files():
+        owner(f"true; cd {full}; seq 1 200000 | xargs touch 2>/dev/null || true")
+
+    for way, fill in [("blocks", fill_blocks), ("files", fill_files)]:
+        cache = cold_cache("on-a-disk-full-of-" + way)
+        owner("storage-daemon scan")
+        owner(f"true; mkdir {full}")
+        before = given_up()
+        fill()
+        machine.fail(f"su owner -c 'mkdir {full}/more && echo no room > {full}/more/text'")
+        print(machine.succeed("df /home/owner; df -i /home/owner"))
+        said = owner(client + " --as-measured")
+        print(said)
+        assert "removed: 3, skipped: 0" in said, said
+        assert "The cleanup went through, but only" in said, said
+        assert files(cache) == 0
+        assert machine.succeed(f"ls {state}/removals") == ""
+        assert given_up() > before, "it had room without that"
+        machine.succeed(f"rm -r {full}")
   '';
 }
