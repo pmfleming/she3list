@@ -19,7 +19,8 @@ short version for whoever uses it.
 
 `storage-daemon daemon` runs for the whole session: `graphical-session.target` starts
 `storage-daemon.service`, and nothing else does. After an error it comes back, and waits longer
-each time, from 2 to 30 seconds ([how](../README.md#when-a-daemon-ends-with-an-error)).
+each time, from 2 to 30 seconds ([how](../README.md#when-a-daemon-ends-with-an-error)). A switch
+of the system leaves it alone, so a new version begins with the next session.
 `storage-daemon scan` asks that daemon to measure and prints what it found. It measures nothing
 by itself.
 
@@ -32,9 +33,12 @@ the command line, logging and signals.
 | `service.rs` | what is known, the one thing at a time that is done, and what the daemon begins by itself |
 | `scan.rs`, `tree.rs`, `caches.rs`, `units.rs`, `advise.rs` | measuring |
 | `model.rs` | what is eligible, and why |
-| `clean.rs`, `clean/remove.rs` | looking again, and removing, for who holds the state |
+| `clean.rs`, `clean/remove.rs` | looking again, and what goes in which order, for who holds the state |
+| `clean/vault.rs` | the folder of our own where everything that goes is moved first, compared and deleted |
 | `tend.rs` | the cleanup under pressure and as housekeeping |
-| `state.rs` | the files |
+| `course.rs` | how work is ended: by a person, by the end, or because its time is over |
+| `ending.rs` | whether the session ends, or only the daemon is stopped |
+| `state.rs` | the files, and what is off when one of them is in doubt |
 
 ## The socket
 
@@ -55,29 +59,57 @@ cleans. Both ends are the same build, and another one is turned away at the open
 | A thorough inventory | 12 hours after the last one, also one of an earlier session | always on; it removes nothing |
 | Cleaning under pressure | less available than `min_free_gib`; looked at every 5 minutes | `auto_enabled` |
 | Housekeeping | every 12 hours | `auto_enabled` |
-| Cleaning at the end | when the daemon is stopped, which is when the session ends | `shutdown_enabled` |
+| Cleaning at the end | when the session ends: the person logs out or turns the machine off | `shutdown_enabled` |
 
 Every switch is off until somebody saves a policy with `storage.setPolicy`. The configuration of
 the host gives limits and cannot switch anything on. Nothing happens in the first 5 minutes of
 a session. A person who cancels what the daemon began has an hour without it, also after a
 restart.
 
-Whatever stops the daemon without an error is the end of the session for it: also a person who
-stops or restarts the unit. A switch of the system does not touch the unit, so a new version
-begins with the next session. A stop in the middle of a cleanup ends that one and begins no
-other.
+Anything uncertain counts as a no. When a change of the policy was not confirmed by the disk, or
+a file of the state does not say clearly what it is, the daemon switches off everything that it
+does by itself, and `switched_off` of the state says why, until a person saves a policy again.
+Before it begins anything by itself it writes down that it does. A daemon that finds that at its
+start does not know how it ended, and waits an hour.
+
+Whoever stops or restarts only the unit does not end the session, and nothing is cleaned then.
+The daemon asks the user's systemd: `graphical-session.target` has a job `stop` when the session
+ends. No answer is a no too. A stop in the middle of a cleanup ends that one and begins no other.
 
 Nothing takes longer than 40 minutes (the thorough inventory) or 25 (anything else). What does
 not end even then, because the disk does not answer, ends the daemon with an error, and the
 unit starts it again.
 
+## How something is removed
+
+Between looking at a file and deleting it by its path somebody else can put another one there, and
+no look is late enough. So nothing is deleted in its place. It is moved in one step into
+`removals` in the state folder, which nobody else uses, compared there with what was measured, and
+then deleted. What is not the same goes back. A name there says how far it has come:
+
+| Name | What it is | After a crash |
+|---|---|---|
+| `<run>-<n>.held` | moved, not compared yet | goes back to its place at the next start |
+| `<run>-<n>.gone` | compared, and nobody's any more | deleted by the next cleanup that may run |
+| `<run>-<n>.from` | a link to the place that it had | goes with the other |
+| `at-…` | a link to a folder like this one on another mount, beside the cache | goes when that is empty |
+
+It is in the state folder and not in the cache: no tool meets half a cache or a folder that it does
+not know, one place has all that is left after a crash, and a rename needs no room. Only a cache
+on another mount, where no rename leads to, gets a folder beside it, and that goes with the run.
+
+What a stopped removal has left in its place is an ordinary folder. Nothing remembers it, and the
+next inventory measures it like any other.
+
 ## The state
 
 It is in `~/.local/state/she3list-storage`, in files that only this daemon opens. It holds a
-lock there for its whole life, so there is no second way in. What the older daemon left in
+lock on that folder for its whole life, so there is no second way in, and no file that is
+replaced can take the lock with it. What the older daemon left in
 `~/.local/state/storage-daemon` stays as it is, and nothing reads it: no removal rests on a
 switch that was turned on for another daemon. The folder of this one has the file
-`generation-2`. Another `state_directory` that has files and not that one is refused.
+`she3list-storage-format` with the number of its format, and so has every file there. Another
+`state_directory` that has files and not that one, or another number, is refused.
 
 What is still JSON is not said between the daemon and its callers, and `clippy.toml` closes the
 crate to more of it. The first is dictated by Nix. The other is a leftover of our own:
@@ -85,7 +117,7 @@ crate to more of it. The first is dictated by Nix. The other is a leftover of ou
 | What | Where | Goes with |
 |---|---|---|
 | The configuration, `/etc/storage-daemon.json` | `state.rs` | stays: Nix writes it so |
-| Policy, inventory, history, times, the quiet hour and interrupted removals, in files | `state.rs` | job 12, state into the store |
+| Policy, inventory, history, times and the quiet hour, in files | `state.rs` | job 12, state into the store |
 
 Two more things wait for a job of their own. `error`, `details` and the notes of an inventory
 are sentences in English, where the shell should write the words. And a path that is not UTF-8
@@ -94,6 +126,10 @@ is measured but cannot be saved, so an inventory with one in it fails with an er
 ## Validation
 
 The tests work with made-up files in temporary folders, and with a clock a month ahead where
-something has to be old. `src/clean/tests/guards.rs` changes the disk under a cleanup that is
-going on. `tests/session.rs` runs the real daemon over its socket.
-`nix/module-check.nix` holds the units to what is said here.
+something has to be old. `src/clean/tests/guards.rs` changes the disk at every step of a cleanup
+that is going on; what it mounts is in a mount namespace of its own, and where that is not
+allowed, as in the sandbox of Nix, it says so and leaves that part out. `tests/session.rs` runs
+the real daemon over its socket, with a made-up systemd on a bus of its own (`dbus-daemon`).
+`nix/module-check.nix` holds the units to what is said here. `nix/session-end-check.nix` boots a
+virtual machine, and shows with the real systemd what is the end of a session and what is not:
+`nix build .#checks.x86_64-linux.storage-sessionEnd`.
