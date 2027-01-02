@@ -119,8 +119,8 @@ pub struct Carried {
     pub before: Value,
     /// The last good value, if a refused one stood there.
     pub good: Option<Value>,
-    /// The part that is held.
-    pub held: u32,
+    /// The part that is edited.
+    pub editing: u32,
     /// The next digit takes the place of the old value.
     pub fresh: bool,
     /// Several things with different values, not touched.

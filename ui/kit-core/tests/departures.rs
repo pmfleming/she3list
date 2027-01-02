@@ -5,9 +5,9 @@
 use std::cell::{Cell, RefCell};
 
 use kit_core::core::engine::{Engine, Focus};
-use kit_core::core::field::{Control, Field, Value, Wording, Zone};
+use kit_core::core::field::{Choice, Control, Field, Layout, Value, Wording, Zone};
 use kit_core::core::find::Row;
-use kit_core::core::ids::{CommandId, FieldId, Label, RowId, StateId, TabId};
+use kit_core::core::ids::{CommandId, FieldId, Label, OptionId, RowId, StateId, TabId};
 use kit_core::core::input::{Act, Awaits, Effect, Grip, Handled, Input, Key, Press, Spot, Target};
 use kit_core::core::ruler::Point;
 use kit_core::core::say::{Say, Tone};
@@ -108,12 +108,13 @@ fn words() -> Field {
         why: None,
         wait: None,
         acts: false,
+        tab_keeps: false,
         view_only: false,
         secret: false,
         first: false,
         tells: false,
         looks: false,
-        marked_wrong: false,
+        invalid: false,
         mixed: false,
         saving: false,
         waits: false,
@@ -148,7 +149,7 @@ fn row(id: u32) -> Row {
         text: vec![65],
         words: vec![],
         kinds: vec![],
-        quiet: false,
+        away: false,
         helper: false,
         allowed: true,
         leads_to: None,
@@ -477,18 +478,6 @@ fn a_draft_that_comes_back_into_a_mixed_field_can_be_saved() {
     assert!(told.contains(&Effect::Save(FIELD, Value::Words(vec![66]))));
 }
 
-/// The panel opens a field that is open already. The original takes the draft
-/// for the old value; the panel hears that it did.
-#[test]
-fn a_field_the_panel_opens_again_is_told() {
-    let draw = &log_and_beyond;
-    let mut e = start(panel(false, false), draw);
-    type_b(&mut e, 1, draw);
-    let told = turn(&mut e, 2, Input::Act(Act::Edit(FIELD, true)), draw);
-    assert!(told.contains(&Effect::DraftLost(FIELD)));
-    assert!(e.edit().is_some() && !e.is_changed());
-}
-
 // ---- a waiting draft learns what its field holds now ----
 
 /// That field with another text.
@@ -706,7 +695,7 @@ fn a_refused_text_that_was_opened_again_counts_as_typed() {
     let now = Cell::new(65);
     let draw = |state: StateId| {
         let mut field = holding(now.get());
-        field.marked_wrong = now.get() == 65;
+        field.invalid = now.get() == 65;
         covered_by(state, field)
     };
     let mut e = start(panel(true, false), &draw);
@@ -725,7 +714,7 @@ fn a_refused_draft_comes_back_over_news() {
     let now = Cell::new(65);
     let draw = |state: StateId| {
         let mut field = holding(now.get());
-        field.marked_wrong = now.get() == 65;
+        field.invalid = now.get() == 65;
         covered_by(state, field)
     };
     let mut e = start(panel(true, false), &draw);
@@ -829,6 +818,92 @@ fn a_text_that_is_looked_at_stays_when_news_come() {
     });
 }
 
+/// The keys that save what is open, and the panel that asks for it.
+fn saving() -> [Input; 4] {
+    let shift_tab = Input::Key(Press {
+        key: Key::Tab,
+        alt: false,
+        ctrl: false,
+        shift: true,
+        meta: false,
+    });
+    [
+        key(Key::Enter),
+        key(Key::Tab),
+        shift_tab,
+        Input::Act(Act::Save),
+    ]
+}
+
+/// Was nothing saved, and was the panel told that the edit is over?
+fn is_dropped(told: &[Effect]) -> bool {
+    told.contains(&Effect::Discarded(FIELD)) && !told.iter().any(|x| matches!(x, Effect::Save(..)))
+}
+
+/// Nothing was typed, and the field has come to hold another value than the one in
+/// sight. Enter closes the edit and the news show. The old text is saved by nobody.
+#[test]
+fn enter_never_saves_an_old_text_that_nobody_typed() {
+    news_under(false, holding(67), |e, draw| {
+        for input in saving() {
+            let mut e = e.clone();
+            let told = turn(&mut e, 3, input, draw);
+            assert!(is_dropped(&told), "{told:?}");
+            assert!(told.contains(&Effect::Changed(FIELD, text(67))));
+            assert_eq!((shown(&e), e.edit()), (Some(text(67)), None));
+            assert!(e.message().is_none());
+        }
+    });
+}
+
+/// It closes too if the service is busy or the old text is wrong by now: there is
+/// nothing to save, and so nothing to wait for or to refuse.
+#[test]
+fn an_old_text_that_nobody_typed_waits_for_nothing() {
+    let busy = Field {
+        wait: Some(NAME),
+        ..holding(65)
+    };
+    let draw = |state| covered_by(state, busy.clone());
+    let mut e = start(panel(true, false), &draw);
+    turn(&mut e, 1, press(), &draw);
+    turn(&mut e, 2, follow(holding(67)), &draw);
+    for act in [Act::Invalid(FIELD, false), Act::Invalid(FIELD, true)] {
+        let mut e = e.clone();
+        turn(&mut e, 3, Input::Act(act), &draw);
+        let told = turn(&mut e, 4, key(Key::Enter), &draw);
+        assert!(is_dropped(&told), "{told:?}");
+        assert_eq!((shown(&e), e.edit()), (Some(text(67)), None));
+    }
+}
+
+/// The news are that the field stands for several values, one of which is in sight.
+/// Nobody has asked for it to be given to all of them.
+#[test]
+fn enter_saves_nothing_if_the_field_has_come_to_stand_for_several_values() {
+    let several = |letter| Field {
+        mixed: true,
+        ..holding(letter)
+    };
+    news_under(false, several(65), |e, draw| {
+        let told = turn(e, 3, key(Key::Enter), draw);
+        assert!(is_dropped(&told), "{told:?}");
+        let mixed = e.view().fields.first().map(|f| f.mixed);
+        assert_eq!((shown(e), mixed), (Some(text(65)), Some(true)));
+    });
+}
+
+/// What was typed is saved, over the news too.
+#[test]
+fn enter_saves_what_was_typed_over_news() {
+    news_under(true, holding(67), |e, draw| {
+        for input in saving() {
+            let told = turn(&mut e.clone(), 3, input, draw);
+            assert!(told.contains(&Effect::Save(FIELD, text(66))));
+        }
+    });
+}
+
 /// But once it has been out of sight it shows the news, as nothing was typed.
 #[test]
 fn what_nobody_typed_is_not_kept_for_having_seen_news() {
@@ -859,6 +934,118 @@ fn escape_gives_several_values_if_the_field_has_come_to_stand_for_them() {
     });
 }
 
+// ---- a field that is open already is opened again ----
+
+/// The only field as a number, a choice or a text, with one value and another one.
+fn kinds() -> [(Field, Value, Value); 3] {
+    let option = |id| Choice {
+        id: OptionId(id),
+        name: NAME,
+        asleep: false,
+        why: None,
+    };
+    let number = Control::Number {
+        value: Some(5),
+        min: 0,
+        max: 9,
+        step: 1,
+    };
+    let pick = Control::Pick {
+        options: vec![option(1), option(2), option(3)],
+        chosen: Some(OptionId(1)),
+        layout: Layout::Line,
+    };
+    let of = |control| Field { control, ..words() };
+    let picked = |id| Value::Pick(Some(OptionId(id)));
+    [
+        (of(number), Value::Number(Some(5)), Value::Number(Some(7))),
+        (of(pick), picked(1), picked(2)),
+        (words(), text(65), text(66)),
+    ]
+}
+
+/// The user presses a field that is open, or the panel opens it again. What was typed
+/// stays, and Escape gives what the field holds. The original takes the draft for the
+/// old value, and Escape gives that.
+#[test]
+fn a_field_that_is_opened_again_keeps_its_edit() {
+    for (field, old, new) in kinds() {
+        let draw = |state| covered_by(state, field.clone());
+        let again = [press(), Input::Act(Act::Edit(FIELD, true))];
+        for input in again {
+            let mut e = start(panel(true, false), &draw);
+            turn(&mut e, 1, press(), &draw);
+            turn(&mut e, 2, Input::Act(Act::Put(FIELD, new.clone())), &draw);
+            let edit = e.edit().cloned();
+            let told = turn(&mut e, 3, input, &draw);
+            assert!(!told.contains(&Effect::DraftLost(FIELD)));
+            assert_eq!((e.edit(), shown(&e)), (edit.as_ref(), Some(new.clone())));
+            assert!(e.is_changed() && edit.is_some_and(|it| it.typed));
+            let told = turn(&mut e, 4, key(Key::Escape), &draw);
+            assert_eq!((shown(&e), e.edit()), (Some(old.clone()), None));
+            assert!(told.contains(&Effect::Changed(FIELD, old.clone())));
+        }
+    }
+}
+
+/// The same after news: Escape gives the new value.
+#[test]
+fn a_field_that_is_opened_again_has_heard_the_news() {
+    news_under(true, holding(67), |e, draw| {
+        turn(e, 3, Input::Act(Act::Edit(FIELD, true)), draw);
+        assert_eq!(shown_and_before(e), (Some(text(66)), Some(text(67))));
+    });
+}
+
+/// Nothing was typed, and the field is opened again. That types nothing either.
+#[test]
+fn to_open_a_field_again_is_not_typing() {
+    news_under(false, holding(67), |e, draw| {
+        turn(e, 3, Input::Act(Act::Edit(FIELD, true)), draw);
+        assert_eq!(shown_and_before(e), (Some(text(65)), Some(text(67))));
+        let told = turn(e, 4, key(Key::Enter), draw);
+        assert!(is_dropped(&told), "{told:?}");
+    });
+}
+
+/// A number was typed, and the service is busy. A press on plus is refused, but it
+/// leaves the edit open, and Escape gives the old value, not the one that was typed.
+#[test]
+fn a_press_that_cannot_be_saved_leaves_the_old_value_to_escape() {
+    let [(number, old, new), ..] = kinds();
+    let busy = Field {
+        wait: Some(NAME),
+        ..number
+    };
+    let draw = |state| covered_by(state, busy.clone());
+    let mut e = start(panel(true, false), &draw);
+    turn(&mut e, 1, press(), &draw);
+    turn(&mut e, 2, Input::Act(Act::Put(FIELD, new)), &draw);
+    let plus = Input::Press(Target::Field(FIELD, Spot::More));
+    let told = turn(&mut e, 3, plus, &draw);
+    assert!(!told.iter().any(|x| matches!(x, Effect::Save(..))));
+    assert_eq!(shown(&e), Some(Value::Number(Some(8))));
+    turn(&mut e, 4, key(Key::Escape), &draw);
+    assert_eq!(shown(&e), Some(old));
+}
+
+/// The field stood for several values when it was opened. Opened again after typing,
+/// Escape still gives the several values.
+#[test]
+fn a_mixed_field_that_is_opened_again_is_still_mixed_for_escape() {
+    let several = Field {
+        mixed: true,
+        ..words()
+    };
+    let draw = |state| covered_by(state, several.clone());
+    let mut e = start(panel(true, false), &draw);
+    type_b(&mut e, 1, &draw);
+    turn(&mut e, 2, Input::Act(Act::Edit(FIELD, true)), &draw);
+    turn(&mut e, 3, key(Key::Escape), &draw);
+    let mixed = e.view().fields.first().map(|f| f.mixed);
+    assert_eq!((shown(&e), mixed), (Some(text(65)), Some(true)));
+}
+
 /// A value that the panel sets and remembers as saved is what the field holds.
 #[test]
 fn escape_gives_what_the_panel_has_set() {
@@ -877,7 +1064,7 @@ fn a_touch_without_a_change_saves_nothing_over_news() {
     let own = |letter| Field {
         control: Control::Own {
             value: vec![letter],
-            held: 0,
+            editing: 0,
             up_down: false,
             left_right: false,
             said: None,
@@ -897,6 +1084,254 @@ fn a_touch_without_a_change_saves_nothing_over_news() {
     let told = turn(&mut e, 3, Input::DragEnd, &draw);
     assert!(!told.iter().any(|t| matches!(t, Effect::Save(..))));
     assert_eq!((shown(&e), e.edit()), (Some(Value::Own(vec![67])), None));
+}
+
+// ---- Tab keeps what is in the hand ----
+
+const NEXT: FieldId = FieldId(6);
+const LAST: FieldId = FieldId(4);
+
+/// Shift and Tab.
+fn back() -> Input {
+    Input::Key(Press {
+        key: Key::Tab,
+        alt: false,
+        ctrl: false,
+        shift: true,
+        meta: false,
+    })
+}
+
+/// Three fields; the one in the middle does something when it is saved, and the
+/// panel keeps its value by itself.
+fn three(tab_keeps: bool) -> View {
+    let of = |id| Field { id, ..words() };
+    let middle = Field {
+        acts: true,
+        tab_keeps,
+        ..of(FIELD)
+    };
+    View {
+        fields: vec![of(LAST), middle, of(NEXT)],
+        ..empty()
+    }
+}
+
+/// Where the marker is, and whether that field is open.
+fn marked(e: &Engine) -> (Option<FieldId>, bool) {
+    let field = e.field_place().and_then(|i| e.view().fields.get(i));
+    (field.map(|f| f.id), e.edit().is_some())
+}
+
+/// The field does something, and says that Tab keeps what is in the hand. Tab and
+/// Shift Tab then tell the panel what Enter tells it, and go on. Only Escape gives the
+/// old value back, so the panel can tell the keys apart.
+#[test]
+fn tab_keeps_what_is_in_the_hand() {
+    let draw = |_| three(true);
+    let mut open = start(panel(false, false), &draw);
+    type_b(&mut open, 1, &draw);
+    let save = Effect::Save(FIELD, text(66));
+    let given_up = Effect::Discarded(FIELD);
+    for (input, to) in [
+        (key(Key::Enter), (Some(FIELD), false)),
+        (key(Key::Tab), (Some(NEXT), true)),
+        (back(), (Some(LAST), true)),
+    ] {
+        let mut e = open.clone();
+        let told = turn(&mut e, 2, input, &draw);
+        assert!(
+            told.contains(&save) && !told.contains(&given_up),
+            "{told:?}"
+        );
+        assert_eq!(marked(&e), to);
+    }
+    let told = turn(&mut open, 2, key(Key::Escape), &draw);
+    assert!(told.contains(&given_up) && !told.contains(&save));
+    assert_eq!(
+        (
+            marked(&open),
+            told.contains(&Effect::Changed(FIELD, text(65)))
+        ),
+        ((Some(FIELD), false), true)
+    );
+}
+
+/// A field that does something and does not ask for it is left by Tab as before: to go
+/// past it never does what it does.
+#[test]
+fn tab_past_a_field_that_does_something_does_nothing() {
+    let draw = |_| three(false);
+    let mut open = start(panel(false, false), &draw);
+    type_b(&mut open, 1, &draw);
+    for input in [key(Key::Tab), back()] {
+        let told = turn(&mut open.clone(), 2, input, &draw);
+        assert!(is_dropped(&told), "{told:?}");
+    }
+}
+
+/// What may not be saved is not saved by Tab either, and Tab stops there as Enter does. A
+/// wrong value stays in sight as refused, and its field keeps the marker; the next Tab goes
+/// on. While the service is busy the edit stays open, as with any field.
+#[test]
+fn tab_saves_nothing_that_enter_would_not() {
+    let with = |change: fn(&mut Field)| {
+        move |_| {
+            let mut view = three(true);
+            view.fields.iter_mut().skip(1).take(1).for_each(change);
+            view
+        }
+    };
+    let saves = |told: &[Effect]| told.iter().any(|x| matches!(x, Effect::Save(..)));
+    let middle = |e: &Engine| e.view().fields.get(1).map(|f| f.control.value());
+
+    let draw = with(|f| f.invalid = true);
+    let mut open = start(panel(false, false), &draw);
+    type_b(&mut open, 1, &draw);
+    for input in [key(Key::Enter), key(Key::Tab), back()] {
+        let mut e = open.clone();
+        let told = turn(&mut e, 2, input, &draw);
+        assert!(told.contains(&Effect::Invalid(FIELD)) && !saves(&told));
+        assert!(!told.contains(&Effect::Editing(NEXT)), "{told:?}");
+        assert_eq!(marked(&e), (Some(FIELD), false));
+        assert_eq!(middle(&e), Some(text(66)));
+        turn(&mut e, 3, key(Key::Tab), &draw);
+        assert_eq!(marked(&e).0, Some(NEXT));
+        assert_eq!(middle(&e), Some(text(66)));
+    }
+
+    let draw = with(|f| f.wait = Some(NAME));
+    let mut e = start(panel(false, false), &draw);
+    type_b(&mut e, 1, &draw);
+    let told = turn(&mut e, 2, key(Key::Tab), &draw);
+    assert!(!saves(&told));
+    assert_eq!(marked(&e), (Some(FIELD), true));
+}
+
+/// The panel opens the field again before it answers the save, because the value cannot
+/// be taken now. Then neither Enter nor Tab goes on, the value stays in the hand, and
+/// Escape gives what the field held before all that. Nobody has to tell the engine so.
+#[test]
+fn a_save_that_the_panel_refuses_leaves_the_edit_as_it_was() {
+    let draw = |_| three(true);
+    let held = |e: &Engine| {
+        let value = e.view().fields.get(1).map(|f| f.control.value());
+        (value, e.edit().map(|it| (it.before.clone(), it.typed)))
+    };
+    let put = Act::Put(FIELD, text(66));
+    for input in [key(Key::Enter), key(Key::Tab), back()] {
+        for more in [vec![], vec![put.clone()]] {
+            let mut e = start(panel(false, false), &draw);
+            type_b(&mut e, 1, &draw);
+            // Refused twice: the second time is as the first.
+            for now in [2, 3] {
+                let mut acts = vec![Act::Edit(FIELD, true)];
+                acts.extend(more.clone());
+                let told = turn_doing(&mut e, now, input.clone(), acts, &draw);
+                assert!(told.contains(&Effect::Save(FIELD, text(66))));
+                assert_eq!(marked(&e), (Some(FIELD), true));
+                assert_eq!(held(&e), (Some(text(66)), Some((text(65), true))));
+                assert!(e.is_changed());
+            }
+            turn(&mut e, 4, key(Key::Escape), &draw);
+            assert_eq!(held(&e), (Some(text(65)), None));
+        }
+    }
+}
+
+/// What came of the field meanwhile is what Escape gives then, and once the panel has
+/// answered, the new value is what the field holds.
+#[test]
+fn a_refused_save_hears_news_and_an_answered_one_is_over() {
+    let draw = |_| three(true);
+    let before = |e: &Engine| e.edit().map(|it| it.before.clone());
+    let drawn = |letter| {
+        let mut view = three(true);
+        let all = view.fields.iter_mut();
+        all.for_each(|f| f.control = holding(letter).control);
+        Act::Follow(Box::new(view), false)
+    };
+    let edit = Act::Edit(FIELD, true);
+    let set = Act::Set(FIELD, text(67));
+    for (acts, holds) in [
+        (vec![drawn(67), edit.clone()], 67),
+        // The panel draws what was typed: that is no news.
+        (vec![drawn(66), edit.clone()], 65),
+        (vec![set, edit.clone()], 67),
+        (vec![Act::Show(StateId(1)), edit.clone()], 65),
+    ] {
+        let mut e = start(panel(false, false), &draw);
+        type_b(&mut e, 1, &draw);
+        turn_doing(&mut e, 2, key(Key::Enter), acts, &draw);
+        assert_eq!(before(&e), Some(text(holds)));
+    }
+    let mut e = start(panel(false, false), &draw);
+    type_b(&mut e, 1, &draw);
+    turn(&mut e, 2, key(Key::Enter), &draw);
+    turn(&mut e, 3, Input::Act(edit), &draw);
+    assert_eq!((before(&e), e.is_changed()), (Some(text(66)), false));
+}
+
+/// The hand still holds a panel's own picture when Enter saves it, or Tab goes on to the
+/// next field. Then it holds nothing any more: what it does is not for the saved field.
+#[test]
+fn a_hand_that_goes_on_after_its_edit_was_saved_is_not_told() {
+    let draw = |_| {
+        let mut view = three(true);
+        for f in &mut view.fields {
+            f.control = Control::Own {
+                value: vec![65],
+                editing: 0,
+                up_down: false,
+                left_right: false,
+                said: None,
+            };
+        }
+        view
+    };
+    let grip = Grip {
+        point: Point { x: 1, width: 100 },
+        y: 0,
+        beyond: 0,
+        picture: true,
+    };
+    let dragged = |told: &[Effect]| told.iter().any(|x| matches!(x, Effect::Dragged { .. }));
+    for input in [key(Key::Enter), key(Key::Tab), key(Key::Escape)] {
+        let mut e = start(panel(false, false), &draw);
+        turn(&mut e, 1, Input::DragStart(FIELD, grip), &draw);
+        let moved = Act::Put(FIELD, Value::Own(vec![66]));
+        turn(&mut e, 2, Input::Act(moved), &draw);
+        assert!(dragged(&turn(&mut e, 3, Input::DragMove(grip), &draw)));
+        turn(&mut e, 4, input, &draw);
+        let told = turn(&mut e, 5, Input::DragMove(grip), &draw);
+        assert!(!dragged(&told), "{told:?}");
+    }
+}
+
+/// Two states have a field of the same name. A draft waits behind the log, and there
+/// the same field is open with another draft when the first comes back. The second
+/// gives way: the panel hears that it is lost, and Escape gives what the field holds.
+#[test]
+fn a_draft_that_gives_way_to_one_that_waited_is_told() {
+    let draw = |state: StateId| {
+        let mut view = empty();
+        if state.0 < 3 {
+            view.fields = vec![holding(64 + state.0)];
+        }
+        view
+    };
+    let mut e = start(panel(true, false), &draw);
+    type_b(&mut e, 1, &draw);
+    turn(&mut e, 2, key(Key::F(1)), &draw);
+    assert_eq!(e.state(), StateId(2));
+    turn(&mut e, 3, press(), &draw);
+    turn(&mut e, 3, typing(67), &draw);
+    let told = turn(&mut e, 4, key(Key::F(1)), &draw);
+    assert_eq!(e.state(), StateId(1));
+    assert!(told.contains(&Effect::DraftLost(FIELD)), "{told:?}");
+    assert_eq!(shown_and_before(&e), (Some(text(66)), Some(text(65))));
+    turn(&mut e, 5, key(Key::Escape), &draw);
+    assert_eq!((shown(&e), e.edit()), (Some(text(65)), None));
 }
 
 // ---- where nobody else keeps a draft, the panel hears of it ----

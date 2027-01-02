@@ -5,9 +5,11 @@ use serde::{Deserialize, Serialize};
 use shelllist_daemon_core::{AtomicWritePolicy, read_bytes_bounded, write_json_atomic};
 
 pub(super) use nm_api::params::{PortalMode as Mode, PortalOutcome as Outcome};
+use nm_api::refusals::NoPortal;
 use nm_api::replies::PortalIntent as Intent;
+use shelllist_daemon_tokio::frames::say;
 
-use super::invalid;
+use super::not_recorded;
 
 const FALLBACKS: [&str; 3] = [
     "http://captive.apple.com/hotspot-detect.html",
@@ -110,18 +112,26 @@ impl Ledger {
     }
 
     fn persist(&mut self) -> Result<()> {
-        ensure!(
-            !self.poisoned,
-            "portal ledger unavailable after a persistence failure"
-        );
+        self.usable()?;
         if serde_json::to_vec_pretty(&self.state)?.len() > 2 * 1024 * 1024 {
             self.poisoned = true;
-            anyhow::bail!("portal ledger byte limit reached for this login session");
+            return Err(not_recorded(
+                "portal ledger byte limit reached for this login session",
+            ));
         }
         if let Err(error) = write_json_atomic(&self.path, &self.state, AtomicWritePolicy::PRIVATE) {
             // A failed fsync/rename may have committed. Never roll back and replay.
             self.poisoned = true;
-            return Err(error.into());
+            return Err(not_recorded(format!("write the portal ledger: {error}")));
+        }
+        Ok(())
+    }
+
+    fn usable(&self) -> Result<()> {
+        if self.poisoned {
+            return Err(not_recorded(
+                "portal ledger unavailable after a persistence failure",
+            ));
         }
         Ok(())
     }
@@ -133,7 +143,7 @@ impl Ledger {
         fallback: bool,
         now: u64,
     ) -> Result<Option<Intent>> {
-        ensure!(!self.poisoned, "portal ledger unavailable");
+        self.usable()?;
         if intent.reason == Mode::Automatic
             && self
                 .state
@@ -143,22 +153,16 @@ impl Ledger {
         {
             return Ok(None);
         }
-        ensure!(
-            !self
-                .state
-                .episodes
-                .values()
-                .any(|entry| entry
-                    .launch
-                    .as_ref()
-                    .is_some_and(|launch| launch.phase != Phase::Complete
-                        && launch.intent.expires_at_ms > now)),
-            "portal launch is busy"
-        );
-        ensure!(
-            self.state.episodes.contains_key(&intent.episode) || self.state.episodes.len() < LIMIT,
-            "portal episode limit reached for this login session"
-        );
+        let mut launches = self.state.episodes.values().flat_map(|it| &it.launch);
+        if launches.any(|it| it.phase != Phase::Complete && it.intent.expires_at_ms > now) {
+            return Err(say(NoPortal::Busy, "portal launch is busy"));
+        }
+        if !self.state.episodes.contains_key(&intent.episode) && self.state.episodes.len() >= LIMIT
+        {
+            return Err(not_recorded(
+                "portal episode limit reached for this login session",
+            ));
+        }
         let entry = self
             .state
             .episodes
@@ -180,13 +184,13 @@ impl Ledger {
     }
 
     fn launch(&mut self, id: &str, owner: &str) -> Result<&mut Launch> {
-        ensure!(!self.poisoned, "portal ledger unavailable");
+        self.usable()?;
         self.state
             .episodes
             .values_mut()
             .filter_map(|entry| entry.launch.as_mut())
             .find(|launch| launch.intent.launch_id == id && launch.owner == owner)
-            .ok_or_else(|| invalid("unknown portal launch for this caller"))
+            .ok_or_else(|| say(NoPortal::NotKnown, "unknown portal launch for this caller"))
     }
 
     pub(crate) fn claim(
@@ -198,14 +202,19 @@ impl Ledger {
         now: u64,
     ) -> Result<Intent> {
         let launch = self.launch(id, owner)?;
-        ensure!(
-            launch.phase == Phase::Reserved && launch.intent.expires_at_ms > now,
-            "portal launch already claimed or expired"
-        );
-        ensure!(
-            launch.intent.episode == episode && (launch.intent.reason == Mode::Manual || captive),
-            "portal connection changed or resolved"
-        );
+        if launch.phase != Phase::Reserved || launch.intent.expires_at_ms <= now {
+            return Err(say(
+                NoPortal::Over,
+                "portal launch already claimed or expired",
+            ));
+        }
+        let wanted = launch.intent.reason == Mode::Manual || captive;
+        if launch.intent.episode != episode || !wanted {
+            return Err(say(
+                NoPortal::Changed,
+                "portal connection changed or resolved",
+            ));
+        }
         launch.phase = Phase::Claimed;
         let intent = launch.intent.clone();
         self.persist()?;
@@ -214,11 +223,13 @@ impl Ledger {
 
     pub(crate) fn complete(&mut self, id: &str, owner: &str, outcome: Outcome) -> Result<()> {
         let launch = self.launch(id, owner)?;
-        ensure!(
-            launch.phase == Phase::Claimed
-                || (launch.phase == Phase::Complete && launch.outcome == Some(outcome)),
-            "portal launch was not claimed or outcome conflicts"
-        );
+        let said_before = launch.phase == Phase::Complete && launch.outcome == Some(outcome);
+        if launch.phase != Phase::Claimed && !said_before {
+            return Err(say(
+                NoPortal::NotClaimed,
+                "portal launch was not claimed or outcome conflicts",
+            ));
+        }
         launch.phase = Phase::Complete;
         launch.outcome = Some(outcome);
         self.persist()

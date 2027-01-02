@@ -1,0 +1,638 @@
+//! What goes on after its answer: each kind to its end, cancelled, and ended by its connection.
+use anyhow::{Context as _, Result, ensure};
+use nm_api::{
+    events::{
+        Attempt, BandStep, ConnectProgress, ConnectStep, HotspotProgress, ScanProgress,
+        StatisticsStep, VpnProgress,
+    },
+    model::{ConnectFailureReason, ConnectStatus, HotspotSecurity, WifiBand},
+    network::{
+        ClaimPortal, CompletePortal, ConnectVpn, Connectivity, DisconnectVpn, Hotspot,
+        HotspotStatus, PreparePortal, StartHotspot, Statistics, StopHotspot, VpnList, VpnStatus,
+        WatchStatistics,
+    },
+    operations::{Cancel, Status as OperationStatus},
+    params::{
+        BandSetParams, ClaimParams, CompleteParams, ConnectTargetParams, HotspotStartParams,
+        OperationParams, PortalMode, PortalOutcome, PrepareParams, QrConnectParams, ScanParams,
+        StatisticsWatchParams, VpnConnectParams, VpnSelectParams,
+    },
+    refusals::{NoOperation, NoPortal, Problem},
+    replies::{OperationKind, PortalChoice, RequestStatus},
+    wifi::{ConnectQr, ConnectTarget, Connecting, Networks, Scan, SetBand},
+};
+use shelllist_daemon_core::{
+    field_name,
+    socket::{Ended, Refused, Rule, Secret},
+};
+
+use super::{Peer, Session, give, no, refuse, session, to_open_network, until, with};
+use crate::test_support::{
+    peer::Watching,
+    workflows::{ACTIVE, ACTIVE2, DEVICE, FakeNm, Outcome, PROFILE},
+};
+
+const NOT_KNOWN: Refused<NoOperation> = Refused::Said(NoOperation::NotKnown);
+
+pub(super) fn which(id: &str) -> OperationParams {
+    OperationParams {
+        request_id: id.into(),
+    }
+}
+
+/// Begins a connect to the open network, and gives its name and how it goes on.
+pub(super) async fn begin(
+    peer: &mut Peer,
+    params: &ConnectTargetParams,
+) -> Result<(String, Watching<Connecting>)> {
+    let mut asked = peer.ask::<ConnectTarget>(params).await?;
+    let begun = asked.answer().await?.map_err(no)?;
+    Ok((begun.request_id, asked.then()))
+}
+
+/// How a connect ended, and that nothing comes after it.
+pub(super) async fn outcome(steps: &mut Watching<Connecting>) -> Result<ConnectProgress> {
+    let last = steps.until(|now| now.step.is_over()).await?;
+    assert_eq!(steps.end().await?, Ended::Finished);
+    Ok(last)
+}
+
+pub(super) async fn connect(peer: &mut Peer) -> Result<()> {
+    let (_, mut steps) = begin(peer, &to_open_network()).await?;
+    let last = outcome(&mut steps).await?;
+    let ConnectStep::Connected(result) = last.step else {
+        anyhow::bail!("{last:?}");
+    };
+    assert_eq!(result.status, ConnectStatus::Connected);
+    Ok(())
+}
+
+fn waits(session: &Session<'_>) -> bool {
+    session.state().current == Some(Outcome::AwaitingSecrets)
+}
+
+/// The status has the same as the stream, also for who did not listen, and nobody else
+/// hears of it.
+#[test]
+fn a_connect_is_told_to_its_end_and_only_to_who_began_it() -> Result<()> {
+    session(
+        concat!(
+            module_path!(),
+            "::a_connect_is_told_to_its_end_and_only_to_who_began_it"
+        ),
+        with([Outcome::AwaitingSecrets, Outcome::Connected]),
+        async |session| {
+            let (mut peer, mut other) = (session.peer().await?, session.peer().await?);
+            let (id, mut steps) = begin(&mut peer, &to_open_network()).await?;
+            let first = steps.state().await?;
+            ensure!(!first.step.is_over(), "{first:?}");
+            assert_eq!(first.target.ssid_bytes, b"Example");
+            until("the prompt", || waits(session)).await?;
+            let now = give::<OperationStatus>(&mut peer, &which(&id)).await?;
+            let RequestStatus::Running {
+                kind,
+                last: Some(last),
+                cancellation_requested: false,
+                timed_out: false,
+                ..
+            } = now
+            else {
+                anyhow::bail!("{now:?}");
+            };
+            assert_eq!(kind, OperationKind::Connect);
+            ensure!(last.revision >= first.revision);
+            // Two connects to one network would take it from each other.
+            let refused = refuse::<ConnectTarget>(&mut peer, &to_open_network()).await?;
+            assert_eq!(refused, Refused::Said(Problem::AlreadyConnecting));
+
+            let theirs = give::<OperationStatus>(&mut other, &which(&id)).await?;
+            assert_eq!(theirs, RequestStatus::Unknown);
+            let refused = refuse::<Cancel>(&mut other, &which(&id)).await?;
+            assert_eq!(refused, NOT_KNOWN);
+            let mut theirs = other.watch::<Connecting>(&id).await?;
+            assert_eq!(theirs.end().await?, Ended::Refused(NOT_KNOWN));
+            ensure!(session.state().deactivated.is_empty());
+
+            give::<Cancel>(&mut peer, &which(&id)).await?;
+            let last = outcome(&mut steps).await?;
+            assert_eq!(last.step, ConnectStep::Cancelled { timed_out: false });
+            ensure!(!session.state().deactivated.is_empty(), "it was given up");
+
+            let (id, mut steps) = begin(&mut peer, &to_open_network()).await?;
+            let last = outcome(&mut steps).await?;
+            let now = give::<OperationStatus>(&mut peer, &which(&id)).await?;
+            let RequestStatus::Finished { revision, outcome } = now else {
+                anyhow::bail!("{now:?}");
+            };
+            assert_eq!((revision, &*outcome), (last.revision, &last));
+            // Whoever listens late hears the same end.
+            let mut later = peer.watch::<Connecting>(&id).await?;
+            assert_eq!(later.state().await?, last);
+            assert_eq!(later.end().await?, Ended::Finished);
+            assert_eq!(session.state().activations.len(), 2);
+            Ok(())
+        },
+    )
+}
+
+/// What its connection began ends with that, and is not begun again.
+#[test]
+fn a_connect_ends_with_its_connection() -> Result<()> {
+    session(
+        concat!(module_path!(), "::a_connect_ends_with_its_connection"),
+        with([Outcome::AwaitingSecrets]),
+        async |session| {
+            let (mut peer, mut other) = (session.peer().await?, session.peer().await?);
+            let (_, steps) = begin(&mut peer, &to_open_network()).await?;
+            until("the prompt", || waits(session)).await?;
+            // To stop listening does not end it.
+            peer.stop(steps).await?;
+            let refused = refuse::<ConnectTarget>(&mut other, &to_open_network()).await?;
+            assert_eq!(refused, Refused::Said(Problem::AlreadyConnecting));
+            ensure!(session.state().deactivated.is_empty());
+            drop(peer);
+            until("the end", || !session.state().deactivated.is_empty()).await?;
+            give::<Connectivity>(&mut other, &()).await?;
+            assert_eq!(session.state().activations.len(), 1);
+            Ok(())
+        },
+    )
+}
+
+#[test]
+fn a_connect_says_why_it_failed_and_what_to_ask() -> Result<()> {
+    session(
+        concat!(
+            module_path!(),
+            "::a_connect_says_why_it_failed_and_what_to_ask"
+        ),
+        with([Outcome::DhcpFailed, Outcome::NoSecrets]),
+        async |session| {
+            let mut peer = session.peer().await?;
+            let mut fail = async |params: &ConnectTargetParams| {
+                let (_, mut steps) = begin(&mut peer, params).await?;
+                match outcome(&mut steps).await?.step {
+                    ConnectStep::Failed(failed) => Ok(failed),
+                    other => anyhow::bail!("{other:?}"),
+                }
+            };
+            let failed = fail(&to_open_network()).await?;
+            assert_eq!(failed.failure.why, Refused::Said(Problem::NoAddress));
+            assert_eq!(failed.reason, Some(ConnectFailureReason::DhcpFailed));
+            let Attempt::Tried(result) = &failed.attempt else {
+                anyhow::bail!("{failed:?}");
+            };
+            assert_eq!(result.attempts.len(), 1);
+
+            let elsewhere = ConnectTargetParams {
+                key: Some("ssid-hex:4e6f74206865726521|security:personal".into()),
+                ..ConnectTargetParams::default()
+            };
+            let failed = fail(&elsewhere).await?;
+            assert_eq!(failed.failure.why, Refused::Said(Problem::NotFound));
+
+            let failed = fail(&to_open_network()).await?;
+            let unavailable = Refused::Said(Problem::SecretUnavailable);
+            assert_eq!(failed.failure.why, unavailable);
+            // What failed is not tried again without another secret.
+            let refused = refuse::<ConnectTarget>(&mut peer, &to_open_network()).await?;
+            assert_eq!(refused, Refused::Said(Problem::SecretRequired));
+            assert_eq!(session.state().activations.len(), 2);
+            Ok(())
+        },
+    )
+}
+
+#[test]
+fn a_connect_by_its_code() -> Result<()> {
+    session(
+        concat!(module_path!(), "::a_connect_by_its_code"),
+        with([Outcome::Connected]),
+        async |session| {
+            let mut peer = session.peer().await?;
+            let params = QrConnectParams {
+                payload: Secret::new("WIFI:T:nopass;S:Example;;".into()),
+                remember: Some(false),
+                ifname: None,
+            };
+            let mut asked = peer.ask::<ConnectQr>(&params).await?;
+            asked.answer().await?.map_err(no)?;
+            let last = outcome(&mut asked.then()).await?;
+            ensure!(matches!(last.step, ConnectStep::Connected(_)), "{last:?}");
+            assert_eq!(session.state().persist.as_deref(), Some("volatile"));
+            Ok(())
+        },
+    )
+}
+
+#[test]
+fn a_scan_warns_fails_is_cancelled_and_ends_with_its_connection() -> Result<()> {
+    session(
+        concat!(
+            module_path!(),
+            "::a_scan_warns_fails_is_cancelled_and_ends_with_its_connection"
+        ),
+        with([]),
+        async |session| {
+            let mut peer = session.peer().await?;
+            let brief = ScanParams {
+                timeout: Some(1),
+                ..ScanParams::default()
+            };
+            session.state().scans = Some(true);
+            let mut asked = peer.ask::<Scan>(&brief).await?;
+            asked.answer().await?.map_err(no)?;
+            let ended = |now: &ScanProgress| !matches!(now, ScanProgress::Scanning { .. });
+            let last = asked.then().until(ended).await?;
+            let complete = matches!(last, ScanProgress::Complete { warning: None, .. });
+            ensure!(complete, "{last:?}");
+
+            // One that does not end in time, and what is known is good enough.
+            session.state().scans = Some(false);
+            let mut asked = peer.ask::<Scan>(&brief).await?;
+            asked.answer().await?.map_err(no)?;
+            let mut steps = asked.then();
+            let last = steps.until(ended).await?;
+            let ScanProgress::Complete {
+                warning: Some(_),
+                access_points: 2,
+                networks,
+                ..
+            } = last
+            else {
+                anyhow::bail!("{last:?}");
+            };
+            assert_eq!(networks.len(), 1);
+            assert_eq!(steps.end().await?, Ended::Finished);
+            // Unless the caller wants a scan and nothing else.
+            let strict = ScanParams {
+                strict: true,
+                ..brief.clone()
+            };
+            let mut asked = peer.ask::<Scan>(&strict).await?;
+            asked.answer().await?.map_err(no)?;
+            let last = asked.then().until(ended).await?;
+            ensure!(matches!(last, ScanProgress::Failed(_)), "{last:?}");
+
+            let long = ScanParams {
+                timeout: Some(30),
+                ..ScanParams::default()
+            };
+            let mut asked = peer.ask::<Scan>(&long).await?;
+            let id = asked.answer().await?.map_err(no)?.request_id;
+            let mut steps = asked.then();
+            give::<Cancel>(&mut peer, &which(&id)).await?;
+            assert_eq!(steps.until(ended).await?, ScanProgress::Cancelled);
+            assert_eq!(steps.end().await?, Ended::Finished);
+            // It waits for 30 s, unless whoever wanted it goes.
+            let mut going = session.peer().await?;
+            going.call::<Scan>(&long).await?.map_err(no)?;
+            drop(going);
+            give::<Networks>(&mut peer, &Default::default()).await?;
+            Ok(())
+        },
+    )
+}
+
+#[test]
+fn the_transfer_of_a_device_is_told_until_it_is_cancelled() -> Result<()> {
+    session(
+        concat!(
+            module_path!(),
+            "::the_transfer_of_a_device_is_told_until_it_is_cancelled"
+        ),
+        with([]),
+        async |session| {
+            let (mut peer, mut other) = (session.peer().await?, session.peer().await?);
+            let params = StatisticsWatchParams {
+                device: Some("test-wifi".into()),
+                interval_ms: Some(200),
+            };
+            let mut asked = peer.ask::<WatchStatistics>(&params).await?;
+            let begun = asked.answer().await?.map_err(no)?;
+            assert_eq!((&*begun.device_path, begun.interval_ms), (DEVICE, 200));
+            let mut steps = asked.then();
+            let sampled = |sample: bool| {
+                move |now: &nm_api::events::StatisticsProgress| match &now.step {
+                    StatisticsStep::Sampled(one) => one.rx_bytes_per_second.is_some() == sample,
+                    _ => false,
+                }
+            };
+            let first = steps.until(sampled(false)).await?;
+            let StatisticsStep::Sampled(sample) = first.step else {
+                anyhow::bail!("{first:?}");
+            };
+            assert_eq!(sample.rx_bytes, 4_294_967_296);
+            // The second knows how fast it goes.
+            steps.until(sampled(true)).await?;
+            let mut theirs = other.watch::<Statistics>(&begun.request_id).await?;
+            assert_eq!(theirs.end().await?, Ended::Refused(NOT_KNOWN));
+            give::<Cancel>(&mut peer, &which(&begun.request_id)).await?;
+            let over = |now: &nm_api::events::StatisticsProgress| {
+                matches!(now.step, StatisticsStep::Cancelled)
+            };
+            steps.until(over).await?;
+            assert_eq!(steps.end().await?, Ended::Finished);
+            Ok(())
+        },
+    )
+}
+
+#[test]
+fn a_hotspot_starts_with_its_passphrase_and_only_its_caller_hears_it() -> Result<()> {
+    session(
+        concat!(
+            module_path!(),
+            "::a_hotspot_starts_with_its_passphrase_and_only_its_caller_hears_it"
+        ),
+        with([Outcome::Connected]),
+        async |session| {
+            let (mut peer, mut other) = (session.peer().await?, session.peer().await?);
+            let params = HotspotStartParams {
+                ssid: Some("sample-hotspot".into()),
+                passphrase: Some(Secret::new("synthetic-passphrase".into())),
+                security: Some(HotspotSecurity::WpaPsk),
+                device: Some(DEVICE.into()),
+                ..HotspotStartParams::default()
+            };
+            let mut asked = peer.ask::<StartHotspot>(&params).await?;
+            let id = asked.answer().await?.map_err(no)?.request_id;
+            let mut steps = asked.then();
+            let over = |now: &_| {
+                !matches!(
+                    now,
+                    HotspotProgress::Preparing | HotspotProgress::Activating
+                )
+            };
+            let last = steps.until(over).await?;
+            let HotspotProgress::Started(started) = last else {
+                anyhow::bail!("{last:?}");
+            };
+            assert_eq!(started.passphrase.reveal_secret(), "synthetic-passphrase");
+            ensure!(!started.generated_passphrase && !started.generated_ssid);
+            assert_eq!(steps.end().await?, Ended::Finished);
+            let mut theirs = other.watch::<Hotspot>(&id).await?;
+            let ended = theirs.end().await?;
+            ensure!(
+                matches!(ended, Ended::Refused(Refused::Said(_))),
+                "{ended:?}"
+            );
+
+            let status = give::<HotspotStatus>(&mut other, &()).await?;
+            ensure!(status.active, "{status:?}");
+            assert_eq!(status.ssid.as_deref(), Some("sample-hotspot"));
+            let stopped = give::<StopHotspot>(&mut other, &()).await?;
+            assert_eq!(stopped.ssid.as_deref(), Some("sample-hotspot"));
+            Ok(())
+        },
+    )
+}
+
+#[test]
+fn a_hotspot_that_does_not_start_is_undone() -> Result<()> {
+    session(
+        concat!(module_path!(), "::a_hotspot_that_does_not_start_is_undone"),
+        with([Outcome::DhcpFailed, Outcome::AwaitingSecrets]),
+        async |session| {
+            let mut peer = session.peer().await?;
+            let over = |now: &_| {
+                !matches!(
+                    now,
+                    HotspotProgress::Preparing | HotspotProgress::Activating
+                )
+            };
+            let params = HotspotStartParams::default();
+            let mut asked = peer.ask::<StartHotspot>(&params).await?;
+            asked.answer().await?.map_err(no)?;
+            let last = asked.then().until(over).await?;
+            ensure!(matches!(last, HotspotProgress::Failed(_)), "{last:?}");
+
+            let mut asked = peer.ask::<StartHotspot>(&params).await?;
+            let id = asked.answer().await?.map_err(no)?.request_id;
+            let mut steps = asked.then();
+            until("the activation", || waits(session)).await?;
+            give::<Cancel>(&mut peer, &which(&id)).await?;
+            let last = steps.until(over).await?;
+            ensure!(matches!(last, HotspotProgress::Cancelled), "{last:?}");
+            ensure!(!session.state().deactivated.is_empty());
+            Ok(())
+        },
+    )
+}
+
+#[test]
+fn a_vpn_connects_fails_and_is_given_up() -> Result<()> {
+    session(
+        concat!(module_path!(), "::a_vpn_connects_fails_and_is_given_up"),
+        |bus| {
+            let script = [
+                Outcome::Connected,
+                Outcome::DhcpFailed,
+                Outcome::AwaitingSecrets,
+            ];
+            FakeNm::vpn_on_bus(bus, script)
+        },
+        async |session| {
+            let mut peer = session.peer().await?;
+            let saved = give::<VpnList>(&mut peer, &()).await?;
+            assert_eq!(saved.len(), 1);
+            assert_eq!(saved[0].uuid, "test-vpn");
+            let params = VpnConnectParams {
+                uuid: Some("test-vpn".into()),
+                timeout: Some(5),
+                ..VpnConnectParams::default()
+            };
+            let over = |now: &_| !matches!(now, VpnProgress::Preparing | VpnProgress::Activating);
+            let mut asked = peer.ask::<ConnectVpn>(&params).await?;
+            asked.answer().await?.map_err(no)?;
+            let mut steps = asked.then();
+            let last = steps.until(over).await?;
+            let VpnProgress::Connected(connected) = last else {
+                anyhow::bail!("{last:?}");
+            };
+            assert_eq!(connected.vpn.uuid, "test-vpn");
+            assert_eq!(steps.end().await?, Ended::Finished);
+            let active = give::<VpnStatus>(&mut peer, &()).await?.active;
+            assert_eq!(active.len(), 1);
+            let only = VpnSelectParams::default();
+            let ended = give::<DisconnectVpn>(&mut peer, &only).await?;
+            assert_eq!(ended.uuid.as_deref(), Some("test-vpn"));
+
+            let mut asked = peer.ask::<ConnectVpn>(&params).await?;
+            asked.answer().await?.map_err(no)?;
+            let last = asked.then().until(over).await?;
+            let VpnProgress::Failed(failure) = last else {
+                anyhow::bail!("{last:?}");
+            };
+            ensure!(matches!(failure.why, Refused::Said(_)), "{failure:?}");
+
+            let mut asked = peer.ask::<ConnectVpn>(&params).await?;
+            let id = asked.answer().await?.map_err(no)?.request_id;
+            let mut steps = asked.then();
+            until("the activation", || waits(session)).await?;
+            give::<Cancel>(&mut peer, &which(&id)).await?;
+            assert_eq!(steps.until(over).await?, VpnProgress::Cancelled);
+            Ok(())
+        },
+    )
+}
+
+/// Which of several is meant is no guess of the daemon: the wrong one could be the one that the
+/// person works over.
+#[test]
+fn with_two_vpns_the_caller_has_to_say_which() -> Result<()> {
+    session(
+        concat!(
+            module_path!(),
+            "::with_two_vpns_the_caller_has_to_say_which"
+        ),
+        |bus| FakeNm::vpn_on_bus(bus, []),
+        async |session| {
+            let mut peer = session.peer().await?;
+            {
+                let mut state = session.state();
+                (state.current, state.second) = (Some(Outcome::Connected), true);
+            }
+            let active = give::<VpnStatus>(&mut peer, &()).await?.active;
+            assert_eq!(active.len(), 2);
+            let any = VpnSelectParams::default();
+            let refused = refuse::<DisconnectVpn>(&mut peer, &any).await?;
+            let (field, rule) = (field_name!("uuid"), Rule::Missing);
+            assert_eq!(refused, Refused::Invalid { field, rule });
+            ensure!(session.state().deactivated.is_empty());
+            let second = VpnSelectParams {
+                uuid: Some("test-vpn-2".into()),
+                path: None,
+            };
+            let ended = give::<DisconnectVpn>(&mut peer, &second).await?;
+            assert_eq!(ended.path.as_deref(), Some(ACTIVE2));
+            // One is left, and there is nothing to choose.
+            let ended = give::<DisconnectVpn>(&mut peer, &any).await?;
+            assert_eq!(ended.path.as_deref(), Some(ACTIVE));
+            assert_eq!(session.state().deactivated, [ACTIVE2, ACTIVE]);
+            Ok(())
+        },
+    )
+}
+
+#[test]
+fn a_change_of_the_band() -> Result<()> {
+    session(
+        concat!(module_path!(), "::a_change_of_the_band"),
+        with([Outcome::Connected, Outcome::Connected]),
+        async |session| {
+            let mut peer = session.peer().await?;
+            connect(&mut peer).await?;
+            let mut change = async |band| {
+                let params = BandSetParams {
+                    path: PROFILE.parse()?,
+                    band,
+                };
+                let mut asked = peer.ask::<SetBand>(&params).await?;
+                asked.answer().await?.map_err(no)?;
+                let mut steps = asked.then();
+                let over = |now: &nm_api::events::BandProgress| {
+                    !matches!(now.step, BandStep::Preparing | BandStep::Applying)
+                };
+                let last = steps.until(over).await?;
+                assert_eq!((&*last.path, last.requested_band), (PROFILE, band));
+                assert_eq!(steps.end().await?, Ended::Finished);
+                Ok::<_, anyhow::Error>(last.step)
+            };
+            let BandStep::Failed(failure) = change(WifiBand::Ghz6).await? else {
+                anyhow::bail!("there is no such band");
+            };
+            let missing = Problem::NoSuchBand {
+                requested: WifiBand::Ghz6,
+                available: vec![WifiBand::Ghz2_4, WifiBand::Ghz5],
+            };
+            assert_eq!(failure.why, Refused::Said(missing));
+            let BandStep::Selected(selected) = change(WifiBand::Ghz5).await? else {
+                anyhow::bail!("it is not selected");
+            };
+            ensure!(selected.band.selected == WifiBand::Ghz5, "{selected:?}");
+            Ok(())
+        },
+    )
+}
+
+/// A connection that leads to a sign-in page, and who may open it, and how often.
+#[test]
+fn a_sign_in_page_is_opened_once() -> Result<()> {
+    session(
+        concat!(module_path!(), "::a_sign_in_page_is_opened_once"),
+        with([Outcome::Connected]),
+        async |session| {
+            let (mut peer, mut other) = (session.peer().await?, session.peer().await?);
+            let manual = PrepareParams {
+                mode: PortalMode::Manual,
+                connect_request_id: None,
+                fallback: false,
+            };
+            let refused = refuse::<PreparePortal>(&mut peer, &manual).await?;
+            assert_eq!(refused, Refused::Said(NoPortal::NotConnected));
+            session.state().captive = true;
+            let (id, mut steps) = begin(&mut peer, &to_open_network()).await?;
+            let last = outcome(&mut steps).await?;
+            let ConnectStep::Connected(result) = last.step else {
+                anyhow::bail!("{last:?}");
+            };
+            ensure!(result.suggest_open_portal, "{result:?}");
+
+            let automatic = |id: &str| PrepareParams {
+                mode: PortalMode::Automatic,
+                connect_request_id: Some(id.into()),
+                fallback: false,
+            };
+            let refused = refuse::<PreparePortal>(&mut peer, &automatic("connect-0")).await?;
+            assert_eq!(refused, Refused::Said(NoPortal::NotProven));
+            // Only who connected knows that it did.
+            let refused = refuse::<PreparePortal>(&mut other, &automatic(&id)).await?;
+            assert_eq!(refused, Refused::Said(NoPortal::NotProven));
+            let prepared = give::<PreparePortal>(&mut peer, &automatic(&id)).await?;
+            assert_eq!(prepared.decision, PortalChoice::Launch);
+            let launch_id = prepared.intent.context("nothing to open")?.launch_id;
+            let again = give::<PreparePortal>(&mut peer, &automatic(&id)).await?;
+            assert_eq!(again.decision, PortalChoice::Suppressed);
+
+            let claim = ClaimParams {
+                launch_id: launch_id.clone(),
+            };
+            let opened = CompleteParams {
+                launch_id,
+                outcome: PortalOutcome::Opened,
+            };
+            let refused = refuse::<CompletePortal>(&mut peer, &opened).await?;
+            assert_eq!(refused, Refused::Said(NoPortal::NotClaimed));
+            let refused = refuse::<ClaimPortal>(&mut other, &claim).await?;
+            assert_eq!(refused, Refused::Said(NoPortal::NotKnown));
+            // It leads to the internet by now, and then it does not.
+            {
+                let mut state = session.state();
+                (state.captive, state.signed_in) = (false, true);
+            }
+            let refused = refuse::<ClaimPortal>(&mut peer, &claim).await?;
+            assert_eq!(refused, Refused::Said(NoPortal::Changed));
+            session.state().captive = true;
+            let claimed = give::<ClaimPortal>(&mut peer, &claim).await?;
+            assert_eq!(claimed.intent.launch_id, claim.launch_id);
+            let refused = refuse::<ClaimPortal>(&mut peer, &claim).await?;
+            assert_eq!(refused, Refused::Said(NoPortal::Over));
+            let done = give::<CompletePortal>(&mut peer, &opened).await?;
+            assert_eq!(done.outcome, PortalOutcome::Opened);
+            let missing = CompleteParams {
+                launch_id: "missing".into(),
+                outcome: PortalOutcome::Failed,
+            };
+            let refused = refuse::<CompletePortal>(&mut peer, &missing).await?;
+            assert_eq!(refused, Refused::Said(NoPortal::NotKnown));
+
+            // The person may open it as often as they like, one after the other.
+            let prepared = give::<PreparePortal>(&mut peer, &manual).await?;
+            ensure!(prepared.intent.is_some(), "nothing to open");
+            let refused = refuse::<PreparePortal>(&mut other, &manual).await?;
+            assert_eq!(refused, Refused::Said(NoPortal::Busy));
+            Ok(())
+        },
+    )
+}

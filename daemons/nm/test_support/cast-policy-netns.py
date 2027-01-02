@@ -3,14 +3,13 @@
 Rename this namespace's loopback to simulate a Wi-Fi interface. Both directions
 then cross the real inet hooks, without touching host interfaces or requiring an AP.
 """
-import json
 import socket
 import subprocess
 import sys
 import time
 
 nft = sys.argv[1]
-off, on, other_on, non_wifi = json.load(sys.stdin)
+off, on, other_on, non_wifi = sys.stdin.read().split("\0")
 
 
 def command(*args, **kwargs):

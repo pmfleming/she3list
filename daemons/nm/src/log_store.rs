@@ -10,10 +10,10 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, ensure};
 use nm_api::params::{LogLevel, LogsParams, MAX_LOG_RECORDS};
-use nm_api::replies::{LogPage, LogRecord};
+use nm_api::replies::{LogField, LogPage, LogRecord, LogValue};
 use turso::{Connection, Value, params_from_iter};
 
-use crate::error::ErrorOperation;
+use crate::error::{ErrorOperation, Rule, field_name};
 
 /// "nmlg"
 const APPLICATION_ID: i64 = 0x6e6d_6c67;
@@ -22,7 +22,7 @@ const RETENTION_MS: i64 = 14 * 24 * 60 * 60 * 1000;
 pub(crate) const MAX_ROWS: i64 = 200_000;
 const PRUNE_INTERVAL_MS: i64 = 60 * 60 * 1000;
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
-/// A page is one line on the socket. These count its JSON text.
+/// A page is one answer on the socket.
 const MAX_PAGE_BYTES: usize = 900 * 1024;
 const MAX_RECORD_BYTES: usize = 64 * 1024;
 /// How many ids one step of a reading covers. In between, new records are written.
@@ -129,17 +129,27 @@ impl TryFrom<LogsParams> for Query {
     type Error = crate::error::DomainError;
 
     fn try_from(params: LogsParams) -> std::result::Result<Self, Self::Error> {
-        let refuse = |message: String| Self::Error::validation(ErrorOperation::Logs, message);
+        let refuse = |field, rule, message: String| {
+            Self::Error::validation(ErrorOperation::Logs, field, rule, message)
+        };
         if !(1..=MAX_LOG_RECORDS).contains(&params.limit) {
-            let message = format!("limit must be between 1 and {MAX_LOG_RECORDS}");
-            return Err(refuse(message).with_detail("field", "limit"));
+            let most = MAX_LOG_RECORDS.into();
+            return Err(refuse(
+                field_name!("limit"),
+                Rule::Range { least: 1, most },
+                format!("limit must be between 1 and {MAX_LOG_RECORDS}"),
+            ));
         }
         let from = match (params.after, params.before) {
             (None, before) => From::Before(before.unwrap_or(i64::MAX)),
             (Some(after), None) => From::After(after),
             (Some(_), Some(_)) => {
-                let message = "after and before exclude each other".to_owned();
-                return Err(refuse(message).with_detail("field", "before"));
+                let other = field_name!("after");
+                return Err(refuse(
+                    field_name!("before"),
+                    Rule::Against { other },
+                    "after and before exclude each other".to_owned(),
+                ));
             }
         };
         Ok(Self {
@@ -169,7 +179,7 @@ pub(crate) fn number(level: LogLevel) -> i64 {
     }
 }
 
-fn level(number: i64) -> LogLevel {
+pub(crate) fn level(number: i64) -> LogLevel {
     match number {
         ..=1 => LogLevel::Error,
         2 => LogLevel::Warn,
@@ -179,8 +189,8 @@ fn level(number: i64) -> LogLevel {
     }
 }
 
-/// The record for a page, and the length of its JSON.
-fn for_page(id: i64, record: Record) -> Result<(LogRecord, usize)> {
+/// The record for a page, and its size there.
+fn for_page(id: i64, record: Record) -> (LogRecord, usize) {
     let mut record = LogRecord {
         id,
         timestamp_ms: record.timestamp_ms,
@@ -188,18 +198,42 @@ fn for_page(id: i64, record: Record) -> Result<(LogRecord, usize)> {
         level: level(record.level),
         target: record.target,
         message: record.message,
-        fields: serde_json::from_str(&record.fields).unwrap_or(serde_json::Value::Null),
+        fields: fields(&record.fields),
         cut: false,
     };
-    let mut bytes = serde_json::to_string(&record)?.len();
-    if bytes > MAX_RECORD_BYTES {
+    if size(&record) > MAX_RECORD_BYTES {
         record.cut = true;
-        record.fields = serde_json::json!({});
+        record.fields = Vec::new();
         let end = record.message.floor_char_boundary(CUT_MESSAGE_BYTES);
         record.message.truncate(end);
-        bytes = serde_json::to_string(&record)?.len();
     }
-    Ok((record, bytes))
+    let bytes = size(&record);
+    (record, bytes)
+}
+
+/// Not less than what it takes in an answer.
+fn size(record: &LogRecord) -> usize {
+    let fields = record.fields.iter().map(|field| {
+        let (LogValue::Text(value) | LogValue::Other(value)) = &field.value;
+        field.name.len() + value.len() + 24
+    });
+    128 + record.target.len() + record.message.len() + fields.sum::<usize>()
+}
+
+/// Out of the column, where they are the text of a JSON object.
+pub(crate) fn fields(column: &str) -> Vec<LogField> {
+    let fields: serde_json::Map<String, serde_json::Value> =
+        serde_json::from_str(column).unwrap_or_default();
+    fields
+        .into_iter()
+        .map(|(name, value)| LogField {
+            name,
+            value: match value {
+                serde_json::Value::String(text) => LogValue::Text(text),
+                other => LogValue::Other(other.to_string()),
+            },
+        })
+        .collect()
 }
 
 pub(crate) struct LogStore {
@@ -430,7 +464,7 @@ impl LogStore {
             if !reading.query.matches(&record) {
                 continue;
             }
-            let (record, bytes) = for_page(row.get(0)?, record)?;
+            let (record, bytes) = for_page(row.get(0)?, record);
             if !reading.add(record, bytes) {
                 full = true;
                 break;
@@ -479,11 +513,11 @@ impl LogStore {
 
 #[cfg(test)]
 pub(crate) mod tests {
-    use super::{
-        LogStore, MAX_PAGE_BYTES, MAX_ROWS, RETENTION_MS, Reading, Record, STEP, integer, sidecar,
-    };
+    use super::{LogStore, MAX_ROWS, RETENTION_MS, Reading, Record, STEP, integer, sidecar};
+    use nm_api::operations::Logs;
     use nm_api::params::{LogLevel, LogsParams};
-    use nm_api::replies::LogPage;
+    use nm_api::replies::{LogField, LogPage, LogValue};
+    use shelllist_daemon_core::api::Call as _;
     use std::os::unix::fs::PermissionsExt;
     use std::path::PathBuf;
     use std::time::{Duration, Instant};
@@ -695,7 +729,11 @@ pub(crate) mod tests {
         assert!(!all.more);
         let first = &all.records[0];
         assert_eq!((first.level, first.cut), (LogLevel::Info, false));
-        assert_eq!(first.fields, serde_json::json!({"reason": "Manual"}));
+        let reason = LogField {
+            name: "reason".into(),
+            value: LogValue::Text("Manual".into()),
+        };
+        assert_eq!(first.fields, [reason]);
         let ids = all.records.iter().map(|it| it.id).collect::<Vec<_>>();
 
         let all = &["first", "100% sure", "last"][..];
@@ -746,7 +784,7 @@ pub(crate) mod tests {
             record(1, 3, "CAFÉ"),
             record(2, 3, "café"),
             Record {
-                fields: serde_json::json!({ "ssid": "Straße ΟΔΟΣ" }).to_string(),
+                fields: r#"{"ssid":"Straße ΟΔΟΣ"}"#.into(),
                 ..record(3, 3, "in a field")
             },
         ];
@@ -768,14 +806,13 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
-    async fn a_page_is_never_larger_than_a_line_may_be() {
+    async fn a_page_is_never_larger_than_an_answer_may_be() {
         let directory = Directory::new();
         let mut store = LogStore::open(&directory.database()).await.unwrap();
-        // The worst that JSON makes of a text: six bytes for each.
-        let long = "\u{1}".repeat(200 * 1024);
+        let long = "x".repeat(200 * 1024);
         let mut written = vec![record(1, 3, &long); 60];
         written.push(Record {
-            fields: serde_json::json!({ "it": long }).to_string(),
+            fields: format!(r#"{{"it":"{long}"}}"#),
             ..record(2, 3, "with fields")
         });
         store.append(&written, 1).await.unwrap();
@@ -784,8 +821,8 @@ pub(crate) mod tests {
         let mut seen = 0;
         loop {
             let page = page(&store, params.clone()).await;
-            let bytes = serde_json::to_string(&page).unwrap().len();
-            assert!(bytes < MAX_PAGE_BYTES + 1024, "{bytes}");
+            let bytes = Logs::write_answer(&Ok(page.clone())).unwrap().length();
+            assert!(bytes < Logs::MOST_ANSWER, "{bytes}");
             assert!(page.records.iter().all(|it| it.cut));
             seen += page.records.len();
             params.before = page.records.first().map(|it| it.id);

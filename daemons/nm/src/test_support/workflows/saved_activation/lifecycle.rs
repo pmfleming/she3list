@@ -20,14 +20,15 @@ fn temporary_join_uses_new_identity_without_updating_or_deleting_saved_profile()
             let entries = fake
                 .nm
                 .network_entries_for_access_points(fake.nm.list_all_access_points()?)?;
-            let mut request = app.connect_request_for_key(&entries[0].key, None, None, None)?;
+            let mut request =
+                app.connect_request_for_key(&entries[0].key, Default::default(), None)?;
             for candidate in
                 std::iter::once(&mut request.candidate).chain(&mut request.alternatives)
             {
                 candidate.target.profile.remember = Some(false);
             }
             assert!(matches!(
-                app.connect(&request, None, |_| Ok(()))?,
+                app.connect(&request, None, |_| ())?,
                 ConnectOutcome::Succeeded(_)
             ));
             let state = fake.state.lock().unwrap();
@@ -71,8 +72,7 @@ fn credential_stop_survives_elapsed_activation_deadline_and_aborts_exact_path() 
             .network_entries_for_access_points(fake.nm.list_all_access_points()?)?;
         let request = Application::new(&fake.nm).connect_request_for_key(
             &entries[0].key,
-            None,
-            None,
+            Default::default(),
             None,
         )?;
         let guard = Guard::new(":1.0".into(), "wait-test".into(), Instant::now(), || {});
@@ -89,7 +89,7 @@ fn credential_stop_survives_elapsed_activation_deadline_and_aborts_exact_path() 
         .unwrap_err();
         let report = ErrorReport::from_error(&error, ErrorOperation::Connect);
         assert_eq!(report.code, code);
-        assert_eq!(report.details["credential_outcome"], stop.name());
+        assert_eq!(report.detail("credential_outcome"), Some(stop.name()));
         assert_eq!(fake.state.lock().unwrap().deactivated, [ACTIVE]);
     }
     Ok(())

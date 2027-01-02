@@ -1356,8 +1356,13 @@ impl Voice<'_> {
 
     /// What is in the hand, as a sentence.
     pub fn draft(&self) -> Option<String> {
+        self.draft_of(self.model.draft?)
+    }
+
+    /// The same of a draft that may be another one.
+    pub fn draft_of(&self, draft: Draft) -> Option<String> {
         let model = self.model;
-        match model.draft? {
+        match draft {
             Draft::Moment(place) => model.spot(place).map(|it| self.spot(&it)),
             Draft::App(place) => match model.sums() {
                 Sums::Known(sum) => Some(self.usage(sum.lines.get(place)?, sum.total)),

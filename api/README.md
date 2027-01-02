@@ -4,15 +4,14 @@ One crate for each daemon with everything that is said on its socket: requests, 
 and events as Rust types. The daemon writes with them and its callers read with them, so
 a change on one side does not compile until the other follows.
 
-**`app` and `clip` are on the binary socket**, where nothing is JSON. `app` is the pattern for
-all, and `clip` shows large content, secrets and many refusals.
+**`app`, `clip` and `nm` are on the binary socket**, where nothing is JSON. `app` is the pattern for
+all, `clip` shows large content, secrets and many refusals, and `nm` a large protocol with
+secrets and prompts.
 [How to move a daemon there](../framework/docs/move-to-the-socket.md) has the steps. The
 others still speak lines of JSON, and most of this file is about them, until the last has
 moved. Nothing new begins with it.
 
-Of the others, `bar` is the example for a large protocol that is older than its types, and
-`nm` for one with secrets, with refusals that quote the line and column of a mistake, and with
-a type for each word.
+Of the others, `bar` is the example for a large protocol that is older than its types.
 
 | Folder | Crate | Daemon |
 |---|---|---|

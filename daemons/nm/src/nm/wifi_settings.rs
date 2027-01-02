@@ -6,8 +6,8 @@ mod profile;
 use anyhow::Result;
 use zbus::OwnedVariant;
 
-use crate::auth::{WifiAuthentication, WifiPasswordFormat};
-use crate::error::{DomainError, ErrorOperation};
+use crate::auth::{Credentials, WifiAuthentication, WifiPasswordFormat};
+use crate::error::{DomainError, ErrorOperation, Rule, field_name};
 use crate::model::{
     AccessPoint, EnterpriseAuth, WepKeyType, WifiConnectTarget, enterprise_key_mgmt,
 };
@@ -22,7 +22,11 @@ pub(super) fn psk_wifi_connection_settings(
 ) -> Result<ConnectionSettings> {
     let key_mgmt = crate::auth::personal_key_management(ap.wpa_flags, ap.rsn_flags);
     if key_mgmt == "wpa-psk" {
-        WifiPasswordFormat::WpaPsk.validate(password, ErrorOperation::Connect, "password")?;
+        WifiPasswordFormat::WpaPsk.validate(
+            password,
+            ErrorOperation::Connect,
+            field_name!("password"),
+        )?;
     }
     Ok(security_connection_settings(wireless_security_section(
         key_mgmt, password,
@@ -36,8 +40,7 @@ pub(super) fn owe_wifi_connection_settings() -> Result<ConnectionSettings> {
 pub(super) fn visible_connection_settings(
     target: &WifiConnectTarget,
     ap: &AccessPoint,
-    password: Option<&str>,
-    wep_key_type: Option<WepKeyType>,
+    credentials: &Credentials,
 ) -> Result<Option<ConnectionSettings>> {
     match crate::auth::classify(ap.flags, ap.wpa_flags, ap.rsn_flags) {
         WifiAuthentication::Open => Ok(Some(ConnectionSettings::new())),
@@ -45,7 +48,7 @@ pub(super) fn visible_connection_settings(
         // Build the security policy even without a password. NetworkManager
         // owns credential discovery through its live SecretAgent request; the
         // frontend must not collect a speculative password before activation.
-        WifiAuthentication::Personal => match password {
+        WifiAuthentication::Personal => match credentials.password() {
             Some(password) => psk_wifi_connection_settings(ap, password).map(Some),
             None => key_management_section(crate::auth::personal_key_management(
                 ap.wpa_flags,
@@ -54,16 +57,15 @@ pub(super) fn visible_connection_settings(
             .map(security_connection_settings)
             .map(Some),
         },
-        WifiAuthentication::Wep => match password {
+        WifiAuthentication::Wep => match credentials.password() {
             Some(password) => {
-                wep_wifi_connection_settings(password, wep_key_type.unwrap_or(WepKeyType::Key))
-                    .map(Some)
+                wep_wifi_connection_settings(password, credentials.wep_key_type()).map(Some)
             }
             None => {
                 let mut security = key_management_section("none")?;
                 security.insert(
                     "wep-key-type".into(),
-                    owned_value(wep_key_type.unwrap_or(WepKeyType::Key).nm_value())?,
+                    owned_value(credentials.wep_key_type().nm_value())?,
                 );
                 Ok(Some(security_connection_settings(security)))
             }
@@ -71,7 +73,7 @@ pub(super) fn visible_connection_settings(
         WifiAuthentication::Enterprise => target
             .enterprise
             .as_ref()
-            .map(|enterprise| enterprise_wifi_connection_settings(ap, enterprise, password))
+            .map(|enterprise| enterprise_wifi_connection_settings(ap, enterprise, credentials))
             .transpose(),
         WifiAuthentication::Unsupported => Ok(None),
     }
@@ -79,12 +81,11 @@ pub(super) fn visible_connection_settings(
 
 pub(super) fn hidden_wifi_connection_settings(
     target: &WifiConnectTarget,
-    password: Option<&str>,
-    wep_key_type: Option<WepKeyType>,
+    credentials: &Credentials,
 ) -> Result<ConnectionSettings> {
     let mut settings =
         base_wifi_connection_settings(target.ssid.as_str(), target.ssid_bytes(), true)?;
-    if let Some(security) = security_settings_for_target_hint(target, password, wep_key_type)? {
+    if let Some(security) = security_settings_for_target_hint(target, credentials)? {
         settings.extend(security);
     }
     apply_target_profile_settings(&mut settings, target)?;
@@ -95,12 +96,11 @@ pub(super) fn apply_saved_activation_settings(
     settings: &mut ConnectionSettings,
     target: &WifiConnectTarget,
     ap: Option<&AccessPoint>,
-    password: Option<&str>,
-    wep_key_type: Option<WepKeyType>,
+    credentials: &Credentials,
 ) -> Result<()> {
     let credential_settings = match ap {
-        Some(ap) => security_settings_for_visible_ap(ap, target, password, wep_key_type)?,
-        None => security_settings_for_saved_profile(settings, target, password, wep_key_type)?,
+        Some(ap) => security_settings_for_visible_ap(ap, target, credentials)?,
+        None => security_settings_for_saved_profile(settings, target, credentials)?,
     };
     if let Some(credential_settings) = credential_settings {
         merge_connection_settings(settings, credential_settings);
@@ -111,29 +111,31 @@ pub(super) fn apply_saved_activation_settings(
 fn security_settings_for_saved_profile(
     settings: &ConnectionSettings,
     target: &WifiConnectTarget,
-    password: Option<&str>,
-    wep_key_type: Option<WepKeyType>,
+    credentials: &Credentials,
 ) -> Result<Option<ConnectionSettings>> {
     if target.enterprise.is_some() || target.key_mgmt.is_some() {
-        return security_settings_for_target_hint(target, password, wep_key_type);
+        return security_settings_for_target_hint(target, credentials);
     }
     let key_mgmt = settings
         .get("802-11-wireless-security")
         .and_then(|section| section.get("key-mgmt"))
         .and_then(|value| <&str>::try_from(value).ok())
         .unwrap_or_default();
-    match (key_mgmt, password) {
+    match (key_mgmt, credentials.password()) {
         ("wpa-psk" | "sae", Some(password)) => {
-            WifiPasswordFormat::WpaPsk.validate(password, ErrorOperation::Connect, "password")?;
+            WifiPasswordFormat::WpaPsk.validate(
+                password,
+                ErrorOperation::Connect,
+                field_name!("password"),
+            )?;
             Ok(Some(security_connection_settings(
                 wireless_security_section(key_mgmt, password)?,
             )))
         }
         ("none" | "", Some(password)) => {
-            wep_wifi_connection_settings(password, wep_key_type.unwrap_or(WepKeyType::Key))
-                .map(Some)
+            wep_wifi_connection_settings(password, credentials.wep_key_type()).map(Some)
         }
-        (_, Some(_)) => security_settings_for_target_hint(target, password, wep_key_type),
+        (_, Some(_)) => security_settings_for_target_hint(target, credentials),
         (_, None) => Ok(None),
     }
 }
@@ -148,23 +150,22 @@ pub(super) fn cloned_wifi_connection_settings(
     mut settings: ConnectionSettings,
     target: &WifiConnectTarget,
     ap: &AccessPoint,
-    password: Option<&str>,
-    wep_key_type: Option<WepKeyType>,
+    credentials: &Credentials,
 ) -> Result<ConnectionSettings> {
     sanitize_cloned_settings(&mut settings)?;
     ensure_wireless_settings(&mut settings, target, false)?;
-    apply_saved_activation_settings(&mut settings, target, Some(ap), password, wep_key_type)?;
+    apply_saved_activation_settings(&mut settings, target, Some(ap), credentials)?;
     Ok(settings)
 }
 
 pub(super) fn enterprise_wifi_connection_settings(
     ap: &AccessPoint,
     enterprise: &EnterpriseAuth,
-    password: Option<&str>,
+    credentials: &Credentials,
 ) -> Result<ConnectionSettings> {
     enterprise_wifi_connection_settings_with_key_mgmt(
         enterprise,
-        password,
+        credentials,
         enterprise_key_mgmt(ap.wpa_flags, ap.rsn_flags),
     )
 }
@@ -172,20 +173,18 @@ pub(super) fn enterprise_wifi_connection_settings(
 fn security_settings_for_visible_ap(
     ap: &AccessPoint,
     target: &WifiConnectTarget,
-    password: Option<&str>,
-    wep_key_type: Option<WepKeyType>,
+    credentials: &Credentials,
 ) -> Result<Option<ConnectionSettings>> {
     if let Some(enterprise) = &target.enterprise {
-        return enterprise_wifi_connection_settings(ap, enterprise, password).map(Some);
+        return enterprise_wifi_connection_settings(ap, enterprise, credentials).map(Some);
     }
     match (
         crate::auth::classify(ap.flags, ap.wpa_flags, ap.rsn_flags),
-        password,
+        credentials.password(),
     ) {
         (WifiAuthentication::Owe, _) => owe_wifi_connection_settings().map(Some),
         (WifiAuthentication::Wep, Some(password)) => {
-            wep_wifi_connection_settings(password, wep_key_type.unwrap_or(WepKeyType::Key))
-                .map(Some)
+            wep_wifi_connection_settings(password, credentials.wep_key_type()).map(Some)
         }
         (WifiAuthentication::Personal, Some(password)) => {
             psk_wifi_connection_settings(ap, password).map(Some)
@@ -196,22 +195,25 @@ fn security_settings_for_visible_ap(
 
 fn security_settings_for_target_hint(
     target: &WifiConnectTarget,
-    password: Option<&str>,
-    wep_key_type: Option<WepKeyType>,
+    credentials: &Credentials,
 ) -> Result<Option<ConnectionSettings>> {
     let key_mgmt = target_key_mgmt(target);
     if let Some(enterprise) = &target.enterprise {
         let key_mgmt = key_mgmt.as_deref().unwrap_or("wpa-eap");
-        return enterprise_wifi_connection_settings_with_key_mgmt(enterprise, password, key_mgmt)
-            .map(Some);
+        return enterprise_wifi_connection_settings_with_key_mgmt(
+            enterprise,
+            credentials,
+            key_mgmt,
+        )
+        .map(Some);
     }
 
     match key_mgmt.as_deref() {
-        None => security_settings_without_hint(password, wep_key_type),
+        None => security_settings_without_hint(credentials),
         Some("open" | "none" | "--") => Ok(None),
         Some("owe") => owe_wifi_connection_settings().map(Some),
-        Some("wep") => hidden_wep_settings(password, wep_key_type),
-        Some(key @ ("sae" | "wpa-psk")) => hidden_personal_settings(key, password),
+        Some("wep") => hidden_wep_settings(credentials),
+        Some(key @ ("sae" | "wpa-psk")) => hidden_personal_settings(key, credentials),
         Some("wpa-eap" | "wpa-eap-suite-b-192") => Err(DomainError::connect(
             crate::model::ConnectFailureReason::SecretRequired,
             "hidden enterprise network requires an enterprise credential object",
@@ -234,57 +236,59 @@ fn target_key_mgmt(target: &WifiConnectTarget) -> Option<String> {
         .map(normalized_key_mgmt)
 }
 
-fn security_settings_without_hint(
-    password: Option<&str>,
-    wep_key_type: Option<WepKeyType>,
-) -> Result<Option<ConnectionSettings>> {
-    let Some(password) = password else {
+fn security_settings_without_hint(credentials: &Credentials) -> Result<Option<ConnectionSettings>> {
+    let Some(password) = credentials.password() else {
         return Ok(None);
     };
-    if let Some(wep_key_type) = wep_key_type {
+    if let Some(wep_key_type) = credentials.wep_key_type {
         return wep_wifi_connection_settings(password, wep_key_type).map(Some);
     }
-    WifiPasswordFormat::WpaPsk.validate(password, ErrorOperation::Connect, "password")?;
+    WifiPasswordFormat::WpaPsk.validate(
+        password,
+        ErrorOperation::Connect,
+        field_name!("password"),
+    )?;
     Ok(Some(security_connection_settings(
         wireless_security_section("wpa-psk", password)?,
     )))
 }
 
-fn hidden_wep_settings(
-    password: Option<&str>,
-    wep_key_type: Option<WepKeyType>,
-) -> Result<Option<ConnectionSettings>> {
+fn hidden_wep_settings(credentials: &Credentials) -> Result<Option<ConnectionSettings>> {
     let password =
-        required_hidden_password(password, "hidden WEP network requires a password/key")?;
-    wep_wifi_connection_settings(password, wep_key_type.unwrap_or(WepKeyType::Key)).map(Some)
+        required_hidden_password(credentials, "hidden WEP network requires a password/key")?;
+    wep_wifi_connection_settings(password, credentials.wep_key_type()).map(Some)
 }
 
 fn hidden_personal_settings(
     key_mgmt: &str,
-    password: Option<&str>,
+    credentials: &Credentials,
 ) -> Result<Option<ConnectionSettings>> {
     let password =
-        required_hidden_password(password, "hidden WPA/SAE network requires a password")?;
-    WifiPasswordFormat::WpaPsk.validate(password, ErrorOperation::Connect, "password")?;
+        required_hidden_password(credentials, "hidden WPA/SAE network requires a password")?;
+    WifiPasswordFormat::WpaPsk.validate(
+        password,
+        ErrorOperation::Connect,
+        field_name!("password"),
+    )?;
     Ok(Some(security_connection_settings(
         wireless_security_section(key_mgmt, password)?,
     )))
 }
 
-fn required_hidden_password<'a>(password: Option<&'a str>, message: &str) -> Result<&'a str> {
-    password.ok_or_else(|| {
+fn required_hidden_password<'a>(credentials: &'a Credentials, message: &str) -> Result<&'a str> {
+    credentials.password().ok_or_else(|| {
         DomainError::connect(crate::model::ConnectFailureReason::SecretRequired, message).into()
     })
 }
 
 fn enterprise_wifi_connection_settings_with_key_mgmt(
     enterprise: &EnterpriseAuth,
-    password: Option<&str>,
+    credentials: &Credentials,
     key_mgmt: &str,
 ) -> Result<ConnectionSettings> {
     let security = key_management_section(key_mgmt)?;
-    let mut dot1x = enterprise_dot1x_section(enterprise, password)?;
-    insert_enterprise_certificate_settings(&mut dot1x, enterprise)?;
+    let mut dot1x = enterprise_dot1x_section(enterprise, credentials)?;
+    insert_enterprise_certificate_settings(&mut dot1x, enterprise, credentials)?;
     insert_enterprise_flag_settings(&mut dot1x, enterprise)?;
 
     Ok(ConnectionSettings::from([
@@ -299,7 +303,7 @@ fn key_management_section(key_mgmt: &str) -> Result<HashMap<String, OwnedVariant
 
 fn enterprise_dot1x_section(
     enterprise: &EnterpriseAuth,
-    password: Option<&str>,
+    credentials: &Credentials,
 ) -> Result<HashMap<String, OwnedVariant>> {
     super::profile_policy::validate_peaplabel(
         enterprise.phase1_peaplabel.as_deref(),
@@ -315,7 +319,7 @@ fn enterprise_dot1x_section(
                 "anonymous-identity",
                 enterprise.anonymous_identity.as_deref(),
             ),
-            ("password", enterprise.password.as_deref().or(password)),
+            ("password", credentials.password()),
             ("phase2-auth", enterprise.phase2_auth.as_deref()),
             ("ca-path", enterprise.ca_path.as_deref()),
             (
@@ -346,6 +350,7 @@ fn enterprise_eap_methods(enterprise: &EnterpriseAuth) -> Vec<String> {
 fn insert_enterprise_certificate_settings(
     dot1x: &mut HashMap<String, OwnedVariant>,
     enterprise: &EnterpriseAuth,
+    credentials: &Credentials,
 ) -> Result<()> {
     if !enterprise.altsubject_matches.is_empty() {
         dot1x.insert(
@@ -368,11 +373,8 @@ fn insert_enterprise_certificate_settings(
     insert_optional_strings(
         dot1x,
         &[
-            (
-                "private-key-password",
-                enterprise.private_key_password.as_deref(),
-            ),
-            ("pin", enterprise.pin.as_deref()),
+            ("private-key-password", credentials.private_key_password()),
+            ("pin", credentials.pin()),
             ("pac-file", enterprise.pac_file.as_deref()),
         ],
     )?;
@@ -386,19 +388,33 @@ fn insert_enterprise_flag_settings(
     dot1x: &mut HashMap<String, OwnedVariant>,
     enterprise: &EnterpriseAuth,
 ) -> Result<()> {
-    for (key, requested) in [
-        ("password", enterprise.password_flags),
+    for (key, field, requested) in [
+        (
+            "password",
+            field_name!("enterprise.password_flags"),
+            enterprise.password_flags,
+        ),
         (
             "private-key-password",
+            field_name!("enterprise.private_key_password_flags"),
             enterprise.private_key_password_flags,
         ),
-        ("pin", enterprise.pin_flags),
+        (
+            "pin",
+            field_name!("enterprise.pin_flags"),
+            enterprise.pin_flags,
+        ),
     ] {
         if let Some(flags) = requested {
-            anyhow::ensure!(
-                flags & 1 == 0,
-                "agent-owned storage is unsupported for new credentials"
-            );
+            if flags & 1 != 0 {
+                return Err(DomainError::validation(
+                    ErrorOperation::Connect,
+                    field,
+                    Rule::Form,
+                    "agent-owned storage is unsupported for new credentials",
+                )
+                .into());
+            }
             dot1x.insert(format!("{key}-flags"), owned_value(flags)?);
         } else if dot1x.contains_key(key) {
             dot1x.insert(format!("{key}-flags"), owned_value(0u32)?);
@@ -512,7 +528,7 @@ fn wep_security_section(
     WifiPasswordFormat::Wep(wep_key_type).validate(
         password,
         ErrorOperation::Connect,
-        "password",
+        field_name!("password"),
     )?;
     value_map([
         ("key-mgmt", "none".into()),
@@ -530,9 +546,10 @@ fn insert_required_string(
     let Some(value) = value.filter(|value| !value.is_empty()) else {
         return Err(DomainError::validation(
             ErrorOperation::Connect,
+            field_name!("enterprise.identity"),
+            Rule::Missing,
             format!("enterprise Wi-Fi field '{key}' is required"),
         )
-        .with_detail("field", key)
         .into());
     };
     insert_string(settings, key, value)

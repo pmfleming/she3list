@@ -6,31 +6,33 @@ use std::borrow::Cow;
 
 use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum ReasonCategory {
-    /// No failure: an ordinary or successful transition.
-    None,
-    /// The user or a client explicitly requested the transition.
-    UserRequested,
-    /// Wrong, missing, or rejected credentials.
-    Authentication,
-    /// The saved profile is invalid or incompatible with the device.
-    Configuration,
-    /// Radio, firmware, driver, or hardware availability.
-    Hardware,
-    /// Physical link/carrier availability.
-    Carrier,
-    /// DHCP, autoip, or address assignment.
-    AddressAssignment,
-    /// Shared-connection, PPP, modem, or plugin-specific service failures.
-    Service,
-    /// Another connection, device, or dependency went away.
-    Dependency,
-    /// The device or profile was removed, or NetworkManager slept.
-    Lifecycle,
-    /// NetworkManager reported a reason this build does not name.
-    Unknown,
+use crate::words::words;
+
+words! {
+    ReasonCategory {
+        /// No failure: an ordinary or successful transition.
+        None = "none",
+        /// The user or a client explicitly requested the transition.
+        UserRequested = "user-requested",
+        /// Wrong, missing, or rejected credentials.
+        Authentication = "authentication",
+        /// The saved profile is invalid or incompatible with the device.
+        Configuration = "configuration",
+        /// Radio, firmware, driver, or hardware availability.
+        Hardware = "hardware",
+        /// Physical link/carrier availability.
+        Carrier = "carrier",
+        /// DHCP, autoip, or address assignment.
+        AddressAssignment = "address-assignment",
+        /// Shared-connection, PPP, modem, or plugin-specific service failures.
+        Service = "service",
+        /// Another connection, device, or dependency went away.
+        Dependency = "dependency",
+        /// The device or profile was removed, or NetworkManager slept.
+        Lifecycle = "lifecycle",
+        /// NetworkManager reported a reason this build does not name.
+        Unknown = "unknown",
+    }
 }
 
 /// Stable name and category for one NetworkManager reason code.

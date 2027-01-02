@@ -5,12 +5,21 @@ use super::{
     apply_saved_activation_settings, cloned_wifi_connection_settings,
     enterprise_wifi_connection_settings,
 };
+use crate::auth::Credentials;
 use crate::model::{
     AccessPoint, EnterpriseAuth, NM_AP_SEC_KEY_MGMT_802_1X, NM_AP_SEC_KEY_MGMT_PSK,
     TargetIpAddress, TargetIpRoute, TargetIpSettings, TargetProfileSettings,
     example_connect_target,
 };
 use crate::variant::{owned_value, value_map};
+use shelllist_daemon_core::socket::Secret;
+
+fn with(password: &str) -> Credentials {
+    Credentials {
+        password: Some(Secret::new(password.into())),
+        ..Default::default()
+    }
+}
 
 #[test]
 fn visible_password_networks_can_activate_before_native_credential_prompt() -> anyhow::Result<()> {
@@ -27,7 +36,7 @@ fn visible_password_networks_can_activate_before_native_credential_prompt() -> a
             ..crate::model::example_access_point()
         };
         let target = example_connect_target(false);
-        let settings = super::visible_connection_settings(&target, &ap, None, None)?
+        let settings = super::visible_connection_settings(&target, &ap, &Credentials::default())?
             .expect("visible password networks must reach NetworkManager without a pre-prompt");
         let security = &settings["802-11-wireless-security"];
         assert_eq!(
@@ -40,7 +49,7 @@ fn visible_password_networks_can_activate_before_native_credential_prompt() -> a
         } else {
             "abcde"
         };
-        let settings = super::visible_connection_settings(&target, &ap, Some(supplied), None)?
+        let settings = super::visible_connection_settings(&target, &ap, &with(supplied))?
             .expect("explicit CLI/QR passwords still go directly to NM");
         assert_eq!(
             setting::<String>(&settings["802-11-wireless-security"], secret).as_deref(),
@@ -94,8 +103,7 @@ fn profile_activation_replaces_credentials_without_losing_security_or_network_op
         existing,
         &target,
         &test_ap(NM_AP_SEC_KEY_MGMT_PSK),
-        Some("secret123"),
-        None,
+        &with("secret123"),
     )?;
     let security = &settings["802-11-wireless-security"];
     assert_eq!(
@@ -147,7 +155,7 @@ fn profile_activation_replaces_credentials_without_losing_security_or_network_op
             .get_mut("connection")
             .unwrap()
             .insert("mdns".into(), owned_value(policy)?);
-        apply_saved_activation_settings(&mut inherited, &target, None, None, None)?;
+        apply_saved_activation_settings(&mut inherited, &target, None, &Credentials::default())?;
         assert_eq!(
             setting::<i32>(&inherited["connection"], "mdns"),
             Some(policy.max(0))
@@ -178,9 +186,9 @@ fn enterprise_creation_and_reactivation_preserve_credentials_peap_and_certificat
             enterprise_wifi_connection_settings(
                 &test_ap(NM_AP_SEC_KEY_MGMT_802_1X),
                 &auth,
-                Some("test-password"),
+                &with("test-password"),
             )?,
-            super::hidden_wifi_connection_settings(&target, Some("test-password"), None)?,
+            super::hidden_wifi_connection_settings(&target, &with("test-password"))?,
         ] {
             assert_eq!(
                 setting::<String>(&settings["802-11-wireless-security"], "key-mgmt").as_deref(),
@@ -216,7 +224,7 @@ fn enterprise_creation_and_reactivation_preserve_credentials_peap_and_certificat
             }
             let before = dot1x.clone();
             target.enterprise = None;
-            apply_saved_activation_settings(&mut settings, &target, None, None, None)?;
+            apply_saved_activation_settings(&mut settings, &target, None, &Credentials::default())?;
             assert_eq!(
                 settings["802-1x"], before,
                 "saved reactivation must retain trust and credentials"
@@ -229,13 +237,16 @@ fn enterprise_creation_and_reactivation_preserve_credentials_peap_and_certificat
             phase1_peaplabel: Some(rejected.into()),
             ..Default::default()
         };
-        let error =
-            enterprise_wifi_connection_settings(&test_ap(NM_AP_SEC_KEY_MGMT_802_1X), &auth, None)
-                .unwrap_err();
-        let report = ErrorReport::from_error(&error, ErrorOperation::Unknown);
+        let error = enterprise_wifi_connection_settings(
+            &test_ap(NM_AP_SEC_KEY_MGMT_802_1X),
+            &auth,
+            &Credentials::default(),
+        )
+        .unwrap_err();
+        let report = ErrorReport::from_error(&error, ErrorOperation::Initialize);
         assert_eq!(report.code, ErrorCode::ValidationError);
         assert_eq!(report.operation, ErrorOperation::Connect);
-        assert_eq!(report.details["field"], "802-1x.phase1-peaplabel");
+        assert_eq!(report.field(), Some("enterprise.phase1_peaplabel"));
     }
     for invalid in ["https://example.test/ca.pem", "file:///safe.pem\0ignored"] {
         let auth = EnterpriseAuth {
@@ -247,7 +258,7 @@ fn enterprise_creation_and_reactivation_preserve_credentials_peap_and_certificat
             enterprise_wifi_connection_settings(
                 &test_ap(NM_AP_SEC_KEY_MGMT_802_1X),
                 &auth,
-                Some("secret123")
+                &with("secret123")
             )
             .is_err()
         );
