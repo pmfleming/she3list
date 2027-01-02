@@ -67,8 +67,8 @@ pub struct Kept {
     pub repeats: bool,
     /// It answers nobody.
     pub silent: bool,
-    /// It goes as soon as it has said which window would open it. If there is another one, that
-    /// has its place then.
+    /// It says which window would open it only when another one has its place, and has no such
+    /// window then.
     pub goes: bool,
     /// It finds nothing while it is locked.
     pub blind: bool,
@@ -130,8 +130,8 @@ impl Store {
         kept.done.iter().filter(|it| **it == what).count()
     }
 
-    /// Runs the service, until the connection is closed. If there is one already, this one has
-    /// its place as soon as that is gone.
+    /// Runs the service, until the connection is closed. If there is one already, this one takes
+    /// its place at once.
     pub async fn serve(&self, bus: connection::Builder<'_>) -> Connection {
         let connection = bus
             .serve_at(ROOT, Service(self.clone()))
@@ -283,14 +283,23 @@ impl Service {
         #[zbus(connection)] connection: &Connection,
     ) -> (Vec<OwnedObjectPath>, OwnedObjectPath) {
         assert_eq!(items, [path(COLLECTION)]);
-        let goes = self.0.kept().goes;
-        if goes {
+        self.0.kept().done.push("Unlock");
+        if self.0.kept().goes {
             let server = connection.object_server();
             server.remove::<Prompt, _>(PROMPT).await.unwrap();
-            connection.release_name(NAME).await.unwrap();
+            let names = zbus::fdo::DBusProxy::new(connection).await.unwrap();
+            let me = connection.unique_name().map(ToString::to_string);
+            while me
+                == names
+                    .get_name_owner(NAME.try_into().unwrap())
+                    .await
+                    .ok()
+                    .map(|it| it.to_string())
+            {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
         }
-        let mut kept = self.0.kept();
-        kept.done.push("Unlock");
+        let kept = self.0.kept();
         if kept.locked {
             (vec![], path(PROMPT))
         } else {

@@ -187,10 +187,11 @@ async fn a_keyring_that_is_another_one_now_was_away() {
     first.close().await.unwrap();
     assert_eq!(asked.answer().await.unwrap(), away);
 
-    let _third = store.serve(story.bus.builder()).await;
     store.kept().goes = true;
-    let answer = answer::<OpenKeyring>(&mut story.caller, &()).await;
-    assert_eq!(answer, away);
+    let mut asked = story.caller.ask::<OpenKeyring>(&()).await.unwrap();
+    until("the next one", async || store.done("Unlock") == 2).await;
+    let _third = store.serve(story.bus.builder()).await;
+    assert_eq!(asked.answer().await.unwrap(), away);
     assert_eq!(story.state().await.keyring, Keyring::Locked);
 }
 
