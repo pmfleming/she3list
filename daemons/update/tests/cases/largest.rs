@@ -147,7 +147,7 @@ fn the_list_of_the_systems_with_the_next_update() {
 /// Each page with the most rows, and beside it what is known about updates.
 #[test]
 fn every_page_of_a_system() {
-    for page in Page::ALL {
+    for &page in Page::ALL {
         let mut it: GenerationPage = examples::generation_page(page);
         let updates = it.updates.as_mut().unwrap();
         updates.tools = many(TOOLS, &tool());
