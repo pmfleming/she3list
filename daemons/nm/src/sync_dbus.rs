@@ -463,6 +463,11 @@ mod test_support {
         {
             Self(zbus::connection::Builder::address(address))
         }
+
+        /// From the first message on. Served later, zbus 5.16 can lose the first call.
+        pub(crate) fn serve_at<I: Interface>(self, path: &'a str, served: I) -> Self {
+            Self(self.0.serve_at(path, served))
+        }
     }
 }
 

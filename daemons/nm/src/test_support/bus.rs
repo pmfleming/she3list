@@ -89,7 +89,9 @@ impl TestBus {
     }
 
     pub(crate) fn connect(&self) -> Result<Connection> {
-        Ok(Builder::address(self.address()).build()?)
+        let connection = Builder::address(self.address());
+        // A test can call what it serves here at once, see [`super::TestPeer::new`].
+        Ok(connection.serve_at("/", super::TestEndpoint).build()?)
     }
 }
 
