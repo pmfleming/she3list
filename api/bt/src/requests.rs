@@ -71,8 +71,8 @@ pub struct Scan {
 pub struct ScansStopped {
     /// As they ended.
     pub scans: Vec<Scan>,
-    /// The state after that.
-    pub after: Arc<Snapshot>,
+    /// The state after that. `None`: they are stopped, and it could not be read.
+    pub after: Option<Arc<Snapshot>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -82,7 +82,8 @@ pub enum ScanState {
     Completed,
     /// It was stopped, or its connection ended.
     Cancelled,
-    /// Its time was over, and BlueZ did not end it. The daemon tries again until it does.
+    /// Its time was over, and BlueZ did not end it, or the adapter or BlueZ had gone. If it may
+    /// still go on, the daemon tries again for a while.
     Failed(Fault),
 }
 

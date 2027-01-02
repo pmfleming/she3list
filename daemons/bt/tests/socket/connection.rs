@@ -311,7 +311,7 @@ async fn the_list_of_all_that_is_under_way_fits() {
     }
     let stopped = ask::<StopScan>(&mut story.caller, &params::StopScan::default()).await;
     assert_eq!(stopped.scans.len(), MOST_SEARCHES_OF_ONE);
-    assert!(stopped.after.devices.len() >= 200);
+    assert!(stopped.after.unwrap().devices.len() >= 200);
 }
 
 /// What is kept of a caller's words is no longer than what the daemon itself would say.

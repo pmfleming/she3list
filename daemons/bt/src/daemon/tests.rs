@@ -13,10 +13,11 @@ use bt_api::{
     bluetooth::After,
     model::{Adapter, Seen, Snapshot},
     params::{AdapterOperation, DeviceOperation, DevicePolicyChange, ManagementChange, StartScan},
-    refusals::{Fault, NoRequest, NoScan},
+    refusals::{Fault, NoRequest, NoScan, Trouble},
     requests::{Scan, ScanState, Stage},
 };
 use shelllist_daemon_core::socket::Refused;
+use shelllist_daemon_tokio::frames::say;
 
 use crate::{
     backend::{BluetoothBackend, ObexRemote, ObexTarget, OperationProgress},
@@ -39,6 +40,9 @@ struct TestBackend {
     /// It holds its thread for so long, and cannot be stopped before that.
     works: std::time::Duration,
     fail_scan_stop: Arc<AtomicBool>,
+    /// Why, if there is a word for it.
+    scan_stop_says: Option<Trouble>,
+    scan_stop_panics: bool,
     scanning: ScanningCalls,
     adapter: Arc<adapter::Effects>,
 }
@@ -78,7 +82,11 @@ impl BluetoothBackend for TestBackend {
         let call = (adapter.map(str::to_string), enabled);
         self.scanning.lock().unwrap().push(call);
         if !enabled && self.fail_scan_stop.load(Ordering::SeqCst) {
-            anyhow::bail!("simulated scan stop failure");
+            assert!(!self.scan_stop_panics, "a made-up panic");
+            return Err(match self.scan_stop_says {
+                Some(why) => say(why, "simulated scan stop failure"),
+                None => anyhow::anyhow!("simulated scan stop failure"),
+            });
         }
         self.snapshot().await
     }
@@ -292,6 +300,68 @@ async fn failed_scan_stop_is_reported_and_remains_retryable() {
             assert_eq!(end_of(steps).await.state, ScanState::Cancelled);
         }
     }
+}
+
+/// Nobody waits for ever for the place of a search, whatever becomes of it.
+#[tokio::test(start_paused = true)]
+async fn every_end_of_a_search_gives_its_place_back() {
+    let gone = |why| (Some(why), false, ScanState::Failed(Fault::Said(why)), 1);
+    for (says, panics, timed_out, asked) in [
+        gone(Trouble::NotThere),
+        gone(Trouble::BluezAway),
+        // It may go on, and so BlueZ is asked again, but not for ever.
+        (None, false, ScanState::Searching, 10),
+        (Some(Trouble::Late), false, ScanState::Searching, 10),
+        (None, true, ScanState::Searching, 10),
+    ] {
+        let fails = asked > 1;
+        for end in ["time", "stop", "caller"] {
+            let scanning = ScanningCalls::default();
+            let scans = ScanCoordinator::new(Arc::new(TestBackend {
+                fail_scan_stop: Arc::new(true.into()),
+                scan_stop_says: says,
+                scan_stop_panics: panics,
+                scanning: Arc::clone(&scanning),
+                ..Default::default()
+            }));
+            let started = scan(&scans, Some("adapter-1"), 1_000, "owner").await;
+            let id = started.unwrap().request_id;
+            let steps = scans.follow(&id, "owner").unwrap();
+            assert_eq!(scans.taken(), 1);
+            let case = format!("{end}: {says:?}, {panics}");
+            if end != "time" && !panics {
+                if end == "stop" {
+                    let stopped = scans.stop(Some(&id), "owner").await;
+                    assert_eq!(stopped.is_err(), fails, "{case}: {stopped:?}");
+                } else {
+                    scans.stop_owner("owner").await;
+                }
+                assert_eq!(scans.taken(), usize::from(fails), "{case}");
+            }
+            tokio::time::sleep(std::time::Duration::from_secs(30)).await;
+            assert_eq!(scans.taken(), 0, "{case}");
+            assert!(!scans.contains(&id), "{case}");
+            let how = end_of(steps).await.state;
+            if fails {
+                assert!(matches!(how, ScanState::Failed(_)), "{case}: {how:?}");
+            } else if end == "time" {
+                assert_eq!(how, timed_out, "{case}");
+            } else {
+                assert_eq!(how, ScanState::Cancelled, "{case}");
+            }
+            let first = usize::from(fails && end != "time" && !panics);
+            assert_eq!(stopped_calls(&scanning).len(), asked + first, "{case}");
+        }
+    }
+    // And one whose caller is content with it.
+    let scans = ScanCoordinator::new(test_backend(true, false, Arc::default()));
+    scan(&scans, None, 1_000, "owner").await.unwrap();
+    scan(&scans, None, 60_000, "other").await.unwrap();
+    assert_eq!(scans.taken(), 2);
+    tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+    assert_eq!(scans.taken(), 1);
+    scans.stop(None, "other").await.unwrap();
+    assert_eq!(scans.taken(), 0);
 }
 
 #[tokio::test]

@@ -193,7 +193,7 @@ fn the_longest_lists_are_far_below_the_limit() {
     // With as many devices as nobody has. They are there once.
     let mut stopped = stopped;
     stopped.scans = scans;
-    let after = std::sync::Arc::make_mut(&mut stopped.after);
+    let after = std::sync::Arc::make_mut(stopped.after.as_mut().unwrap());
     after.devices = vec![examples::device(); 500];
     let most = StopScan::MOST_ANSWER;
     let length = StopScan::write_answer(&Ok(stopped)).unwrap().length();

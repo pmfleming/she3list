@@ -68,7 +68,7 @@ async fn a_search_finds_devices_until_it_is_stopped() {
     assert_eq!(stopped.scans, [seen(&scan, ScanState::Cancelled)]);
     let last = told.state().await.unwrap();
     assert_eq!(seen(&last, last.state), stopped.scans[0]);
-    assert_eq!(last.snapshot, Some(stopped.after));
+    assert_eq!(last.snapshot, stopped.after);
     assert_eq!(told.end().await.unwrap(), Ended::Finished);
     let listed = [seen(&scan, ScanState::Cancelled)];
     everybody.until(|it| *it == listed).await.unwrap();
@@ -191,4 +191,22 @@ async fn a_search_that_cannot_be() {
     let not_there = ScanState::Failed(Fault::Said(Trouble::NotThere));
     assert_eq!(last.state, not_there);
     assert_eq!(told.end().await.unwrap(), Ended::Finished);
+}
+
+/// The adapter is pulled out, and there is nothing to end any more. Whoever stops a search then
+/// gets what was wanted, and the search is not kept.
+#[tokio::test]
+async fn a_search_whose_adapter_is_gone_is_let_go() {
+    let mut story = Story::begins().await;
+    let study = story.adapter(STUDY).await;
+    let long = search(Some(&study), 60_000);
+    let scan = ask::<StartScan>(&mut story.caller, &long).await;
+    let server = story.bluez.object_server();
+    let pulled = server.remove::<bluez::Adapter, _>(bluez::STUDY).await;
+    pulled.unwrap();
+    let stopped = ask::<StopScan>(&mut story.caller, &that(&scan)).await;
+    assert_eq!(stopped.scans.len(), 1);
+    assert_eq!(stopped.scans[0].state, ScanState::Cancelled);
+    let again = answer::<StopScan>(&mut story.caller, &that(&scan)).await;
+    assert_eq!(again.unwrap_err(), NOT_KNOWN);
 }

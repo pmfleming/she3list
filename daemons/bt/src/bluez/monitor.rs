@@ -250,6 +250,8 @@ async fn handle_event(backend: &BluezBackend, watches: &mut Watches, event: Even
             backend.disconnects.lock().await.remove(&name, None);
             backend.link_signals.lock().await.invalidate(&name, None);
             watches.remove_adapter(&name);
+            // The next adapter of that name may be another one.
+            backend.stop_discovery(Some(&name)).await;
         }
         Event::Adapter(name, AdapterEvent::DeviceAdded(address)) => {
             record_discovered_device(backend, &name, address).await;

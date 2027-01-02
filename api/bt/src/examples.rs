@@ -283,7 +283,7 @@ pub fn scans_stopped() -> ScansStopped {
             snapshot: None,
             ..scan(ScanState::Cancelled)
         }],
-        after: Arc::new(snapshot()),
+        after: Some(Arc::new(snapshot())),
     }
 }
 
