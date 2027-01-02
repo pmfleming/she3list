@@ -390,28 +390,13 @@ fn wait_for_secret_response(
     Ok(connection)
 }
 
-/// Register the prompt for `owners` and announce it. A lost delivery owner
-/// outranks either step's own failure.
+/// Asks `owners`. A lost delivery owner outranks its own failure.
 fn publish_prompt(
     request: &Arc<PendingSecretRequest>,
     owners: Vec<String>,
     lacking: Vec<String>,
 ) -> SecretResult<PendingRegistration> {
-    let registration = unless_delivery_lost(request, register_pending(request, owners, lacking))?;
-    // Publication and NM cancellation share the registry lock: a cancelled lookup
-    // cannot publish a prompt, nor can "requested" be queued after "cancelled".
-    let published = with_pending_registry(|registry| {
-        if !registry.requests.contains_key(&request.id) || !request.live() {
-            return Err(SecretAgentError::UserCanceled(
-                "secret request cancelled before prompting".into(),
-            ));
-        }
-        request.open.store(true, Ordering::Release);
-        emit_secret_event(SecretEvent::Requested(prompt_of(request)));
-        Ok(())
-    });
-    unless_delivery_lost(request, published)?;
-    Ok(registration)
+    unless_delivery_lost(request, register_pending(request, owners, lacking))
 }
 
 fn unless_delivery_lost<T>(
@@ -526,13 +511,16 @@ pub(crate) fn provide(owner: &str, params: SecretProvideParams) -> Result<Secret
     })
 }
 
+/// Registers the prompt and tells it in one go: whoever can answer it was asked. NetworkManager's
+/// cancellation has the same lock, so what it cancelled before is not told, and "requested" never
+/// comes after "cancelled".
 fn register_pending(
     request: &Arc<PendingSecretRequest>,
     owners: Vec<String>,
     lacking: Vec<String>,
 ) -> SecretResult<PendingRegistration> {
     let (tx, rx) = mpsc::channel();
-    let displaced = with_pending_registry(|registry| {
+    with_pending_registry(|registry| {
         if !registry.is_current_owner(request.nm_owner.as_deref()) {
             return Err(SecretAgentError::Failed(
                 "NetworkManager changed before secret registration".into(),
@@ -548,18 +536,21 @@ fn register_pending(
                 "Credential request no longer belongs to a live activation".into(),
             ));
         }
-        Ok(registry.insert(PendingEntry {
+        let displaced = registry.insert(PendingEntry {
             request: Arc::clone(request),
             owners: owners.into_iter().collect(),
             lacking,
             sender: tx,
-        }))
+        });
+        if let Some(displaced) = displaced {
+            let request_id = &displaced.request.id;
+            tracing::warn!(%request_id, key = %request.key, "replaced duplicate pending SecretAgent request");
+            displaced.withdraw();
+        }
+        request.open.store(true, Ordering::Release);
+        emit_secret_event(SecretEvent::Requested(prompt_of(request)));
+        Ok(())
     })?;
-    if let Some(displaced) = displaced {
-        let request_id = &displaced.request.id;
-        tracing::warn!(%request_id, key = %request.key, "replaced duplicate pending SecretAgent request");
-        displaced.withdraw();
-    }
     Ok(PendingRegistration {
         request_id: request.id.clone(),
         receiver: rx,
