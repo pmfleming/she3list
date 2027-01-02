@@ -114,7 +114,6 @@ and has no end, because the computer went off, is.
 | `jobs/<lane>.json`, which only the tests of the rebuild scripts read | `shelllist-update-status` | state into the store |
 | The rows of `updates-turso-v1.db` and of `update-session-turso-v1.db` | `shelllist-update-status`, `-store`, `application_releases`, `-session/updates/desktop.rs` | state into the store |
 | The source manifest, the plan and the reports of the rebuild scripts | `manifest.rs`, `encoding.rs`, `source.rs`, `tree.rs`, `cli.rs`, `-session/updates/manual.rs` | the scripts become a command |
-| A notification on its way to the bar, over D-Bus | `-session/notification.rs` | job 7, when `bar` moves |
 
 What earlier versions left on the disk stays there untouched and nothing reads it:
 `history/*.json`, `application-releases.json`, `update-delivery.json`, `delayed/readiness.json`.
