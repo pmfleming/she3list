@@ -92,7 +92,8 @@ impl fmt::Debug for FilePreview {
 }
 
 /// `text` is at most 256 KiB, the start of the entry when `preview_truncated`. The rest
-/// of a larger entry, and the bytes of an image, are never sent.
+/// of a larger entry, and the bytes of an image, are never sent. `files` are the first 100 that
+/// the text names, and less than [`MOST_FILES_BYTES`](crate::MOST_FILES_BYTES).
 #[derive(Debug, Serialize, Deserialize)]
 pub struct EntryDetails {
     pub entry: EntrySummary,

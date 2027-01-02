@@ -133,10 +133,8 @@ fn write_whole(path: &Path, bytes: &[u8]) -> BackendResult<()> {
     })
 }
 
-pub(super) fn entry_details(
-    stored: StoredEntry,
-    max_text_bytes: usize,
-) -> BackendResult<EntryDetails> {
+/// It cannot fail: an edit is done by the time that its answer is made.
+pub(super) fn entry_details(stored: StoredEntry, max_text_bytes: usize) -> EntryDetails {
     let limit = max_text_bytes.min(MAX_DETAILS_BYTES);
     let truncated = stored.bytes.len() > limit;
     let mut bytes = &stored.bytes[..stored.bytes.len().min(limit)];
@@ -151,13 +149,13 @@ pub(super) fn entry_details(
         Err(_) => None,
     };
     let content = ResolvedContent::resolve(&stored.mime, bytes, MAX_THUMBNAIL_BYTES);
-    Ok(EntryDetails {
+    EntryDetails {
         text,
         image: content.image_metadata(),
         files: content.into_files(),
         preview_truncated: truncated,
         entry: stored.summary,
-    })
+    }
 }
 
 pub(crate) struct LocalImageSource {
@@ -467,6 +465,7 @@ fn cache_dir(config: &Config) -> BackendResult<&Path> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use shelllist_daemon_core::api::Call as _;
     #[test]
     fn cache_pruning_only_matches_generated_thumbnail_names() {
         let id = "0b8f2c1e-6d4a-4c1b-9a7e-3f5d2e1c0a9b";
@@ -594,31 +593,65 @@ mod tests {
         assert_eq!(files.len(), 1);
     }
 
-    #[test]
-    fn truncated_details_keep_the_valid_utf8_prefix() {
-        let stored = |bytes: &[u8]| StoredEntry {
+    fn stored(mime: &str, bytes: &[u8]) -> StoredEntry {
+        StoredEntry {
             summary: crate::model::EntrySummary {
                 id: "entry".into(),
                 revision: 1,
                 kind: EntryKind::Text,
-                mime: "text/plain".into(),
+                mime: mime.into(),
                 byte_size: bytes.len() as u64,
                 favorite: false,
                 current: false,
                 preview: String::new(),
             },
-            mime: "text/plain".into(),
+            mime: mime.into(),
             bytes: bytes.to_vec(),
+        }
+    }
+
+    /// An address is made longer than what was copied, and the name of a file is in the answer
+    /// beside it.
+    #[test]
+    fn the_answer_fits_whatever_addresses_a_text_has() {
+        let most = |start: &str, rest: &str, lines: usize| {
+            let room = (MAX_DETAILS_BYTES / lines - start.len() - 1) / rest.len();
+            format!("{start}{}\n", rest.repeat(room)).repeat(lines)
         };
+        for lines in [1, 2, MAX_FILES] {
+            for (start, rest) in [
+                ("file:///", "{"),
+                ("file:", "{"),
+                ("file:///", "%ff"),
+                ("file:///", "é"),
+                ("a:/", "{"),
+                // The longest: the last part of the address is the name.
+                ("http://a/", "`"),
+                ("http://", "é."),
+                // One letter for six.
+                ("http://", "㌖."),
+            ] {
+                let text = most(start, rest, lines);
+                let details = entry_details(stored("text/uri-list", text.as_bytes()), usize::MAX);
+                let told: clip_api::model::EntryDetails = details.into();
+                assert_eq!(told.files.len(), lines, "{start}{rest}");
+                let written = clip_api::clipboard::Details::write_answer(&Ok(told));
+                assert!(written.is_ok(), "{start}{rest}, {lines} lines");
+            }
+        }
+    }
+
+    #[test]
+    fn truncated_details_keep_the_valid_utf8_prefix() {
         // "日本語" is three 3-byte characters; a 7-byte cut splits the third.
-        let details = entry_details(stored("日本語".as_bytes()), 7).unwrap();
+        let details = entry_details(stored("text/plain", "日本語".as_bytes()), 7);
         assert!(details.preview_truncated);
         assert_eq!(details.text.as_deref(), Some("日本"));
-        let details = entry_details(stored("日本語".as_bytes()), 9).unwrap();
+        let details = entry_details(stored("text/plain", "日本語".as_bytes()), 9);
         assert!(!details.preview_truncated);
         assert_eq!(details.text.as_deref(), Some("日本語"));
         // Genuinely invalid bytes inside the window still have no text.
-        let details = entry_details(stored(&[b'a', 0xff, b'b', b'c']), 3).unwrap();
+        let details = entry_details(stored("text/plain", &[b'a', 0xff, b'b', b'c']), 3);
         assert_eq!(details.text, None);
     }
 }

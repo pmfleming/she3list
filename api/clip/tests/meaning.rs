@@ -161,10 +161,11 @@ fn the_largest_page_fits_its_limit() {
     HistorySearch::write_answer(&Ok(search)).unwrap();
 }
 
-/// A text of 256 KiB that names 100 files: every byte of it is there three times.
+/// A text of 256 KiB that names 100 files. An address writes some bytes as three (`{` is
+/// `%7B`), and its last part is the name once more.
 #[test]
 fn the_largest_text_fits_its_limit() {
-    let long = "x".repeat(MAX_TEXT_BYTES / MAX_FILES);
+    let long = "%7B".repeat(MAX_TEXT_BYTES / MAX_FILES);
     let file = FilePreview {
         display_name: long.clone(),
         uri: long,
@@ -176,7 +177,7 @@ fn the_largest_text_fits_its_limit() {
         ..examples::details()
     };
     let written = Details::write_answer(&Ok(details())).unwrap();
-    assert!(written.length() as usize > 2 * MAX_TEXT_BYTES);
+    assert!(written.length() as usize > 6 * MAX_TEXT_BYTES);
     let read = Details::read_answer(&written).unwrap().unwrap();
     assert_eq!(read.text.unwrap().reveal_secret().len(), MAX_TEXT_BYTES);
     let mut committed = examples::committed();

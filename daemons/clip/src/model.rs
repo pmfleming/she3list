@@ -1,7 +1,7 @@
 //! What storage and actions work with. What goes to a caller is in [`clip_api::model`].
 use std::fmt;
 
-use clip_api::model as api;
+use clip_api::{MOST_BESIDE_FILE_BYTES, MOST_FILES_BYTES, model as api};
 use shelllist_daemon_core::socket::Secret;
 
 pub use clip_api::{
@@ -40,11 +40,24 @@ impl From<EntryDetails> for api::EntryDetails {
         Self {
             entry: details.entry,
             text: details.text.map(Secret::new),
-            files: details.files,
+            files: that_fit(details.files),
             image: details.image,
             preview_truncated: details.preview_truncated,
         }
     }
+}
+
+/// The files from the first on, as many as an answer has room for. An edit is done when its
+/// answer is written, so what is in it must fit.
+fn that_fit(files: Vec<FilePreview>) -> Vec<FilePreview> {
+    let mut room = MOST_FILES_BYTES;
+    let fits = |file: &FilePreview| {
+        let bytes = file.uri.len() + file.display_name.len() + MOST_BESIDE_FILE_BYTES;
+        room.checked_sub(bytes)
+            .inspect(|left| room = *left)
+            .is_some()
+    };
+    files.into_iter().take_while(fits).collect()
 }
 
 /// Inverse of [`kind_label`].
@@ -208,7 +221,7 @@ pub struct BackendStatus {
 
 #[cfg(test)]
 mod tests {
-    use super::{EntryKind, kind_from_label, kind_label};
+    use super::*;
 
     #[test]
     fn stored_kind_labels_round_trip_and_reject_unknown_values() {
@@ -218,5 +231,21 @@ mod tests {
         for unknown in ["", "text", "Unknown"] {
             assert_eq!(kind_from_label(unknown), None);
         }
+    }
+
+    #[test]
+    fn an_answer_has_as_many_files_as_it_has_room_for() {
+        let file = |bytes: usize| FilePreview {
+            display_name: "n".into(),
+            uri: "u".repeat(bytes - 1 - MOST_BESIDE_FILE_BYTES),
+            exists: false,
+            operation: FileSelectionOperation::Copy,
+        };
+        let fit = |sizes: &[usize]| that_fit(sizes.iter().map(|it| file(*it)).collect()).len();
+        let half = MOST_FILES_BYTES / 2;
+        assert_eq!(fit(&[half, MOST_FILES_BYTES - half]), 2);
+        assert_eq!(fit(&[half, MOST_FILES_BYTES - half + 1]), 1);
+        // None after one that is left out, as if it were not there.
+        assert_eq!(fit(&[half, MOST_FILES_BYTES, half]), 1);
     }
 }

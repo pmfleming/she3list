@@ -573,8 +573,7 @@ mod tests {
         let content = super::resolved_content(&internal.mime, &bytes, 1024);
         assert_eq!(content.local_image().unwrap().path, image);
         let details =
-            crate::history::content::entry_details(store.get(&entry.id, None).unwrap(), 1024)
-                .unwrap();
+            crate::history::content::entry_details(store.get(&entry.id, None).unwrap(), 1024);
         assert_eq!(details.image.unwrap().height, 3);
         assert_eq!(details.files.len(), 1);
         assert_eq!(details.entry.mime, "image/png");

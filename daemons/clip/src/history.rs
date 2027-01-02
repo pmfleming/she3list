@@ -308,7 +308,8 @@ impl HistoryBackend {
     fn details_sync(&self, id: &str, max_text_bytes: usize) -> BackendResult<EntryDetails> {
         // One byte past the window is enough for entry_details to detect truncation.
         let window = max_text_bytes.min(MAX_DETAILS_BYTES).saturating_add(1);
-        content::entry_details(self.store()?.get_prefix(id, window)?, max_text_bytes)
+        let stored = self.store()?.get_prefix(id, window)?;
+        Ok(content::entry_details(stored, max_text_bytes))
     }
 
     fn revision_sync(&self, id: &str) -> BackendResult<u64> {
@@ -354,7 +355,7 @@ impl HistoryBackend {
                 bytes: bytes.to_vec(),
             },
             MAX_DETAILS_BYTES,
-        )?;
+        );
         let publication = self.restore_entry(
             &summary.id,
             Some(summary.revision),

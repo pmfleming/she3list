@@ -2,12 +2,12 @@
 //! does not take its answers.
 use anyhow::{Result, ensure};
 use clip_api::{
-    MAX_CONTENT_BYTES, MAX_QUERY_LIMIT, MAX_TEXT_BYTES, MOST_PAGE_BYTES,
+    MAX_CONTENT_BYTES, MAX_FILES, MAX_QUERY_LIMIT, MAX_TEXT_BYTES, MOST_PAGE_BYTES,
     clipboard::{
         Details, EditBegin, EditCommit, HistoryChanged, HistoryQuery, HistoryRevision, Interactive,
         OperationStatus, Publish, UpdateSettings,
     },
-    model::{EntryKind, OperationStatus as Status},
+    model::{EntryDetails, EntryKind, OperationStatus as Status},
     params::{
         EditCommitParams, EntryParams, InteractiveScreenshot, OperationParams, PublishParams,
         QueryParams, ScreenshotMode, SettingsUpdate,
@@ -103,6 +103,59 @@ async fn the_largest_text_is_edited_whole() -> Result<()> {
     };
     let committed = peer.call::<EditCommit>(&commit).await?.map_err(no)?;
     assert_eq!(committed.entry.text.unwrap().reveal_secret(), &value);
+    session.shutdown().await
+}
+/// An address writes some bytes as three, and its last part is the name once more: what says so
+/// must fit, as the edit is done by then.
+#[tokio::test]
+async fn the_longest_lists_of_files_are_told_and_edited() -> Result<()> {
+    let (mut session, mut peer) = Session::recording().await?;
+    let one = |start: &str| start.to_owned() + &"{".repeat(MAX_TEXT_BYTES - start.len());
+    let many = |start: &str| {
+        let line = one(start)[..MAX_TEXT_BYTES / MAX_FILES - 1].to_owned() + "\n";
+        line.repeat(MAX_FILES)
+    };
+    let check = |told: EntryDetails, text: &str, files: usize| {
+        assert_eq!(told.text.unwrap().reveal_secret(), text);
+        assert_eq!(told.files.len(), files);
+        assert!(told.files.iter().all(|file| file.uri.ends_with("%7B")));
+    };
+    for (text, files) in [
+        (one("file:///"), 1),
+        (many("file:///"), MAX_FILES),
+        (one("a:/"), 1),
+        (many("a:/"), MAX_FILES),
+    ] {
+        let list = text.clone().leak().as_bytes();
+        let entry = copied(&session, &mut peer, "text/uri-list", list).await?;
+        let params = EntryParams {
+            entry_id: entry.id,
+            revision: None,
+        };
+        check(
+            peer.call::<Details>(&params).await?.map_err(no)?,
+            &text,
+            files,
+        );
+        // In a plain text only the addresses of files are addresses.
+        if !text.starts_with("file:") {
+            continue;
+        }
+        let entry = copied(&session, &mut peer, "text/plain", b"made up").await?;
+        let params = EntryParams {
+            entry_id: entry.id,
+            revision: None,
+        };
+        let edit = peer.call::<EditBegin>(&params).await?.map_err(no)?;
+        let commit = EditCommitParams {
+            edit_id: edit.id,
+            value: Secret::new(text.clone()),
+            paste_session_id: None,
+        };
+        let committed = peer.call::<EditCommit>(&commit).await?.map_err(no)?;
+        assert!(committed.publication.published, "{committed:?}");
+        check(committed.entry, &text, files);
+    }
     session.shutdown().await
 }
 
