@@ -1,5 +1,5 @@
 use std::{
-    collections::HashMap,
+    collections::{BTreeSet, HashMap},
     path::PathBuf,
     sync::{Arc, Mutex, MutexGuard},
     time::{Duration, Instant},
@@ -56,6 +56,10 @@ struct RegistryFile {
     ephemeral: HashMap<String, (String, Instant)>,
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     presentations: HashMap<String, RememberedPresentation>,
+    /// The opaque keys of devices that are gone, and whose account key may still be in the
+    /// keyring. Nothing else is left of them.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    owed: BTreeSet<String>,
 }
 
 /// Stable opaque device identities and remembered presentation metadata.
@@ -81,7 +85,7 @@ impl DeviceIdentityRegistry {
         })
     }
 
-    fn load(path: PathBuf) -> Result<Arc<Self>> {
+    pub(crate) fn load(path: PathBuf) -> Result<Arc<Self>> {
         let stored: Option<RegistryFile> = state::read_json(&path, "identity registry")?;
         let state = match stored {
             Some(state) if state.version != REGISTRY_VERSION => bail!(
@@ -103,13 +107,12 @@ impl DeviceIdentityRegistry {
     /// Flush before associating durable credentials with an opaque device ID.
     pub async fn flush(self: &Arc<Self>) -> Result<()> {
         let registry = Arc::clone(self);
-        tokio::task::spawn_blocking(move || {
-            if let Some(writer) = &registry.writer {
-                writer.flush()?;
-            }
-            Ok(())
-        })
-        .await?
+        tokio::task::spawn_blocking(move || registry.save()).await?
+    }
+
+    /// As [`Self::flush`], for a thread that may wait.
+    fn save(&self) -> Result<()> {
+        self.writer.as_ref().map_or(Ok(()), |it| it.flush())
     }
 
     pub fn register_adapter(&self, adapter: &str, stable_identity: &str) {
@@ -176,6 +179,35 @@ impl DeviceIdentityRegistry {
         self.persist_if(changed, &state);
     }
 
+    /// Nothing is left of a device that was removed. If it comes again, it is another one.
+    pub(crate) fn forget_device(&self, device_key: &str) {
+        let mut state = self.state();
+        let known = state.devices.len();
+        state.devices.retain(|_, key| key != device_key);
+        state.ephemeral.retain(|_, (key, _)| key != device_key);
+        let changed = state.presentations.remove(device_key).is_some();
+        self.persist_if(changed || state.devices.len() != known, &state);
+    }
+
+    /// The devices whose account key has to be deleted from the keyring.
+    pub(crate) fn owed(&self) -> BTreeSet<String> {
+        self.state().owed.clone()
+    }
+
+    /// From now on, and after [`Self::flush`] also for the next daemon, the account key of this
+    /// device has to be deleted.
+    pub(crate) fn owe(&self, device_key: &str) {
+        let mut state = self.state();
+        let changed = state.owed.insert(device_key.to_owned());
+        self.persist_if(changed, &state);
+    }
+
+    pub(crate) fn owe_no_more(&self, device_key: &str) {
+        let mut state = self.state();
+        let changed = state.owed.remove(device_key);
+        self.persist_if(changed, &state);
+    }
+
     fn state(&self) -> MutexGuard<'_, RegistryFile> {
         self.state
             .lock()
@@ -195,6 +227,7 @@ impl DeviceIdentityRegistry {
                 adapters: state.adapters.clone(),
                 devices: state.devices.clone(),
                 presentations: state.presentations.clone(),
+                owed: state.owed.clone(),
                 ephemeral: HashMap::new(),
             });
         }
@@ -399,7 +432,7 @@ mod tests {
                 .unwrap()
                 .contains("AA:BB:CC:DD:EE:FF")
         );
-        let registry = DeviceIdentityRegistry::load(path).unwrap();
+        let registry = DeviceIdentityRegistry::load(path.clone()).unwrap();
         assert_eq!(key, registry.device_key("hci0", address));
         registry.register_adapter("hci1", "00:11:22:33:44:55");
         assert_eq!(key, registry.device_key("hci1", address));
@@ -422,5 +455,12 @@ mod tests {
             ),
             presentation
         );
+
+        // Once it is removed, nothing is left. If it comes again, it is another one.
+        registry.forget_device(&key);
+        registry.flush().await.unwrap();
+        let left = fs::read_to_string(&path).unwrap();
+        assert!(!left.contains("AA:BB:CC:DD:EE:FF") && !left.contains(&key));
+        assert_ne!(registry.device_key("hci0", address), key);
     }
 }

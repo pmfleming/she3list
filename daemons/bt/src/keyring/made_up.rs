@@ -1,8 +1,10 @@
-//! A Secret Service that is made up, for a private bus. It has one collection, and does what
-//! a real one does: an item is there once for the same attributes, and what is locked says so.
+//! A Secret Service that is made up, for a private bus. It has two collections, one of them the
+//! default, and does what a real one does: an item is there once for the same attributes, and
+//! what is locked says so.
 use std::{
     collections::{BTreeMap, HashMap},
     sync::{Arc, Mutex, MutexGuard},
+    time::Duration,
 };
 
 use zbus::{
@@ -12,6 +14,8 @@ use zbus::{
 
 const ROOT: &str = "/org/freedesktop/secrets";
 const COLLECTION: &str = "/org/freedesktop/secrets/collection/made_up";
+/// Where new secrets do not go.
+const OTHER: &str = "/org/freedesktop/secrets/collection/other";
 const PROMPT: &str = "/org/freedesktop/secrets/prompt/made_up";
 
 type Attributes = BTreeMap<String, String>;
@@ -25,11 +29,20 @@ enum Error {
     ZBus(zbus::Error),
     IsLocked(String),
     NoSession(String),
+    Repeats(String),
+}
+
+pub struct Thing {
+    attributes: Attributes,
+    secret: Vec<u8>,
+    collection: &'static str,
+    /// It alone, also while its collection is open.
+    locked: bool,
 }
 
 #[derive(Default)]
 pub struct Kept {
-    pub items: BTreeMap<u32, (Attributes, Vec<u8>)>,
+    pub items: BTreeMap<u32, Thing>,
     last: u32,
     pub locked: bool,
     /// It has no collection where new secrets go.
@@ -38,8 +51,12 @@ pub struct Kept {
     pub asks: bool,
     /// Saving fails in a way that says nothing.
     pub fails: bool,
+    /// Saving fails, and the error repeats all that was sent.
+    pub repeats: bool,
     /// It answers nobody.
     pub silent: bool,
+    /// How long it takes to say which collection is the default.
+    pub slow: Duration,
     sessions: Vec<String>,
     /// What was done, and how often somebody wanted a window.
     pub done: Vec<&'static str>,
@@ -49,8 +66,8 @@ pub struct Kept {
 #[derive(Clone, Default)]
 pub struct Store(Arc<Mutex<Kept>>);
 
-fn item(number: u32) -> String {
-    format!("{COLLECTION}/{number}")
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
 fn path(text: &str) -> OwnedObjectPath {
@@ -64,15 +81,31 @@ impl Store {
 
     pub fn put(&self, attributes: &[(&str, &str)], secret: &[u8]) {
         let attributes = attributes.iter().map(|(a, b)| ((*a).into(), (*b).into()));
-        self.kept().put(attributes.collect(), secret.into());
+        self.kept()
+            .put(attributes.collect(), secret.into(), COLLECTION);
+    }
+
+    /// In the collection that is not the default.
+    pub fn put_elsewhere(&self, attributes: &[(&str, &str)], secret: &[u8]) {
+        let attributes = attributes.iter().map(|(a, b)| ((*a).into(), (*b).into()));
+        self.kept().put(attributes.collect(), secret.into(), OTHER);
+    }
+
+    /// Locks or opens only what has this attribute.
+    pub fn lock_only(&self, name: &str, value: &str, locked: bool) {
+        for it in self.kept().items.values_mut() {
+            if it.attributes.get(name).is_some_and(|it| it == value) {
+                it.locked = locked;
+            }
+        }
     }
 
     /// What is kept with this attribute.
     pub fn secrets(&self, name: &str, value: &str) -> Vec<Vec<u8>> {
         let kept = self.kept();
         let items = kept.items.values();
-        let fits = items.filter(|it| it.0.get(name).is_some_and(|it| it == value));
-        fits.map(|it| it.1.clone()).collect()
+        let fits = items.filter(|it| it.attributes.get(name).is_some_and(|it| it == value));
+        fits.map(|it| it.secret.clone()).collect()
     }
 
     pub fn done(&self, what: &str) -> usize {
@@ -84,7 +117,8 @@ impl Store {
     pub async fn serve(&self, bus: connection::Builder<'_>) -> Connection {
         let connection = bus
             .serve_at(ROOT, Service(self.clone()))
-            .serve_at(COLLECTION, Collection(self.clone()))
+            .serve_at(COLLECTION, Collection(self.clone(), COLLECTION))
+            .serve_at(OTHER, Collection(self.clone(), OTHER))
             .serve_at(PROMPT, Prompt(self.clone()));
         let connection = connection.build().await.unwrap();
         let numbers: Vec<_> = self.kept().items.keys().copied().collect();
@@ -100,7 +134,8 @@ impl Store {
 
     async fn show(&self, connection: &Connection, number: u32) {
         let shown = Item(self.clone(), number);
-        let _ = connection.object_server().at(item(number), shown).await;
+        let place = self.kept().place(number);
+        let _ = connection.object_server().at(place, shown).await;
     }
 
     /// Its owner opens or locks it, and it says so.
@@ -117,14 +152,44 @@ impl Store {
 }
 
 impl Kept {
-    fn put(&mut self, attributes: Attributes, secret: Vec<u8>) -> u32 {
-        let same = self.items.iter().find(|(_, it)| it.0 == attributes);
+    fn put(&mut self, attributes: Attributes, secret: Vec<u8>, collection: &'static str) -> u32 {
+        let mut items = self.items.iter();
+        let same = items.find(|(_, it)| it.attributes == attributes && it.collection == collection);
         let number = same.map(|(number, _)| *number).unwrap_or_else(|| {
             self.last += 1;
             self.last
         });
-        self.items.insert(number, (attributes, secret));
+        let thing = Thing {
+            attributes,
+            secret,
+            collection,
+            locked: false,
+        };
+        self.items.insert(number, thing);
         number
+    }
+
+    fn place(&self, number: u32) -> OwnedObjectPath {
+        path(&format!("{}/{number}", self.items[&number].collection))
+    }
+
+    fn is_locked(&self, it: &Thing) -> bool {
+        it.locked || self.locked && it.collection == COLLECTION
+    }
+
+    /// Those that can be read, and those that are locked.
+    fn search(
+        &self,
+        attributes: &HashMap<String, String>,
+        collection: Option<&str>,
+    ) -> (Vec<OwnedObjectPath>, Vec<OwnedObjectPath>) {
+        let fits = self.items.iter().filter(|(_, it)| {
+            collection.is_none_or(|only| only == it.collection)
+                && (attributes.iter()).all(|(a, b)| it.attributes.get(a) == Some(b))
+        });
+        let (locked, open): (Vec<_>, Vec<_>) = fits.partition(|(_, it)| self.is_locked(it));
+        let places = |of: Vec<(&u32, _)>| of.iter().map(|it| self.place(*it.0)).collect();
+        (places(open), places(locked))
     }
 
     fn open(&self) -> Result<(), Error> {
@@ -168,7 +233,9 @@ impl Service {
         Ok((nothing, path("/org/freedesktop/secrets/session/made_up")))
     }
 
-    fn read_alias(&self, name: &str) -> OwnedObjectPath {
+    async fn read_alias(&self, name: &str) -> OwnedObjectPath {
+        let slow = self.0.kept().slow;
+        tokio::time::sleep(slow).await;
         let there = name == "default" && !self.0.kept().homeless;
         path(if there { COLLECTION } else { "/" })
     }
@@ -177,15 +244,7 @@ impl Service {
         &self,
         attributes: HashMap<String, String>,
     ) -> (Vec<OwnedObjectPath>, Vec<OwnedObjectPath>) {
-        let kept = self.0.kept();
-        let all = |it: &Attributes| attributes.iter().all(|(a, b)| it.get(a) == Some(b));
-        let fits = kept.items.iter().filter(|(_, it)| all(&it.0));
-        let fits = fits.map(|(number, _)| path(&item(*number))).collect();
-        if kept.locked {
-            (vec![], fits)
-        } else {
-            (fits, vec![])
-        }
+        self.0.kept().search(&attributes, None)
     }
 
     fn get_secrets(
@@ -196,8 +255,8 @@ impl Service {
     ) -> Result<HashMap<OwnedObjectPath, Wire>, Error> {
         let kept = self.0.kept();
         kept.session(&caller)?;
-        let read = kept.items.iter().filter(|_| !kept.locked);
-        let read = read.map(|(number, it)| (path(&item(*number)), it.1.clone()));
+        let read = kept.items.iter().filter(|(_, it)| !kept.is_locked(it));
+        let read = read.map(|(number, it)| (kept.place(*number), it.secret.clone()));
         let read = read.filter(|(path, _)| items.contains(path));
         let secret = |value| (session.clone(), vec![], value, "text/plain".into());
         Ok(read.map(|(path, value)| (path, secret(value))).collect())
@@ -216,10 +275,16 @@ impl Service {
     ) -> zbus::Result<()>;
 }
 
-struct Collection(Store);
+struct Collection(Store, &'static str);
 
 #[zbus::interface(name = "org.freedesktop.Secret.Collection")]
 impl Collection {
+    fn search_items(&self, attributes: HashMap<String, String>) -> Vec<OwnedObjectPath> {
+        let (mut all, locked) = self.0.kept().search(&attributes, Some(self.1));
+        all.extend(locked);
+        all
+    }
+
     async fn create_item(
         &self,
         properties: HashMap<String, OwnedVariant>,
@@ -239,19 +304,23 @@ impl Collection {
             if kept.fails {
                 return Err(zbus::Error::Failure("made up".into()).into());
             }
+            if kept.repeats {
+                let sent = format!("made up: {:?} {}", secret.2, hex(&secret.2));
+                return Err(Error::Repeats(sent));
+            }
             if kept.asks {
                 return Ok((path("/"), path(PROMPT)));
             }
             kept.done.push("CreateItem");
-            kept.put(attributes.into_iter().collect(), secret.2)
+            kept.put(attributes.into_iter().collect(), secret.2, self.1)
         };
         self.0.show(connection, number).await;
-        Ok((path(&item(number)), path("/")))
+        Ok((self.0.kept().place(number), path("/")))
     }
 
     #[zbus(property)]
     fn locked(&self) -> bool {
-        self.0.kept().locked
+        self.1 == COLLECTION && self.0.kept().locked
     }
 }
 
@@ -261,7 +330,9 @@ struct Item(Store, u32);
 impl Item {
     fn delete(&self) -> Result<OwnedObjectPath, Error> {
         let mut kept = self.0.kept();
-        kept.open()?;
+        if kept.items.get(&self.1).is_some_and(|it| kept.is_locked(it)) {
+            return Err(Error::IsLocked("made up".into()));
+        }
         if kept.asks {
             return Ok(path(PROMPT));
         }
@@ -275,7 +346,13 @@ impl Item {
         let kept = self.0.kept();
         let item = kept.items.get(&self.1);
         let item = item.ok_or_else(|| fdo::Error::UnknownObject("made up".into()))?;
-        Ok(item.0.clone().into_iter().collect())
+        Ok(item.attributes.clone().into_iter().collect())
+    }
+
+    #[zbus(property)]
+    fn locked(&self) -> bool {
+        let kept = self.0.kept();
+        kept.items.get(&self.1).is_some_and(|it| kept.is_locked(it))
     }
 }
 

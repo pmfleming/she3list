@@ -109,6 +109,9 @@ pub struct BluezBackend {
     management: Arc<ManagementStore>,
     keyring: Arc<Keyring>,
     pairings: pairings::Pairings,
+    /// Held by every snapshot, from its question to BlueZ to what it remembers. Whoever removes
+    /// a device waits for them: one from before would remember the device again.
+    snapshots: tokio::sync::RwLock<()>,
     radio_switch: Option<RadioSwitch>,
     tasks: crate::task::TaskGroup,
     sleeping: tokio::sync::watch::Sender<bool>,
@@ -116,11 +119,13 @@ pub struct BluezBackend {
 
 impl BluezBackend {
     pub async fn new(config: &Config) -> Result<Self> {
+        let identities = DeviceIdentityRegistry::configured(config)?;
+        let keyring = Keyring::new(Arc::clone(&identities), broadcast::channel(1).0);
         Self::with_state(
             open_session().await?,
-            DeviceIdentityRegistry::configured(config)?,
+            identities,
             Arc::new(ManagementStore::configured(config)?),
-            Arc::new(Keyring::default()),
+            Arc::new(keyring),
             config,
         )
         .await
@@ -194,6 +199,7 @@ impl BluezBackend {
             management,
             keyring,
             pairings: pairings::Pairings::default(),
+            snapshots: tokio::sync::RwLock::default(),
             radio_switch: config.radio_switch.clone(),
             tasks: crate::task::TaskGroup::default(),
             sleeping: tokio::sync::watch::channel(false).0,
@@ -625,6 +631,7 @@ impl BluetoothBackend for BluezBackend {
     }
 
     async fn snapshot(&self) -> Result<Snapshot> {
+        let _asks = self.snapshots.read().await;
         snapshot::build(self).await
     }
 
@@ -792,9 +799,14 @@ impl BluetoothBackend for BluezBackend {
             let _ = self.changes.send(());
         }
         if matches!(operation, DeviceOperation::Remove) {
+            let _nobody_asks = self.snapshots.write().await;
             self.device_cache.lock().await.remove(device_key);
-            self.identities.forget_presentation(device_key);
             self.management.forget_device_policy(device_key);
+            self.identities.forget_device(device_key);
+            // That the device is gone is true also if the disk does not take it.
+            if let Err(error) = self.identities.flush().await {
+                tracing::warn!(error = %format!("{error:#}"), "a device is removed, and still known on the disk");
+            }
         }
         Ok(after(self.remembered_snapshot().await))
     }

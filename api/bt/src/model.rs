@@ -31,6 +31,9 @@ pub enum Seen {
 pub struct Snapshot {
     pub radio: RadioState,
     pub keyring: Keyring,
+    /// So many devices were removed while the keyring could not be asked. If it has keys of
+    /// theirs, they are deleted as soon as it can be.
+    pub keys_to_delete: usize,
     pub management: ManagementPolicy,
     pub adapters: Vec<Adapter>,
     pub devices: Vec<Device>,
@@ -222,6 +225,11 @@ pub struct FastPairFeatures {
 pub enum Provisioning {
     /// It has one, and the keyring has it too.
     Done,
+    /// The keyring has more than one for it, and none is used. Remove the device and pair it
+    /// again: that deletes all of them.
+    SeveralKeys,
+    /// The keyring is open, and the key of this device in it is locked by itself.
+    KeyLocked,
     /// The daemon does not know whether the device has one. It can be told once the keyring is
     /// there.
     KeyringAway,

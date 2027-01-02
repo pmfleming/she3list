@@ -80,12 +80,13 @@ impl RecoveringBackend {
     /// Load durable state without contacting BlueZ. Recovery initializes the first generation.
     pub fn load(config: &Config) -> Result<Arc<Self>> {
         let (changes, _) = broadcast::channel(64);
+        let identities = DeviceIdentityRegistry::configured(config)?;
         Ok(Arc::new(Self {
             current: RwLock::new(None),
-            identities: DeviceIdentityRegistry::configured(config)?,
+            keyring: Arc::new(Keyring::new(Arc::clone(&identities), changes.clone())),
+            identities,
             management: Arc::new(ManagementStore::configured(config)?),
             config: config.clone(),
-            keyring: Arc::new(Keyring::new(changes.clone())),
             changes,
             agent: Mutex::new(None),
             available: AtomicBool::new(false),

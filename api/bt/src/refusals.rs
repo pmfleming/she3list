@@ -35,6 +35,11 @@ pub enum Trouble {
     NotJustPaired,
     /// The device has an account key already.
     HasKey,
+    /// The keyring has more than one account key for the device, and none is used. Remove the
+    /// device and pair it again: that deletes all of them.
+    SeveralKeys,
+    /// The keyring is open, and the key of this device in it is locked by itself.
+    KeyLocked,
     /// The daemon knows no public key for this model.
     NoMetadata,
     /// There is no keyring, and the key has nowhere to go. Nothing was given to the device.

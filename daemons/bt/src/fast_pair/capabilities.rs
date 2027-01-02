@@ -1,10 +1,11 @@
 //! Pure presentation of trusted provisioning evidence and runtime capabilities.
 use super::RuntimeReport;
+use crate::keyring::Kept;
 use bt_api::model::{FastPairFeatures, Keyring, Provisioning};
 
 pub(super) fn describe(
     runtime: RuntimeReport,
-    has_key: bool,
+    kept: Option<&Kept>,
     keyring: Keyring,
     trusted_model_name: Option<&str>,
     recent: bool,
@@ -16,7 +17,7 @@ pub(super) fn describe(
         // The caller revalidates connection, nonce, credentials and operator policy.
         controls_available: false,
         authenticated_controls: false,
-        provisioning: provisioning(has_key, keyring, trusted_model_name.is_some(), recent),
+        provisioning: provisioning(kept, keyring, trusted_model_name.is_some(), recent),
         trusted_model_name: trusted_model_name.map(str::to_owned),
         multipoint: runtime.multipoint,
         noise_control: runtime.noise_control,
@@ -26,13 +27,18 @@ pub(super) fn describe(
 }
 
 fn provisioning(
-    has_key: bool,
+    kept: Option<&Kept>,
     keyring: Keyring,
     trusted_model: bool,
     recent_pairing: bool,
 ) -> Provisioning {
+    match kept {
+        Some(Kept::Key(_)) => return Provisioning::Done,
+        Some(Kept::Several) => return Provisioning::SeveralKeys,
+        Some(Kept::Locked) => return Provisioning::KeyLocked,
+        None => {}
+    }
     match (keyring, trusted_model, recent_pairing) {
-        _ if has_key => Provisioning::Done,
         (Keyring::Away, ..) => Provisioning::KeyringAway,
         (Keyring::Locked, ..) => Provisioning::KeyringLocked,
         (Keyring::Open, false, _) => Provisioning::NoMetadata,
@@ -43,58 +49,71 @@ fn provisioning(
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
+    use shelllist_daemon_core::socket::Secret;
+
     use super::*;
 
     #[test]
     fn a_key_can_be_given_only_if_nothing_is_in_the_way() {
-        for (key, keyring, trusted, recent, expected) in [
-            (true, Keyring::Open, false, false, Provisioning::Done),
-            (true, Keyring::Open, true, true, Provisioning::Done),
-            (false, Keyring::Away, true, true, Provisioning::KeyringAway),
+        let has = || Some(Kept::Key(Arc::new(Secret::new([4; 16]))));
+        for (kept, keyring, trusted, recent, expected) in [
+            (has(), Keyring::Open, false, false, Provisioning::Done),
+            (has(), Keyring::Open, true, true, Provisioning::Done),
             (
-                false,
-                Keyring::Away,
-                false,
-                false,
-                Provisioning::KeyringAway,
+                Some(Kept::Several),
+                Keyring::Open,
+                true,
+                true,
+                Provisioning::SeveralKeys,
             ),
             (
-                false,
+                Some(Kept::Locked),
+                Keyring::Open,
+                true,
+                true,
+                Provisioning::KeyLocked,
+            ),
+            (None, Keyring::Away, true, true, Provisioning::KeyringAway),
+            (None, Keyring::Away, false, false, Provisioning::KeyringAway),
+            (
+                None,
                 Keyring::Locked,
                 true,
                 true,
                 Provisioning::KeyringLocked,
             ),
             (
-                false,
+                None,
                 Keyring::Locked,
                 false,
                 true,
                 Provisioning::KeyringLocked,
             ),
-            (false, Keyring::Open, false, true, Provisioning::NoMetadata),
-            (false, Keyring::Open, false, false, Provisioning::NoMetadata),
+            (None, Keyring::Open, false, true, Provisioning::NoMetadata),
+            (None, Keyring::Open, false, false, Provisioning::NoMetadata),
             (
-                false,
+                None,
                 Keyring::Open,
                 true,
                 false,
                 Provisioning::NotJustPaired,
             ),
-            (false, Keyring::Open, true, true, Provisioning::Possible),
+            (None, Keyring::Open, true, true, Provisioning::Possible),
         ] {
             let runtime = RuntimeReport {
                 model_id: Some([0xaa, 0xbb, 0xcc]),
                 ..RuntimeReport::default()
             };
             let name = trusted.then_some("Trusted buds");
-            let features = describe(runtime, key, keyring, name, recent);
+            let features = describe(runtime, kept.as_ref(), keyring, name, recent);
             assert_eq!(features.model_id.as_deref(), Some("aabbcc"));
             assert_eq!(features.trusted_model_name.as_deref(), name);
             assert!(!features.authenticated_controls);
             assert_eq!(
                 features.provisioning, expected,
-                "key={key}, {keyring:?}, trusted={trusted}, recent={recent}"
+                "{keyring:?}, trusted={trusted}, recent={recent}"
             );
         }
     }

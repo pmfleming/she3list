@@ -9,7 +9,7 @@ use bt_api::{
 };
 use shelllist_daemon_core::socket::Ended;
 
-use super::{Caller, KEYBOARD, LANTERN, Story, device, keyring::Store};
+use super::{Caller, KEYBOARD, LANTERN, Story, device, keyring::Store, until};
 
 /// The base point of the curve: a public key that is right, and nobody's.
 pub const PUBLIC_KEY: &str = "6b17d1f2e12c4247f8bce6e563a440f277037d812deb33a0f4a13945d898c296\
@@ -80,8 +80,9 @@ async fn the_key_of_a_new_device_waits_for_the_keyring() {
     );
 }
 
+/// A locked keyring does not hold up the removal. What is still to be done is told.
 #[tokio::test]
-async fn a_device_is_removed_with_its_key_or_not_at_all() {
+async fn a_device_is_removed_with_its_key_at_once_or_later() {
     let mut story = Story::begins().await;
     let lantern = story.device(LANTERN).await;
     let store = Store::default();
@@ -97,16 +98,13 @@ async fn a_device_is_removed_with_its_key_or_not_at_all() {
         _ => false,
     };
     told.until(locked).await.unwrap();
-    let refused = ends(&mut story.caller, &lantern, DeviceOperation::Remove).await;
-    let said = Stage::Failed(Fault::Said(Trouble::KeyringLocked));
-    assert_eq!(refused.stage, said);
-    assert!(device(&*story.state().await, LANTERN).state.paired);
+    let removed = ends(&mut story.caller, &lantern, DeviceOperation::Remove).await;
+    assert_eq!(removed.stage, Stage::Completed);
+    assert_eq!(removed.snapshot.unwrap().keys_to_delete, 1);
     assert_eq!(store.secrets("device", &lantern).len(), 1);
 
     store.lock(&keyring, false).await;
-    story.until_state(|it| it.keyring == Keyring::Open).await;
-    let removed = ends(&mut story.caller, &lantern, DeviceOperation::Remove).await;
-    assert_eq!(removed.stage, Stage::Completed);
+    story.until_state(|it| it.keys_to_delete == 0).await;
     assert!(store.secrets("device", &lantern).is_empty());
     assert_eq!(store.secrets("device", "device-of-before").len(), 1);
 }
@@ -131,12 +129,51 @@ async fn a_key_from_before_is_found_in_the_keyring() {
         assert_eq!(features.provisioning, Provisioning::Done);
     }
 
-    // The keyring goes, and nobody can take the key out of it. So the device stays too.
+    // The keyring is started again, and the key is found again, in a session of its own.
     keyring.close().await.unwrap();
     story.until_state(|it| it.keyring == Keyring::Away).await;
-    let refused = ends(&mut story.caller, &lantern, DeviceOperation::Remove).await;
-    let said = Stage::Failed(Fault::Said(Trouble::KeyringAway));
+    let opened = store.done("OpenSession");
+    let keyring = store.serve(story.bus.builder()).await;
+    story.until_state(|it| it.keyring == Keyring::Open).await;
+    assert_eq!(store.done("OpenSession"), opened + 1);
+    let provision = DeviceOperation::ProvisionFastPair {
+        anti_spoofing_public_key: Some(PUBLIC_KEY.into()),
+    };
+    let refused = ends(&mut story.caller, &lantern, provision).await;
     assert_eq!(refused.stage, said);
-    assert!(device(&*story.state().await, LANTERN).state.paired);
-    assert_eq!(store.secrets("device", &lantern).len(), 1);
+
+    // It goes, and with it the device. The key goes when it is back.
+    keyring.close().await.unwrap();
+    story.until_state(|it| it.keyring == Keyring::Away).await;
+    let removed = ends(&mut story.caller, &lantern, DeviceOperation::Remove).await;
+    assert_eq!(removed.stage, Stage::Completed);
+    assert_eq!(removed.snapshot.unwrap().keys_to_delete, 1);
+    let _keyring = store.serve(story.bus.builder()).await;
+    story.until_state(|it| it.keys_to_delete == 0).await;
+    assert!(store.secrets("device", &lantern).is_empty());
+}
+
+/// Nobody can say whether there is a key, and the device goes all the same. The key goes too,
+/// even if the daemon is killed before the keyring comes.
+#[tokio::test]
+async fn a_key_that_is_still_owed_is_deleted_after_a_restart() {
+    let mut story = Story::begins().await;
+    let lantern = story.device(LANTERN).await;
+    let store = Store::default();
+    store.put(&[SCHEMA, ("device", &lantern)], &[4; 16]);
+    store.put(&[SCHEMA, ("device", "device-of-before")], &[4; 16]);
+    let removed = ends(&mut story.caller, &lantern, DeviceOperation::Remove).await;
+    assert_eq!(removed.stage, Stage::Completed);
+    let known = std::fs::read_to_string(story.home.join("state/device-identities.json"));
+    assert!(!known.unwrap().contains("02:00:00:00:00:01"));
+
+    story.begins_again().await;
+    story.until_state(|it| it.keys_to_delete == 1).await;
+    let _keyring = store.serve(story.bus.builder()).await;
+    story.until_state(|it| it.keyring == Keyring::Open).await;
+    until("the key is gone", async || {
+        store.secrets("device", &lantern).is_empty()
+    })
+    .await;
+    assert_eq!(store.secrets("device", "device-of-before").len(), 1);
 }

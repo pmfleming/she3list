@@ -1,6 +1,7 @@
 use std::{collections::HashMap, sync::Arc, time::Duration};
 
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, anyhow, bail, ensure};
+use async_trait::async_trait;
 use bluer::{
     Adapter, Address, AddressType, Device, Session,
     gatt::remote::{Characteristic, Service},
@@ -30,7 +31,6 @@ use bt_api::{
         Keyring as KeyringSeen, NoiseMode,
     },
     refusals::Trouble,
-    requests::Stage,
 };
 use shelllist_daemon_core::socket::Secret;
 use shelllist_daemon_tokio::frames::say;
@@ -39,14 +39,16 @@ use crate::{
     Config,
     backend::OperationProgress,
     identity::DeviceIdentityRegistry,
-    keyring::{AccountKey, KEY_TYPE, Keyring},
+    keyring::{AccountKey, KEY_TYPE, Kept, Keyring},
     log::peer,
 };
 
 mod audio_switch;
 mod capabilities;
 mod commands;
+mod giving;
 mod retry;
+use giving::{Taker, give_key, too_late};
 use retry::RetryPolicy;
 mod message;
 mod metadata;
@@ -596,10 +598,12 @@ async fn complete_key_pairing(
         .await
         .context("subscribe to Fast Pair key-based pairing response")?;
     futures::pin_mut!(notifications);
-    pairing
-        .write(request)
-        .await
-        .context("write Fast Pair retroactive key-based pairing request")?;
+    pairing.write(request).await.map_err(|error| {
+        anyhow!(
+            "write Fast Pair retroactive key-based pairing request: BlueZ says {}",
+            kind_of(&error)
+        )
+    })?;
     let response = tokio::time::timeout(Duration::from_secs(5), notifications.next())
         .await
         .context("Fast Pair key-based pairing response timed out")?
@@ -630,6 +634,17 @@ fn new_account_key() -> AccountKey {
     Secret::new(key)
 }
 
+/// What BlueZ says to something secret, in words of our own.
+fn kind_of(error: &bluer::Error) -> &'static str {
+    match error.kind {
+        bluer::ErrorKind::NotAuthorized | bluer::ErrorKind::NotPermitted => "it is not allowed",
+        bluer::ErrorKind::NotSupported => "it cannot be done",
+        bluer::ErrorKind::InProgress => "something else is under way",
+        bluer::ErrorKind::NotReady | bluer::ErrorKind::NotAvailable => "it is not ready",
+        _ => "no",
+    }
+}
+
 async fn write_account_key(
     characteristic: &Characteristic,
     shared_key: &AccountKey,
@@ -640,8 +655,67 @@ async fn write_account_key(
     characteristic
         .write(&encrypted)
         .await
-        .context("write encrypted Fast Pair account key")?;
+        // Only the kind: the text of the error may repeat what was written.
+        .map_err(|error| {
+            anyhow!(
+                "write encrypted Fast Pair account key: BlueZ says {}",
+                kind_of(&error)
+            )
+        })?;
     Ok(account_key)
+}
+
+struct PairedDevice<'a> {
+    provider: &'a FastPairBatteryProvider,
+    adapter: &'a Adapter,
+    device: &'a Device,
+    anti_spoofing_key: &'a str,
+}
+
+#[async_trait]
+impl Taker for PairedDevice<'_> {
+    type Ready = (Characteristic, AccountKey, [u8; 3]);
+
+    async fn prepare(&self) -> Result<Self::Ready> {
+        let Self {
+            provider,
+            adapter,
+            device,
+            anti_spoofing_key,
+        } = self;
+        let (model_id, ble_address) = provider
+            .wait_for_provisioning_metadata(device.address())
+            .await?;
+        let ble_address = ble_address.unwrap_or_else(|| device.address());
+        let ble_device = resolve_ble_device(adapter, ble_address).await?;
+        let (pairing, account_key) =
+            provisioning_characteristics(&ble_device, provider.uuids).await?;
+        let local_address = adapter
+            .address()
+            .await
+            .context("read local address for Fast Pair provisioning")?;
+        let (shared_key, request) =
+            provisioning_request(anti_spoofing_key, ble_address, local_address)?;
+        complete_key_pairing(&pairing, &request, &shared_key, device.address()).await?;
+        // The keyring will have the key under this name.
+        let identities = &provider.identities;
+        identities.promote_device(device.adapter_name(), device.address());
+        identities.flush().await?;
+        Ok((account_key, shared_key, model_id))
+    }
+
+    async fn take(
+        &self,
+        (characteristic, shared_key, model_id): Self::Ready,
+    ) -> Result<AccountKey> {
+        let key = write_account_key(&characteristic, &shared_key).await?;
+        tracing::info!(
+            peer = %peer(self.device.address()),
+            model_id = %hex::encode(model_id),
+            "the device took an account key"
+        );
+        Ok(key)
+    }
 }
 
 impl FastPairBatteryProvider {
@@ -744,8 +818,9 @@ impl FastPairBatteryProvider {
             .filter(|data| Some(data.model_id) == runtime.model_id)
             .and_then(|data| data.capabilities);
         let device_key = self.identities.device_key(adapter, address);
-        let has_key = self.keyring.key(&device_key).is_some();
-        if !has_report && runtime.model_id.is_none() && !has_key {
+        let kept = self.keyring.kept(&device_key);
+        let has_key = matches!(kept, Some(Kept::Key(_)));
+        if !has_report && runtime.model_id.is_none() && kept.is_none() {
             return None;
         }
         let model = runtime
@@ -769,7 +844,7 @@ impl FastPairBatteryProvider {
                 && has_key,
             ..capabilities::describe(
                 runtime,
-                has_key,
+                kept.as_ref(),
                 self.keyring.seen(),
                 model.map(|model| model.name.as_str()),
                 recent,
@@ -837,7 +912,7 @@ impl FastPairBatteryProvider {
         let key = self
             .identities
             .device_key(device.adapter_name(), device.address());
-        if !self.controls_enabled(&key) || self.keyring.key(&key).is_some() {
+        if !self.controls_enabled(&key) || self.keyring.kept(&key).is_some() {
             return Ok(());
         }
         let uuids = device.uuids().await?.unwrap_or_default();
@@ -942,62 +1017,17 @@ impl FastPairBatteryProvider {
         let key = self
             .identities
             .device_key(device.adapter_name(), device.address());
-        let no_key_yet = || {
-            if self.keyring.key(&key).is_some() {
-                return Err(say(Trouble::HasKey, "the device has an account key"));
-            }
-            Ok(())
-        };
-        no_key_yet()?;
+        self.keyring.has_none(&key)?;
         let paired_at = self.paired_at.read().await.get(&key).copied();
-        let until = paired_at
-            .map(|start| start + PAIRING_WINDOW)
-            .filter(|until| *until > Instant::now())
-            .ok_or_else(|| {
-                say(
-                    Trouble::NotJustPaired,
-                    "a device takes a key only within a minute after it was paired",
-                )
-            })?;
-        // Before anything is given to the device: it would have a key that nobody else has.
-        self.keyring
-            .opened(until, || progress(Stage::WaitingForKeyring))
-            .await?;
-        // Only now it is certain that there is none.
-        no_key_yet()?;
-        progress(Stage::Running);
-        let (model_id, ble_address) = self
-            .wait_for_provisioning_metadata(device.address())
-            .await?;
-        let ble_address = ble_address.unwrap_or_else(|| device.address());
-        let ble_device = resolve_ble_device(adapter, ble_address).await?;
-        let (pairing, account_key_characteristic) =
-            provisioning_characteristics(&ble_device, self.uuids).await?;
-        let local_address = adapter
-            .address()
-            .await
-            .context("read local address for Fast Pair provisioning")?;
-        let (shared_key, request) =
-            provisioning_request(anti_spoofing_key, ble_address, local_address)?;
-        complete_key_pairing(&pairing, &request, &shared_key, device.address()).await?;
-
-        let device_key = self
-            .identities
-            .promote_device(device.adapter_name(), device.address());
-        self.identities.flush().await?;
-        let account_key = write_account_key(&account_key_characteristic, &shared_key).await?;
-        // If this fails, the device has a key that nobody else has. That does no harm, and the
-        // next try gives it another one. It is not said as `KeyringLocked` or `KeyringAway`:
-        // with those, nothing was given to the device.
-        let saved = self.keyring.save(&device_key, account_key).await;
-        saved.map_err(|error| {
-            anyhow::anyhow!("the device has a key, and the keyring has not: {error:#}")
-        })?;
-        tracing::info!(
-            peer = %peer(device.address()),
-            model_id = %hex::encode(model_id),
-            "Fast Pair account key provisioned"
-        );
+        let until = paired_at.ok_or_else(too_late)? + PAIRING_WINDOW;
+        let taker = PairedDevice {
+            provider: self,
+            adapter,
+            device,
+            anti_spoofing_key,
+        };
+        give_key(&self.keyring, &key, until, progress, &taker).await?;
+        tracing::info!(peer = %peer(device.address()), "Fast Pair account key provisioned");
         let _ = self.changes.send(());
         Ok(())
     }
@@ -1076,14 +1106,19 @@ impl FastPairBatteryProvider {
             .get(&address)
             .and_then(|state| state.session_nonce)
             .ok_or_else(|| say(Trouble::NoControl, "the device has begun no session"))?;
-        let account_key = self.keyring.key(&device_key).ok_or_else(|| {
-            let why = match self.keyring.seen() {
-                KeyringSeen::Open => Trouble::NoControl,
-                KeyringSeen::Locked => Trouble::KeyringLocked,
-                KeyringSeen::Away => Trouble::KeyringAway,
-            };
-            say(why, "there is no account key for this device")
-        })?;
+        let account_key = match (self.keyring.kept(&device_key), self.keyring.seen()) {
+            (Some(Kept::Key(key)), _) => key,
+            (kept, seen) => {
+                let why = match (kept, seen) {
+                    (Some(Kept::Several), _) => Trouble::SeveralKeys,
+                    (Some(_), _) => Trouble::KeyLocked,
+                    (None, KeyringSeen::Open) => Trouble::NoControl,
+                    (None, KeyringSeen::Locked) => Trouble::KeyringLocked,
+                    (None, KeyringSeen::Away) => Trouble::KeyringAway,
+                };
+                return Err(say(why, "there is no account key to use for this device"));
+            }
+        };
         let mut message_nonce = [0_u8; 8];
         UnwrapErr(SysRng).fill_bytes(&mut message_nonce);
         let frame = commands::authenticated_frame(

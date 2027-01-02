@@ -10,14 +10,18 @@
 //!
 //! On the way through the session bus a key is not encrypted. Whoever can listen there is the
 //! same user, and can ask the keyring as well.
+//!
+//! What the keyring says when something goes wrong is thrown away: it may repeat what it was
+//! sent, and that may be a key. The log has the method, and how it went wrong in words of our
+//! own.
 use std::{
-    collections::{HashMap, HashSet},
+    collections::HashMap,
     pin::pin,
     sync::{Arc, Mutex, MutexGuard},
     time::Duration,
 };
 
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result, anyhow, ensure};
 use bt_api::{model::Keyring as Seen, refusals::Trouble};
 use futures::{Stream, StreamExt, stream};
 use shelllist_daemon_core::socket::Secret;
@@ -28,11 +32,14 @@ use zbus::{
     message::Type as MessageType,
 };
 
+use crate::identity::DeviceIdentityRegistry;
+
 const SERVICE: &str = "org.freedesktop.secrets";
 const ROOT: &str = "/org/freedesktop/secrets";
 const SERVICE_INTERFACE: &str = "org.freedesktop.Secret.Service";
 const COLLECTION_INTERFACE: &str = "org.freedesktop.Secret.Collection";
 const ITEM_INTERFACE: &str = "org.freedesktop.Secret.Item";
+const PROMPT_INTERFACE: &str = "org.freedesktop.Secret.Prompt";
 const IS_LOCKED: &str = "org.freedesktop.Secret.Error.IsLocked";
 /// What tells our keys from everything else in there.
 const SCHEMA: (&str, &str) = (
@@ -60,29 +67,66 @@ pub(crate) const KEY_TYPE: u8 = 0x04;
 /// what kind of text it is.
 type OnTheBus = (OwnedObjectPath, Vec<u8>, Vec<u8>, String);
 
+/// What the keyring has for one device. Only one that can be read and is alone is used:
+/// which of several is the right one, nobody can tell.
+#[derive(Clone)]
+pub(crate) enum Kept {
+    Key(Arc<AccountKey>),
+    /// It is locked by itself, or has to be deleted and cannot be.
+    Locked,
+    Several,
+}
+
+impl Kept {
+    fn is_same(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Key(a), Self::Key(b)) => a.reveal_secret() == b.reveal_secret(),
+            (Self::Locked, Self::Locked) | (Self::Several, Self::Several) => true,
+            _ => false,
+        }
+    }
+
+    /// Why a device that has this is given no key.
+    fn in_the_way(&self) -> anyhow::Error {
+        match self {
+            Self::Key(_) => say(Trouble::HasKey, "the device has an account key"),
+            Self::Locked => say(
+                Trouble::KeyLocked,
+                "the keyring has a key of this device that is locked by itself",
+            ),
+            Self::Several => say(
+                Trouble::SeveralKeys,
+                "the keyring has several keys of this device, and none is used",
+            ),
+        }
+    }
+}
+
 /// One for the whole daemon, whatever becomes of BlueZ. Until [`Self::watch`] runs, it is away.
 pub(crate) struct Keyring {
     held: Mutex<Held>,
     /// Whoever has this talks to the service.
     line: tokio::sync::Mutex<Line>,
+    /// It also remembers, across a restart, whose keys have to be deleted.
+    identities: Arc<DeviceIdentityRegistry>,
     changes: broadcast::Sender<()>,
 }
 
 #[derive(Default)]
 struct Held {
     seen: Seen,
-    keys: HashMap<String, Arc<AccountKey>>,
-    /// The devices that had a key in this run, also when the keyring is not open now.
-    known: HashSet<String>,
+    keys: HashMap<String, Kept>,
+    /// The keys that have to be deleted.
+    owed: usize,
 }
 
 #[derive(Default)]
 struct Line {
     bus: Option<Connection>,
     session: Option<Session>,
-    /// Devices that were forgotten while nobody could say whether there is a key. It is
-    /// deleted as soon as the keyring can be asked.
-    owed: HashSet<String>,
+    /// Not before this is the keyring asked again to delete what it did not. To ask it makes it
+    /// speak, and the daemon listens to that.
+    put_off: Option<Instant>,
 }
 
 /// With one run of the service.
@@ -97,27 +141,38 @@ struct Session {
 enum Found {
     Away,
     Locked,
-    Open(HashMap<String, Arc<AccountKey>>),
+    Open(HashMap<String, Kept>),
+}
+
+/// Something of ours in the keyring.
+struct Item {
+    path: OwnedObjectPath,
+    device: String,
+    locked: bool,
 }
 
 /// What became of the wish to delete a key.
+#[derive(PartialEq)]
 enum Deleted {
     Gone,
-    Locked,
-}
-
-impl Default for Keyring {
-    fn default() -> Self {
-        Self::new(broadcast::channel(1).0)
-    }
+    /// The keyring is locked, or wants to ask its owner first.
+    NotNow,
 }
 
 impl Keyring {
     /// Tells `changes` when something is different in here.
-    pub(crate) fn new(changes: broadcast::Sender<()>) -> Self {
+    pub(crate) fn new(
+        identities: Arc<DeviceIdentityRegistry>,
+        changes: broadcast::Sender<()>,
+    ) -> Self {
+        let held = Held {
+            owed: identities.owed().len(),
+            ..Held::default()
+        };
         Self {
-            held: Mutex::default(),
+            held: Mutex::new(held),
             line: tokio::sync::Mutex::default(),
+            identities,
             changes,
         }
     }
@@ -126,8 +181,20 @@ impl Keyring {
         self.held().seen
     }
 
-    pub(crate) fn key(&self, device_key: &str) -> Option<Arc<AccountKey>> {
+    /// How many devices are gone whose key still has to be deleted.
+    pub(crate) fn owed(&self) -> usize {
+        self.held().owed
+    }
+
+    pub(crate) fn kept(&self, device_key: &str) -> Option<Kept> {
         self.held().keys.get(device_key).cloned()
+    }
+
+    /// # Errors
+    /// The keyring has something for this device already, and what that is.
+    pub(crate) fn has_none(&self, device_key: &str) -> Result<()> {
+        self.kept(device_key)
+            .map_or(Ok(()), |it| Err(it.in_the_way()))
     }
 
     fn held(&self) -> MutexGuard<'_, Held> {
@@ -160,9 +227,11 @@ impl Keyring {
                     // Whoever went away is not called back: that would start it again.
                     self.look(false).await;
                 }
-                () = tokio::time::sleep(LOOK_AGAIN) => if self.seen() != Seen::Open {
-                    self.look(false).await;
-                },
+                () = tokio::time::sleep(LOOK_AGAIN) => {
+                    if self.seen() != Seen::Open || self.owed() > 0 {
+                        self.look(false).await;
+                    }
+                }
             }
         }
     }
@@ -170,7 +239,11 @@ impl Keyring {
     /// Lets go of the bus and of the keys.
     pub(crate) async fn close(&self) {
         *self.line.lock().await = Line::default();
-        *self.held() = Held::default();
+        let owed = self.owed();
+        *self.held() = Held {
+            owed,
+            ..Held::default()
+        };
     }
 
     /// Asks the service how things are. `start` may begin one that does not run yet.
@@ -180,7 +253,8 @@ impl Keyring {
     }
 
     async fn look_with(&self, line: &mut Line, start: bool) {
-        let found = match within(line.all(start)).await {
+        let owed = self.identities.owed();
+        let found = match within(line.all(start, &self.identities)).await {
             Ok(found) => found,
             Err(error) => {
                 tracing::warn!(error = %format!("{error:#}"), "the keyring does not answer");
@@ -188,6 +262,13 @@ impl Keyring {
                 Found::Away
             }
         };
+        if self.identities.owed() != owed {
+            tracing::info!("keys of devices that are gone were deleted from the keyring");
+            // The next daemon must not delete a key that such a device is given now.
+            if let Err(error) = self.identities.flush().await {
+                tracing::warn!(error = %format!("{error:#}"), "cannot save which keys were deleted");
+            }
+        }
         self.found(found);
     }
 
@@ -197,12 +278,14 @@ impl Keyring {
             Found::Locked => (Seen::Locked, HashMap::new()),
             Found::Open(keys) => (Seen::Open, keys),
         };
+        let owed = self.identities.owed().len();
         let mut held = self.held();
         let changed = held.seen != seen
+            || held.owed != owed
             || held.keys.len() != keys.len()
-            || held.keys.iter().any(|(device, key)| {
+            || held.keys.iter().any(|(device, it)| {
                 let other = keys.get(device);
-                other.is_none_or(|other| other.reveal_secret() != key.reveal_secret())
+                other.is_none_or(|other| !other.is_same(it))
             });
         if held.seen != seen {
             match seen {
@@ -211,9 +294,9 @@ impl Keyring {
                 Seen::Away => tracing::warn!("there is no keyring; keys of Fast Pair wait"),
             }
         }
-        held.known.extend(keys.keys().cloned());
         held.seen = seen;
         held.keys = keys;
+        held.owed = owed;
         drop(held);
         if changed {
             let _ = self.changes.send(());
@@ -223,18 +306,25 @@ impl Keyring {
     /// Returns when a key can be saved, and until `end` says by `waits` that it cannot.
     ///
     /// # Errors
-    /// It could not until `end`: [`Trouble::KeyringLocked`] or [`Trouble::KeyringAway`].
+    /// It could not until `end`: [`Trouble::KeyringLocked`] or [`Trouble::KeyringAway`]. Or it
+    /// could, and did not say so in time: [`Trouble::NotJustPaired`].
     pub(crate) async fn opened(&self, end: Instant, waits: impl Fn()) -> Result<()> {
         loop {
-            self.look(false).await;
+            // Somebody else may be talking to the keyring, and that counts too.
+            let looked = tokio::time::timeout_at(end, self.look(false)).await;
+            let in_time = looked.is_ok() && Instant::now() < end;
             let why = match self.seen() {
-                Seen::Open => return Ok(()),
+                Seen::Open if in_time => return Ok(()),
+                Seen::Open => Trouble::NotJustPaired,
                 Seen::Locked => Trouble::KeyringLocked,
                 Seen::Away => Trouble::KeyringAway,
             };
             waits();
-            if Instant::now() >= end {
-                return Err(say(why, "the keyring cannot take a key of Fast Pair"));
+            if !in_time {
+                return Err(say(
+                    why,
+                    "the keyring cannot take a key of Fast Pair in time",
+                ));
             }
             tokio::time::sleep_until(end.min(Instant::now() + WAIT)).await;
         }
@@ -253,49 +343,40 @@ impl Keyring {
             self.look_with(&mut line, false).await;
             return Err(error.context("save a key of Fast Pair in the keyring"));
         }
-        line.owed.remove(device_key);
         let mut held = self.held();
-        held.known.insert(device_key.to_owned());
-        held.keys.insert(device_key.to_owned(), Arc::new(key));
+        let key = Kept::Key(Arc::new(key));
+        held.keys.insert(device_key.to_owned(), key);
         drop(held);
         let _ = self.changes.send(());
         Ok(())
     }
 
-    /// Deletes the key of a device, if there is one.
+    /// Deletes the key of a device that goes. If the keyring cannot be asked, or does not do it,
+    /// the key is owed: it is deleted as soon as that can be, also by the next daemon.
     ///
     /// # Errors
-    /// There is one, and the keyring cannot delete it now. Nothing has changed.
+    /// It was not deleted, and that it is owed could not be saved. Nothing has changed.
     pub(crate) async fn forget(&self, device_key: &str) -> Result<()> {
         let mut line = self.line.lock().await;
-        match within(line.delete(device_key)).await {
-            Ok(Deleted::Gone) => {
-                line.owed.remove(device_key);
-            }
-            Ok(Deleted::Locked) => {
-                return Err(say(
-                    Trouble::KeyringLocked,
-                    "the keyring is locked, and has a key of this device",
-                ));
-            }
-            Err(error) if self.held().known.contains(device_key) => {
-                tracing::warn!(error = %format!("{error:#}"), "cannot delete a key of Fast Pair");
-                return Err(say(
-                    Trouble::KeyringAway,
-                    "the keyring does not answer, and had a key of this device",
-                ));
-            }
-            // Most devices have none, and then the keyring has nothing to do with it.
-            Err(error) => {
-                tracing::debug!(%error, "if the keyring has a key of this device, it goes later");
-                line.owed.insert(device_key.to_owned());
-            }
+        let deleted = within(line.delete(device_key)).await;
+        if let Err(error) = &deleted {
+            tracing::debug!(error = %format!("{error:#}"), "the keyring was not asked for a key");
         }
+        if !deleted.is_ok_and(|it| it == Deleted::Gone) {
+            self.identities.owe(device_key);
+            if let Err(error) = self.identities.flush().await {
+                self.identities.owe_no_more(device_key);
+                return Err(error.context("save that a key has to be deleted from the keyring"));
+            }
+            tracing::info!(%device_key, "if the keyring has a key of this device, it is deleted later");
+        }
+        let owed = self.identities.owed().len();
         let mut held = self.held();
-        held.known.remove(device_key);
         let had = held.keys.remove(device_key).is_some();
+        let changed = had || held.owed != owed;
+        held.owed = owed;
         drop(held);
-        if had {
+        if changed {
             let _ = self.changes.send(());
         }
         Ok(())
@@ -304,6 +385,18 @@ impl Keyring {
 
 /// Something has happened with the keyring, or with who runs it.
 async fn events(bus: &Connection) -> Result<impl Stream<Item = ()> + use<>> {
+    // Anybody can send such a signal. It only makes the daemon look.
+    let inside = MatchRule::builder()
+        .msg_type(MessageType::Signal)
+        .path_namespace(ROOT)
+        .build()?;
+    let owner = owners(bus).await?;
+    let inside = MessageStream::for_match_rule(inside, bus, None).await?;
+    Ok(stream::select(owner, inside.map(drop)))
+}
+
+/// Somebody runs the keyring, or does not any more.
+async fn owners(bus: &Connection) -> Result<impl Stream<Item = ()> + use<>> {
     let owner = MatchRule::builder()
         .msg_type(MessageType::Signal)
         .sender("org.freedesktop.DBus")
@@ -311,14 +404,9 @@ async fn events(bus: &Connection) -> Result<impl Stream<Item = ()> + use<>> {
         .member("NameOwnerChanged")
         .arg(0, SERVICE)
         .build()?;
-    // Anybody can send such a signal. It only makes the daemon look.
-    let inside = MatchRule::builder()
-        .msg_type(MessageType::Signal)
-        .path_namespace(ROOT)
-        .build()?;
-    let owner = MessageStream::for_match_rule(owner, bus, None).await?;
-    let inside = MessageStream::for_match_rule(inside, bus, None).await?;
-    Ok(stream::select(owner.map(drop), inside.map(drop)))
+    Ok(MessageStream::for_match_rule(owner, bus, None)
+        .await?
+        .map(drop))
 }
 
 async fn within<T>(work: impl Future<Output = Result<T>>) -> Result<T> {
@@ -332,10 +420,31 @@ fn attributes(device_key: Option<&str>) -> HashMap<&str, &str> {
     [Some(SCHEMA), device].into_iter().flatten().collect()
 }
 
+/// How it went wrong. What the keyring says itself is not kept, not even the name of its error.
+fn went_wrong(method: &str, error: &zbus::Error) -> anyhow::Error {
+    let how = match error {
+        zbus::Error::MethodError(name, ..) => match name.as_str() {
+            IS_LOCKED => return say(Trouble::KeyringLocked, "the keyring is locked"),
+            "org.freedesktop.DBus.Error.NoReply"
+            | "org.freedesktop.DBus.Error.ServiceUnknown"
+            | "org.freedesktop.DBus.Error.NameHasNoOwner" => "went away",
+            "org.freedesktop.DBus.Error.UnknownObject"
+            | "org.freedesktop.DBus.Error.UnknownInterface"
+            | "org.freedesktop.DBus.Error.UnknownMethod" => "has no such thing",
+            _ => "refused",
+        },
+        _ => "could not be reached",
+    };
+    anyhow!("{method}: the keyring {how}")
+}
+
 impl Line {
     /// The service, if there is one.
     async fn service(&mut self, start: bool) -> Result<Option<Session>> {
-        let bus = self.bus.clone().context("not connected yet")?;
+        // Not connected yet: nobody is there.
+        let Some(bus) = self.bus.clone() else {
+            return Ok(None);
+        };
         let names = zbus::fdo::DBusProxy::new(&bus).await?;
         if start {
             // Fails if nobody has installed one, and then there is no owner either.
@@ -345,6 +454,7 @@ impl Line {
             Ok(owner) => owner.to_string(),
             Err(zbus::fdo::Error::NameHasNoOwner(_)) => {
                 self.session = None;
+                self.put_off = None;
                 return Ok(None);
             }
             Err(error) => return Err(error.into()),
@@ -352,17 +462,16 @@ impl Line {
         if let Some(session) = self.session.as_ref().filter(|it| it.owner == owner) {
             return Ok(Some(session.clone()));
         }
-        let opened = bus
-            .call_method(
-                Some(owner.as_str()),
-                ROOT,
-                Some(SERVICE_INTERFACE),
-                "OpenSession",
-                &("plain", Variant::from("")),
-            )
-            .await?;
-        let (_, path): (OwnedVariant, OwnedObjectPath) = opened.body().deserialize()?;
-        let session = Session { bus, owner, path };
+        let mut session = Session {
+            bus,
+            owner,
+            path: NONE.try_into()?,
+        };
+        let plain = &("plain", Variant::from(""));
+        let opened = session.call(ROOT, SERVICE_INTERFACE, "OpenSession", plain);
+        let (_, path): (OwnedVariant, OwnedObjectPath) = opened.await?;
+        session.path = path;
+        self.put_off = None;
         self.session = Some(session.clone());
         Ok(Some(session))
     }
@@ -372,7 +481,7 @@ impl Line {
         session.ok_or_else(|| say(Trouble::KeyringAway, "there is no keyring"))
     }
 
-    async fn all(&mut self, start: bool) -> Result<Found> {
+    async fn all(&mut self, start: bool, identities: &DeviceIdentityRegistry) -> Result<Found> {
         let Some(session) = self.service(start).await? else {
             return Ok(Found::Away);
         };
@@ -382,13 +491,25 @@ impl Line {
         if session.is_locked(&collection).await? {
             return Ok(Found::Locked);
         }
-        for device in self.owed.clone() {
-            if matches!(session.delete(&device).await?, Deleted::Gone) {
-                self.owed.remove(&device);
+        let now = Instant::now();
+        let owed = identities.owed();
+        if !owed.is_empty() && self.put_off.is_none_or(|until| until <= now) {
+            self.put_off = None;
+            for device in &owed {
+                if session.delete(&collection, device).await? == Deleted::Gone {
+                    identities.owe_no_more(device);
+                } else {
+                    self.put_off = Some(now + LOOK_AGAIN);
+                }
             }
         }
-        let mut keys = session.keys().await?;
-        keys.retain(|device, _| !self.owed.contains(device));
+        let mut keys = session.keys(&collection).await?;
+        // Nobody uses one of these, and no other one takes its place.
+        for device in identities.owed() {
+            if let Some(kept) = keys.get_mut(&device) {
+                *kept = Kept::Locked;
+            }
+        }
         Ok(Found::Open(keys))
     }
 
@@ -397,7 +518,15 @@ impl Line {
     }
 
     async fn delete(&mut self, device_key: &str) -> Result<Deleted> {
-        self.needed().await?.delete(device_key).await
+        let session = self.needed().await?;
+        let Some(collection) = session.collection().await? else {
+            return Ok(Deleted::NotNow);
+        };
+        // Then it may not even know what it has.
+        if session.is_locked(&collection).await? {
+            return Ok(Deleted::NotNow);
+        }
+        session.delete(&collection, device_key).await
     }
 }
 
@@ -417,14 +546,9 @@ impl Session {
                 body,
             )
             .await;
-        let reply = called.map_err(|error| match &error {
-            zbus::Error::MethodError(name, ..) if name.as_str() == IS_LOCKED => {
-                say(Trouble::KeyringLocked, "the keyring is locked")
-            }
-            _ => anyhow::Error::new(error).context(format!("{method} of the keyring")),
-        })?;
+        let reply = called.map_err(|error| went_wrong(method, &error))?;
         let value = reply.body().deserialize();
-        value.with_context(|| format!("read the answer to {method} of the keyring"))
+        value.map_err(|_| anyhow!("the answer of the keyring to {method} is not what it should be"))
     }
 
     async fn property(&self, path: &str, interface: &str, name: &str) -> Result<OwnedVariant> {
@@ -446,51 +570,98 @@ impl Session {
         bool::try_from(locked.await?).context("read whether the keyring is locked")
     }
 
-    /// Those that can be read, and those that are locked.
+    /// What this collection has of ours, of one device or of all.
     async fn search(
         &self,
+        collection: &OwnedObjectPath,
         device_key: Option<&str>,
-    ) -> Result<(Vec<OwnedObjectPath>, Vec<OwnedObjectPath>)> {
+    ) -> Result<Vec<Item>> {
         let body = &(attributes(device_key),);
-        self.call(ROOT, SERVICE_INTERFACE, "SearchItems", body)
-            .await
-    }
-
-    async fn keys(&self) -> Result<HashMap<String, Arc<AccountKey>>> {
-        let (items, locked) = self.search(None).await?;
-        if !locked.is_empty() {
-            tracing::warn!(
-                items = locked.len(),
-                "some keys of Fast Pair are still locked"
-            );
-        }
-        if items.is_empty() {
-            return Ok(HashMap::new());
-        }
-        let body = &(&items, &self.path);
-        let secrets: HashMap<OwnedObjectPath, OnTheBus> = self
-            .call(ROOT, SERVICE_INTERFACE, "GetSecrets", body)
+        let found: Vec<OwnedObjectPath> = self
+            .call(
+                collection.as_str(),
+                COLLECTION_INTERFACE,
+                "SearchItems",
+                body,
+            )
             .await?;
-        let mut keys = HashMap::new();
-        for (item, (_, _, value, _)) in secrets {
-            let value = Secret::new(value);
-            let attributes = self.property(item.as_str(), ITEM_INTERFACE, "Attributes");
+        let mut items = Vec::new();
+        for path in found {
+            let attributes = self.property(path.as_str(), ITEM_INTERFACE, "Attributes");
             let attributes: HashMap<String, String> = attributes
                 .await?
                 .try_into()
-                .context("read what a key of the keyring belongs to")?;
-            let key = <[u8; 16]>::try_from(value.reveal_secret().as_slice())
-                .ok()
-                .map(Secret::new)
-                .filter(|key| key.reveal_secret()[0] == KEY_TYPE);
-            match (attributes.get(DEVICE), key) {
-                (Some(device), Some(key)) => {
-                    keys.insert(device.clone(), Arc::new(key));
+                .map_err(|_| anyhow!("the attributes of a key in the keyring are no text"))?;
+            let ours = attributes.get(SCHEMA.0).is_some_and(|it| it == SCHEMA.1);
+            let device = attributes.get(DEVICE).filter(|_| ours);
+            let device = device.filter(|it| device_key.is_none_or(|asked| asked == *it));
+            let Some(device) = device else {
+                tracing::warn!("the keyring found something that was not asked for");
+                continue;
+            };
+            let locked = self.property(path.as_str(), ITEM_INTERFACE, "Locked");
+            let locked = bool::try_from(locked.await?);
+            items.push(Item {
+                device: device.clone(),
+                locked: locked.context("read whether a key is locked")?,
+                path,
+            });
+        }
+        Ok(items)
+    }
+
+    async fn keys(&self, collection: &OwnedObjectPath) -> Result<HashMap<String, Kept>> {
+        let mut keys = HashMap::new();
+        let mut alone = HashMap::<String, OwnedObjectPath>::new();
+        for Item {
+            path,
+            device,
+            locked,
+        } in self.search(collection, None).await?
+        {
+            if keys.contains_key(&device) || alone.remove(&device).is_some() {
+                tracing::warn!(%device, "the keyring has several keys of a device; none is used");
+                keys.insert(device, Kept::Several);
+            } else if locked {
+                tracing::warn!(%device, "a key in the open keyring is locked");
+                keys.insert(device, Kept::Locked);
+            } else {
+                alone.insert(device, path);
+            }
+        }
+        let mut secrets = self.secrets(&alone).await?;
+        for (device, path) in alone {
+            match secrets.remove(&path) {
+                Some(key) => {
+                    keys.insert(device, Kept::Key(Arc::new(key)));
                 }
-                _ => tracing::warn!("the keyring has something of ours that is no account key"),
+                None => tracing::warn!("the keyring has something of ours that is no account key"),
             }
         }
         Ok(keys)
+    }
+
+    /// Those that are account keys.
+    async fn secrets(
+        &self,
+        items: &HashMap<String, OwnedObjectPath>,
+    ) -> Result<HashMap<OwnedObjectPath, AccountKey>> {
+        if items.is_empty() {
+            return Ok(HashMap::new());
+        }
+        let items: Vec<_> = items.values().collect();
+        let body = &(items, &self.path);
+        let secrets: HashMap<OwnedObjectPath, OnTheBus> = self
+            .call(ROOT, SERVICE_INTERFACE, "GetSecrets", body)
+            .await?;
+        // At once: from here on nothing can print one, and each is wiped when it goes.
+        let secrets = secrets.into_iter().filter_map(|(path, secret)| {
+            let value = Secret::new(secret.2);
+            let key = <[u8; 16]>::try_from(value.reveal_secret().as_slice());
+            let key = Secret::new(key.ok()?);
+            (key.reveal_secret()[0] == KEY_TYPE).then_some((path, key))
+        });
+        Ok(secrets.collect())
     }
 
     async fn create(&self, device_key: &str, key: &AccountKey) -> Result<()> {
@@ -528,20 +699,28 @@ impl Session {
         self.unasked(&prompt).await
     }
 
-    async fn delete(&self, device_key: &str) -> Result<Deleted> {
-        let (items, locked) = self.search(Some(device_key)).await?;
-        if !locked.is_empty() {
-            return Ok(Deleted::Locked);
-        }
-        for item in items {
+    async fn delete(&self, collection: &OwnedObjectPath, device_key: &str) -> Result<Deleted> {
+        let mut deleted = Deleted::Gone;
+        for item in self.search(collection, Some(device_key)).await? {
+            if item.locked {
+                deleted = Deleted::NotNow;
+                continue;
+            }
             let prompt: OwnedObjectPath = self
-                .call(item.as_str(), ITEM_INTERFACE, "Delete", &())
+                .call(item.path.as_str(), ITEM_INTERFACE, "Delete", &())
                 .await?;
             if self.unasked(&prompt).await.is_err() {
-                return Ok(Deleted::Locked);
+                deleted = Deleted::NotNow;
             }
         }
-        Ok(Deleted::Gone)
+        Ok(deleted)
+    }
+
+    async fn dismiss(&self, prompt: &ObjectPath<'_>) {
+        let dismissed = self.call::<_, ()>(prompt.as_str(), PROMPT_INTERFACE, "Dismiss", &());
+        if let Err(error) = within(dismissed).await {
+            tracing::debug!(error = %format!("{error:#}"), "a window of the keyring may be left");
+        }
     }
 
     /// The keyring wants to ask its owner first. Nobody has asked for a window.
@@ -549,10 +728,7 @@ impl Session {
         if prompt.as_str() == NONE {
             return Ok(());
         }
-        let interface = "org.freedesktop.Secret.Prompt";
-        let _ = self
-            .call::<_, ()>(prompt.as_str(), interface, "Dismiss", &())
-            .await;
+        self.dismiss(prompt).await;
         Err(say(
             Trouble::KeyringLocked,
             "the keyring wants to ask its owner first",
