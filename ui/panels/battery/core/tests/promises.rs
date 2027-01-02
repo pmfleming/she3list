@@ -646,6 +646,36 @@ fn a_level_that_is_off_does_nothing() {
     assert_eq!(m.mode_wanted(), Some(Mode::Balanced));
 }
 
+/// `battery.page.same`: a number that nobody has moved follows the daemon, and one that was
+/// moved stays. What comes back then is what holds now, and to ask for that is to ask for
+/// nothing.
+#[test]
+fn what_is_in_the_hand_hears_the_news() {
+    let news = || told_with(|b| b.levels.low.at = 25);
+    let at = |m: &Model| m.line_at(Line::Low);
+    let mut m = panel();
+    m.hold_line(Line::Low);
+    m.hear(after(10), News::Told(news()));
+    assert_eq!(
+        (at(&m), m.is_changed(), m.draft_want()),
+        (Some(25), false, None)
+    );
+    m.key(Key::Up, false);
+    assert_eq!(at(&m), Some(26));
+
+    let mut m = panel();
+    m.hold_line(Line::Low);
+    m.key(Key::Up, false);
+    let moved = at(&m);
+    m.hear(after(10), News::Told(news()));
+    assert_eq!((at(&m), m.is_changed()), (moved, true));
+    typed(&mut m, "25");
+    assert_eq!(m.draft_want(), None);
+    m.key(Key::Down, false);
+    m.put_back();
+    assert_eq!(at(&m), Some(25));
+}
+
 // ---- Idle times ----
 
 /// `battery.idle.valid`

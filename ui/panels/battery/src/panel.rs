@@ -147,7 +147,7 @@ impl Drawn {
         Self {
             fields: fields.collect(),
             tabs: tabs
-                .map(|it| (it.id, it.name, why(it.asleep), it.marked))
+                .map(|it| (it.id, it.name, why(it.asleep), it.tells))
                 .collect(),
             asks: Self::question(view, words),
         }
@@ -204,6 +204,8 @@ pub struct Battery {
     pub(crate) state: StateId,
     /// The field that is being edited.
     pub(crate) open: Option<FieldId>,
+    /// The hand has changed what is in the open picture, even if it is the old value again.
+    moved: bool,
     /// What it shows is not what holds: the hand has changed it.
     touched: bool,
     /// A field that shows what held when it was opened. It gets what holds now.
@@ -348,6 +350,7 @@ impl Battery {
             high: Cell::new(HIGH),
             state: NEW,
             open: None,
+            moved: false,
             touched: false,
             stale: None,
             says_nothing: false,
@@ -499,7 +502,7 @@ impl Battery {
             text: folded_letters(&name),
             words: words.split_whitespace().map(folded_letters).collect(),
             kinds: Vec::new(),
-            quiet: false,
+            away: false,
             helper: false,
             allowed: true,
             leads_to: Some(MAIN),
@@ -865,7 +868,7 @@ impl Battery {
             tab(w, USED, Chord::F(8), "Energy by app", only),
             tab(w, HEALTH, Chord::F(9), "Health", only),
         ];
-        view.tabs[1].marked = mark;
+        view.tabs[1].tells = mark;
         view.open_tab = Some(tab_of(page));
     }
 
@@ -887,6 +890,8 @@ impl Battery {
         // say by itself that it is saved.
         for field in &mut all {
             field.acts = true;
+            // Tab keeps what is in the hand. In these two nothing is, they are only read.
+            field.tab_keeps = ![MOMENT, APPS].contains(&field.id);
         }
         all
     }
@@ -903,7 +908,7 @@ impl Battery {
         };
         let control = Control::Own {
             value: letters(&self.value_of(id)),
-            held: 0,
+            editing: 0,
             up_down: id != MOMENT,
             left_right: turns,
             said: None,
@@ -917,13 +922,12 @@ impl Battery {
         it
     }
 
-    /// The value of a picture in words. While it is open that is what the hand has.
-    fn value_of(&self, id: FieldId) -> String {
+    /// The value a picture is drawn with, in words: what the daemon holds, and not what the
+    /// hand has done with it. The engine would take that for news of the field, see "News for
+    /// an open edit" in `ENGINE.md`. It is told of it as of what was typed, see `truth`.
+    pub(crate) fn value_of(&self, id: FieldId) -> String {
         let voice = self.voice();
         let model = &self.model;
-        if self.open == Some(id) {
-            return voice.draft().unwrap_or_default();
-        }
         let charge = |line| {
             model
                 .level_at(line)
@@ -1413,16 +1417,24 @@ impl Battery {
 
     /// The values that the record decides. The engine leaves the marked field as the
     /// hand has set it, and does not know when that was refused.
-    fn truth(&self, fields: &[Field]) -> Vec<Act> {
+    fn truth(&mut self, fields: &[Field]) -> Vec<Act> {
         let mut acts = Vec::new();
+        self.moved |= self.open.is_some_and(is_own) && self.model.is_changed();
         for field in fields {
             let open = self.open == Some(field.id);
             if open && self.touched && !is_own(field.id) {
                 continue;
             }
-            acts.push(Act::Put(field.id, field.control.value()));
+            let value = match self.voice().draft() {
+                Some(draft) if open && self.model.is_changed() => Value::Own(letters(&draft)),
+                _ => field.control.value(),
+            };
+            // To give an open picture a value is to say that somebody has typed it.
+            if !open || !is_own(field.id) || self.moved {
+                acts.push(Act::Put(field.id, value));
+            }
             if is_own(field.id) {
-                acts.push(Act::Wrong(field.id, open && self.model.rule().is_some()));
+                acts.push(Act::Invalid(field.id, open && self.model.rule().is_some()));
             }
         }
         acts
@@ -1467,6 +1479,7 @@ impl Battery {
         if self.holds(id) {
             return;
         }
+        self.moved = false;
         let model = &mut self.model;
         match id {
             MOMENT => model.hold_moment(),
@@ -1784,11 +1797,12 @@ impl Battery {
             None
         };
         if let Some(why) = waits.filter(|_| is_own(id) || id == WARN) {
-            // It stays in the hand. A field that waits (`Field::wait`) would do the same,
-            // but the engine keeps that as it was when the field was opened.
+            // It stays in the hand: the engine goes on with the edit if the field is opened
+            // again before the save is answered. A field that waits (`Field::wait`) would do
+            // the same, but the engine keeps that as it was when the field was opened.
             let why = self.words.say(why);
             let said = self.say(why, Tone::Why);
-            return vec![Act::Put(id, value.clone()), Act::Edit(id, true), said];
+            return vec![Act::Edit(id, true), said];
         }
         self.open = None;
         self.held = None;
