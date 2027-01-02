@@ -336,7 +336,14 @@ impl Storage {
 
     pub(crate) fn state(&self) -> State {
         let live = scan::space(&self.config().home).ok();
+        // Somebody can put something into the place of the reserve at any time. While work goes
+        // on it is given up and made again, and what holds is what was seen before. It is looked
+        // at without the view: whoever wants that does not wait for a disk.
+        let idle = self.view().running.is_none();
+        let can_clean = self.cannot_clean.is_none();
+        let no_reserve = idle.then(|| no_reserve(&self.holder, can_clean));
         let view = self.view();
+        let no_reserve = no_reserve.filter(|_| view.running.is_none());
         let snapshot = view.snapshot.clone();
         let state = State {
             work: view.running.as_ref().map(|it| it.work),
@@ -350,7 +357,7 @@ impl Storage {
             cannot_clean: self.cannot_clean.clone(),
             leftovers: (view.leftovers.iter().take(MOST_LEFTOVERS).cloned()).collect(),
             leftovers_left_out: view.leftovers.len().saturating_sub(MOST_LEFTOVERS),
-            no_reserve: view.no_reserve.clone(),
+            no_reserve: no_reserve.unwrap_or_else(|| view.no_reserve.clone()),
             // As the scan measured it: never read from the disk here.
             advisories: (snapshot.as_ref()).map_or_else(Vec::new, |it| it.advisories.clone()),
         };

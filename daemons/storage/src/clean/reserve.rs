@@ -115,10 +115,15 @@ impl Reserve {
     }
     // Why not all of it is there. A sentence for the state.
     pub(super) fn missing(&self) -> Option<String> {
+        let none = |it: &anyhow::Error| it.downcast_ref() == Some(&Errno::NOENT);
         let why = match self.open(false) {
             Ok((_, ours)) if (0..FILES).all(|it| ours.contains(&it.to_string())) => return None,
-            Ok(_) => format!("there was none for all of {}", self.path.display()),
-            Err(error) => format!("{error:#}"),
+            Err(error) if !none(&error) => format!("{error:#}"),
+            // There was no room for it, or somebody has taken of it.
+            _ => format!(
+                "{} is not whole, and is made good after the next piece of work if there is room",
+                self.path.display()
+            ),
         };
         Some(format!(
             "Too little room is kept for cleaning a full disk: {why}"

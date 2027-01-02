@@ -1,6 +1,7 @@
 // What is in the place of the reserve and is not ours. Nothing here needs a full disk or a mount:
 // the error of one is enough.
 use super::*;
+use rustix::fs::{CWD, FileType, mknodat};
 use std::{
     fs,
     os::unix::fs::{PermissionsExt as _, symlink},
@@ -16,7 +17,9 @@ fn place() -> (tempfile::TempDir, Reserve) {
 fn all(folder: &Path) -> Vec<(PathBuf, u64, Option<Vec<u8>>)> {
     let entry = |it: fs::DirEntry| {
         let inode = it.metadata().unwrap().ino();
-        (it.path(), inode, fs::read(it.path()).ok())
+        // A pipe would never end.
+        let file = it.path().is_file();
+        (it.path(), inode, file.then(|| fs::read(it.path()).unwrap()))
     };
     let mut all: Vec<_> = (fs::read_dir(folder).unwrap().flatten())
         .map(entry)
@@ -56,7 +59,11 @@ fn a_folder_of_another_user_is_left_as_it_is() {
 #[test]
 fn a_full_disk_takes_nothing_from_a_reserve_that_has_something_in_it_that_is_not_ours() {
     type Put = fn(&Path, &Path);
-    let cases: [(&str, Put); 11] = [
+    let cases: [(&str, Put); 12] = [
+        ("something begun that is a pipe", |reserve, _| {
+            let (pipe, mode) = (FileType::Fifo, Mode::RUSR | Mode::WUSR);
+            mknodat(CWD, reserve.join(MAKING), pipe, mode, 0).unwrap();
+        }),
         ("a link to the folder", |reserve, beside| {
             fs::rename(reserve, beside).unwrap();
             symlink(beside, reserve).unwrap();
@@ -65,7 +72,7 @@ fn a_full_disk_takes_nothing_from_a_reserve_that_has_something_in_it_that_is_not
             fs::set_permissions(reserve, fs::Permissions::from_mode(0o755)).unwrap();
         }),
         ("another name", |reserve, _| {
-            fs::write(reserve.join("notes"), "mine").unwrap();
+            fs::copy(reserve.join("3"), reserve.join("notes")).unwrap();
         }),
         ("other content of the same size", |reserve, _| {
             fs::write(reserve.join("3"), vec![b'x'; BYTES]).unwrap();
@@ -113,8 +120,10 @@ fn a_full_disk_takes_nothing_from_a_reserve_that_has_something_in_it_that_is_not
         assert!(reserve.missing().is_some(), "{case}");
     }
     let (_temp, reserve) = place();
+    let not_whole = || reserve.missing().unwrap().contains("reserve is not whole");
+    assert!(not_whole());
     reserve.make();
-    assert!(full(&reserve) && all(&reserve.path).is_empty());
+    assert!(full(&reserve) && all(&reserve.path).is_empty() && not_whole());
 }
 
 // Somebody has put it there after the folder was looked through.
