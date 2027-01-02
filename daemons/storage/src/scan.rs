@@ -1,14 +1,14 @@
 use crate::{
     advise::{self, Places},
     caches::{
-        CARGO_REGISTRY, Processes, RQLENS_HELPERS, SHARED_CACHES, active, agent_session,
-        build_output, completed_logs, enclosing_repository, native_locks, owned, owned_dirs,
-        quality_runs, repository, shared_cache_entry, tracked,
+        Processes, RQLENS_HELPERS, SHARED_CACHES, active, agent_session, build_output,
+        completed_logs, enclosing_repository, native_locks, owned, owned_dirs, quality_runs,
+        repository, shared_cache_entry, tracked,
     },
     clean,
     model::{
-        AGENT_SCRATCH, Candidate, Config, DAY, NOT_MEASURED, Observed, Policy, SESSION_IN_USE,
-        Snapshot, Space, Trigger, Usage, now, plan, project_kind, revision,
+        Candidate, Category, Config, DAY, Held, Kind, Observed, Policy, Reason, Snapshot, Space,
+        Trigger, Usage, now, plan, project_kind, revision,
     },
     tree::{self, Summary},
     units::{self, Collector, Membership, Unit, UnitScan},
@@ -24,11 +24,17 @@ use std::{
 };
 
 // A quick inventory with no earlier one to reuse.
-pub fn scan(config: &Config, policy: &Policy, cancel: &AtomicBool) -> Result<Snapshot> {
+#[cfg(test)]
+pub(crate) fn scan(config: &Config, policy: &Policy, cancel: &AtomicBool) -> Result<Snapshot> {
     rescan(config, policy, cancel, None)
 }
 // The scheduled inventory: observation roots are measured thoroughly.
-pub fn inventory(config: &Config, policy: &Policy, cancel: &AtomicBool) -> Result<Snapshot> {
+pub(crate) fn inventory(
+    config: &Config,
+    policy: &Policy,
+    cancel: &AtomicBool,
+    at: u64,
+) -> Result<Snapshot> {
     let thorough = Observation::Thorough;
     scan_with_activity(
         config,
@@ -36,12 +42,12 @@ pub fn inventory(config: &Config, policy: &Policy, cancel: &AtomicBool) -> Resul
         cancel,
         &active,
         Path::new("/proc"),
-        (thorough, now()),
+        (thorough, at),
     )
 }
 // A manual or pressure inventory: it reuses the thorough observation of
 // `previous` while that is under a day old.
-pub fn rescan(
+pub(crate) fn rescan(
     config: &Config,
     policy: &Policy,
     cancel: &AtomicBool,
@@ -105,7 +111,7 @@ const REUSED_FOR: u64 = DAY;
 #[derive(Clone, Copy)]
 pub(crate) struct Probes<'a> {
     // Whether an ecosystem's tools run.
-    pub(crate) activity: &'a dyn Fn(&str) -> bool,
+    pub(crate) activity: &'a dyn Fn(Kind) -> bool,
     // Where the processes that may use an agent session are listed.
     pub(crate) proc: &'a Path,
     // The time the scan judges last use against.
@@ -122,7 +128,7 @@ pub(crate) fn scan_with_activity(
     config: &Config,
     policy: &Policy,
     cancel: &AtomicBool,
-    activity: &dyn Fn(&str) -> bool,
+    activity: &dyn Fn(Kind) -> bool,
     proc: &Path,
     (observation, at): (Observation, u64),
 ) -> Result<Snapshot> {
@@ -169,9 +175,7 @@ fn scan_budgeted(
             revision: revision.clone(),
             scanned_at: started,
             complete: true,
-            filesystem_total: disk.total,
-            filesystem_available: disk.available,
-            filesystem_used: disk.used,
+            filesystem: disk,
             ..Default::default()
         },
         device,
@@ -211,7 +215,7 @@ fn scan_budgeted(
     scanner.registry();
     let helpers = config.home.join(RQLENS_HELPERS);
     if helpers.exists() {
-        scanner.walk(&helpers, &helpers, "shared", true)?;
+        scanner.walk(&helpers, &helpers, Category::Shared, true)?;
         scanner.walked.push(helpers);
     }
     // Before observation, which would otherwise count it as /tmp.
@@ -228,9 +232,23 @@ fn scan_budgeted(
         scanned_at: started,
         bands,
     });
-    let available = result.filesystem_available;
+    let available = result.filesystem.available;
     plan(&mut result, policy, started, Trigger::Manual, available);
+    // Also when only what is observed was left: a walk there that is stopped has notes,
+    // as one that reached its budget has, and that is no fault of the inventory.
+    if cancel.load(Ordering::Relaxed) {
+        stopped(&mut result);
+    }
     Ok(result)
+}
+// Somebody has ended the inventory. Once.
+pub(crate) fn stopped(snapshot: &mut Snapshot) {
+    const STOPPED: &str = "Inventory stopped before its end";
+    snapshot.complete = false;
+    if snapshot.errors.last().is_none_or(|last| last != STOPPED) {
+        snapshot.errors.truncate(MAX_ERRORS - 1);
+        snapshot.errors.push(STOPPED.into());
+    }
 }
 
 // Live available bytes for planning. Unknown free space is never pressure.
@@ -238,7 +256,7 @@ pub(crate) fn available(path: &Path) -> u64 {
     space(path).map_or(u64::MAX, |space| space.available)
 }
 // Live space on the filesystem holding `path`.
-pub fn space(path: &Path) -> Result<Space> {
+pub(crate) fn space(path: &Path) -> Result<Space> {
     let disk = rustix::fs::statvfs(path)?;
     let blocks = |count: u64| count.saturating_mul(disk.f_frsize);
     Ok(Space {
@@ -264,7 +282,7 @@ struct Scanner<'a> {
     seen: HashSet<(u64, u64)>,
     // Roots of trees already counted whole: candidates and walked roots.
     measured: HashSet<(u64, u64)>,
-    usage: BTreeMap<(PathBuf, String), u64>,
+    usage: BTreeMap<(PathBuf, Category), u64>,
     cancel: &'a AtomicBool,
     deadline: Instant,
     count: usize,
@@ -274,7 +292,7 @@ struct Scanner<'a> {
     partial: BTreeSet<PathBuf>,
     unreadable: BTreeMap<PathBuf, usize>,
     entry_limit: usize,
-    activity: &'a dyn Fn(&str) -> bool,
+    activity: &'a dyn Fn(Kind) -> bool,
     proc: &'a Path,
     // What this user's processes use, read once for every agent session.
     processes: Option<Processes>,
@@ -305,6 +323,7 @@ struct Units<'a> {
 const MAX_CACHES: usize = 4096;
 const MAX_SESSIONS: usize = 4096;
 const MAX_BANDS: usize = 4096;
+const MAX_ERRORS: usize = 64;
 // Every band's units together, keeping the private membership file under a
 // few megabytes (about 80 bytes a unit); the coldest units are kept.
 const MAX_UNITS: usize = 100_000;
@@ -327,7 +346,7 @@ impl Scanner<'_> {
                 self.error(format!("Skipped unsafe workspace {}", root.display()));
                 continue;
             }
-            self.walk(&root, &root, "projects", true)?;
+            self.walk(&root, &root, Category::Projects, true)?;
         }
         Ok(())
     }
@@ -346,12 +365,12 @@ impl Scanner<'_> {
     fn registry(&mut self) {
         let cache = self.home.join(".cargo/registry/cache");
         for index in owned_dirs(&cache) {
-            self.candidate(&index, &cache, CARGO_REGISTRY);
+            self.candidate(&index, &cache, Kind::CargoRegistry);
         }
         let sources = self.home.join(".cargo/registry/src");
         for index in owned_dirs(&sources) {
             for path in owned_dirs(&index) {
-                self.candidate(&path, &sources, CARGO_REGISTRY);
+                self.candidate(&path, &sources, Kind::CargoRegistry);
             }
         }
     }
@@ -366,12 +385,12 @@ impl Scanner<'_> {
         for slug in owned_dirs(root) {
             for session in owned_dirs(&slug) {
                 if agent_session(root, &session) {
-                    self.candidate(&session, &session, AGENT_SCRATCH);
+                    self.candidate(&session, &session, Kind::AgentScratch);
                 }
             }
         }
         self.walked.push(root.into());
-        self.walk(root, root, AGENT_SCRATCH_USAGE, false)
+        self.walk(root, root, Category::AgentScratch, false)
     }
     // These owners retain deletion policy; this daemon supplies measurement only.
     // Their traversal cannot consume the workspace discovery budget or turn
@@ -401,7 +420,7 @@ impl Scanner<'_> {
             self.count = 0;
             self.entry_limit = budget.entries;
             self.deadline = share.min(started + budget.per_root);
-            self.walk(path, path, OBSERVED, false)?;
+            self.walk(path, path, Category::ManagedElsewhere, false)?;
         }
         self.observation = None;
         Ok(())
@@ -413,7 +432,7 @@ impl Scanner<'_> {
         let rows = previous
             .usage
             .iter()
-            .filter(|row| row.category == OBSERVED && !row.remainder && roots.contains(&row.path));
+            .filter(|row| row.category == Category::ManagedElsewhere && roots.contains(&row.path));
         for row in rows {
             let device = fs::symlink_metadata(&row.path).map(|meta| meta.dev());
             if device.is_ok_and(|device| device == self.device) {
@@ -463,18 +482,16 @@ impl Scanner<'_> {
                 category,
                 bytes,
                 measured_at: at,
-                remainder: false,
             })
             .chain(reused)
             .collect();
         result.usage.push(Usage {
             path: mount_point(&home, device),
-            category: NOT_MEASURED.into(),
-            bytes: result.filesystem_used.saturating_sub(on_device),
+            category: Category::NotMeasured,
+            bytes: result.filesystem.used.saturating_sub(on_device),
             partial: false,
             unreadable: 0,
             measured_at: at,
-            remainder: true,
         });
         result.usage.sort_by_key(|u| std::cmp::Reverse(u.bytes));
         result
@@ -488,7 +505,7 @@ impl Scanner<'_> {
             return;
         }
         self.result.complete = false;
-        if self.result.errors.len() < 64 {
+        if self.result.errors.len() < MAX_ERRORS {
             self.result.errors.push(message);
         }
     }
@@ -502,14 +519,14 @@ impl Scanner<'_> {
             self.error(format!("{}: {error}", path.display()));
         }
     }
-    fn bytes(&mut self, meta: &Metadata, owner: &Path, category: &str) {
+    fn bytes(&mut self, meta: &Metadata, owner: &Path, category: Category) {
         if self.first(meta) {
-            let row = (owner.into(), category.into());
+            let row = (owner.into(), category);
             self.count_bytes(row, meta.dev(), meta.blocks() * 512);
         }
     }
     // Bytes counted once, towards one usage row, on `device`.
-    fn count_bytes(&mut self, row: (PathBuf, String), device: u64, bytes: u64) {
+    fn count_bytes(&mut self, row: (PathBuf, Category), device: u64, bytes: u64) {
         *self.usage.entry(row).or_default() += bytes;
         if device == self.device {
             self.on_device += bytes;
@@ -527,16 +544,13 @@ impl Scanner<'_> {
             self.measured.insert((meta.dev(), meta.ino()));
         }
     }
-    fn candidate(&mut self, path: &Path, project: &Path, kind: &str) {
+    fn candidate(&mut self, path: &Path, project: &Path, kind: Kind) {
         if !self.slot(kind) {
             return;
         }
         let mut candidate = Candidate {
-            path: path.into(),
-            project: project.into(),
-            kind: kind.into(),
             newest: now(),
-            ..Default::default()
+            ..Candidate::of(path, project, kind)
         };
         let mut collector = self.collector(path, kind);
         match self.measure(path, kind, collector.as_mut()) {
@@ -551,7 +565,7 @@ impl Scanner<'_> {
                 // markers it keeps, and empty directories (a cache already
                 // cleaned). Measured, never offered, until written to again.
                 // An agent session's own directory goes with it.
-                if !removable && kind != AGENT_SCRATCH {
+                if !removable && kind != Kind::AgentScratch {
                     self.counted(path);
                     self.caches -= 1;
                     return;
@@ -560,10 +574,10 @@ impl Scanner<'_> {
             }
             Err(error) => {
                 collector = None;
-                candidate.reason = error.to_string();
+                candidate.reason = Reason::Held(Held::NotMeasured(error.to_string()));
                 candidate.protected = true;
                 self.error(format!("{}: {error}", path.display()));
-                let _ = self.walk(path, project, "preserved", false);
+                let _ = self.walk(path, project, Category::Preserved, false);
             }
         }
         self.counted(path);
@@ -574,9 +588,9 @@ impl Scanner<'_> {
     }
     // Room for one more candidate of `kind`, taken; caches and agent sessions
     // each have their own limit.
-    fn slot(&mut self, kind: &str) -> bool {
+    fn slot(&mut self, kind: Kind) -> bool {
         let (count, limit, refusal) = match kind {
-            AGENT_SCRATCH => (
+            Kind::AgentScratch => (
                 &mut self.sessions,
                 MAX_SESSIONS,
                 "Agent session limit reached",
@@ -591,8 +605,8 @@ impl Scanner<'_> {
         true
     }
     // A Cargo profile's units are measured with it, where reads are recorded.
-    fn collector(&mut self, path: &Path, kind: &str) -> Option<Collector> {
-        if !matches!(kind, "cargo" | "cargo-shared") {
+    fn collector(&mut self, path: &Path, kind: Kind) -> Option<Collector> {
+        if !matches!(kind, Kind::Cargo | Kind::CargoShared) {
             return None;
         }
         let device = fs::symlink_metadata(path).ok()?.dev();
@@ -626,13 +640,10 @@ impl Scanner<'_> {
             }
             self.units.bands += 1;
             self.result.candidates.push(Candidate {
-                path: band.path.clone(),
-                project: project.into(),
-                kind: band.kind.into(),
                 bytes: band.bytes,
                 newest: band.newest,
                 units: Some(band.units.len()),
-                ..Default::default()
+                ..Candidate::of(&band.path, project, band.kind)
             });
             self.units.membership.insert(band.path, band.units);
         }
@@ -645,7 +656,7 @@ impl Scanner<'_> {
     fn measure(
         &mut self,
         root: &Path,
-        kind: &str,
+        kind: Kind,
         mut units: Option<&mut Collector>,
     ) -> Result<(Summary, bool)> {
         let bounds = (self.cancel, self.deadline);
@@ -676,24 +687,24 @@ impl Scanner<'_> {
     // it until a fresh scan.
     fn hold_back(&mut self, candidate: &mut Candidate) {
         if !self.lockable(candidate) {
-            candidate.reason = "Active build or unavailable Cargo lock".into();
+            candidate.reason = Reason::Held(Held::Building);
             candidate.activity_blocked = true;
         }
-        if (self.activity)(&candidate.kind) {
-            candidate.reason = "Active ecosystem tools".into();
+        if (self.activity)(candidate.kind) {
+            candidate.reason = Reason::Held(Held::ToolsActive);
             candidate.activity_blocked = true;
         }
-        if candidate.kind == AGENT_SCRATCH {
+        if candidate.kind == Kind::AgentScratch {
             let processes = self.processes.as_ref();
             if processes.is_none_or(|p| p.using(&candidate.path)) {
-                candidate.reason = SESSION_IN_USE.into();
+                candidate.reason = Reason::Held(Held::SessionInUse);
                 candidate.activity_blocked = true;
             }
             // Outside every workspace: no checkout owns it.
             return;
         }
         if self.tracked_inside(&candidate.path) {
-            candidate.reason = "Tracked source or unavailable Git inventory".into();
+            candidate.reason = Reason::Held(Held::TrackedSource);
             candidate.protected = true;
         }
     }
@@ -702,10 +713,10 @@ impl Scanner<'_> {
     // scan, so that a Cargo starting midway cannot hold back some crates and
     // not others.
     fn lockable(&mut self, candidate: &Candidate) -> bool {
-        let (kind, home) = (candidate.kind.as_str(), &self.home);
+        let (kind, home) = (candidate.kind, &self.home);
         let probe = || native_locks(kind, &candidate.path, home).is_ok();
         match kind {
-            CARGO_REGISTRY => *self.registry_free.get_or_insert_with(probe),
+            Kind::CargoRegistry => *self.registry_free.get_or_insert_with(probe),
             _ => probe(),
         }
     }
@@ -762,9 +773,9 @@ impl Scanner<'_> {
     }
     // Whether a discovered directory became a candidate. Repositories and
     // quality-run trees own what lies below them.
-    fn discover(&mut self, path: &Path, owner: &mut PathBuf, category: &str) -> bool {
+    fn discover(&mut self, path: &Path, owner: &mut PathBuf, category: Category) -> bool {
         if completed_logs(path) {
-            self.candidate(path, owner, "logs");
+            self.candidate(path, owner, Kind::Logs);
             return true;
         }
         if repository(path) {
@@ -788,7 +799,13 @@ impl Scanner<'_> {
         self.observation.as_deref() == path.parent()
             && path.file_name().is_some_and(|name| name == ".links")
     }
-    fn walk(&mut self, root: &Path, owner: &Path, category: &str, discover: bool) -> Result<()> {
+    fn walk(
+        &mut self,
+        root: &Path,
+        owner: &Path,
+        category: Category,
+        discover: bool,
+    ) -> Result<()> {
         let top = fs::symlink_metadata(root)?;
         // Already counted, as another root or as a candidate.
         if !self.measured.insert((top.dev(), top.ino())) {
@@ -797,6 +814,7 @@ impl Scanner<'_> {
         let walk = Walk {
             root,
             device: top.dev(),
+            mount: tree::mount(root).unwrap_or(0),
             category,
         };
         let mut todo = vec![(root.to_path_buf(), owner.to_path_buf(), discover)];
@@ -829,6 +847,9 @@ impl Scanner<'_> {
         if dir && self.counted_before(walk, &path, &meta) {
             return vec![];
         }
+        // What is mounted here is somewhere else too, and not this workspace's to lose.
+        let here = |path: &Path| tree::mount(path).is_ok_and(|it| it == walk.mount);
+        let discover = discover && (!dir || here(&path));
         let category = row_category(&owner, &path, discover && dir, walk.category);
         if dir && discover && self.discover(&path, &mut owner, category) {
             return vec![];
@@ -852,20 +873,22 @@ impl Scanner<'_> {
 // A child still to visit. Discovery stops at a repository's own data and at
 // anything this user does not own.
 fn pending(child: PathBuf, owner: &Path, discover: bool) -> (PathBuf, PathBuf, bool) {
-    let discover = discover && child.file_name().is_none_or(|n| n != ".git") && owned(&child);
+    let ours = |name| name != ".git" && !clean::elsewhere(name);
+    let discover = discover && child.file_name().is_none_or(ours) && owned(&child);
     (child, owner.into(), discover)
 }
 // What stays the same for every entry of one walk.
 struct Walk<'w> {
     root: &'w Path,
     device: u64,
-    category: &'w str,
+    mount: u64,
+    category: Category,
 }
 // The category an entry counts under: a quality-run tree's evidence is kept
 // apart from its project's own bytes.
-fn row_category<'c>(owner: &Path, path: &Path, discovering: bool, category: &'c str) -> &'c str {
+fn row_category(owner: &Path, path: &Path, discovering: bool, category: Category) -> Category {
     if quality_runs(owner) || (discovering && quality_runs(path)) {
-        "quality-run evidence (preserved)"
+        Category::QualityRuns
     } else {
         category
     }
@@ -883,8 +906,6 @@ fn reusable<'s>(
     let age = at.checked_sub(observed.measured_at)?;
     (observed.thorough && observed.roots == roots && age < REUSED_FOR).then_some(previous?)
 }
-// The category of an observation root's row.
-const OBSERVED: &str = "managed elsewhere";
 // Where the filesystem holding `path` (on `device`) is mounted: its highest
 // ancestor on that device.
 fn mount_point(path: &Path, device: u64) -> PathBuf {
@@ -894,18 +915,17 @@ fn mount_point(path: &Path, device: u64) -> PathBuf {
 }
 // The usage row a candidate's bytes count towards. Agent sessions count
 // towards their root's one row rather than a row each.
-const AGENT_SCRATCH_USAGE: &str = "agent scratch";
-fn usage_row(path: &Path, project: &Path, kind: &str) -> (PathBuf, String) {
-    if kind == AGENT_SCRATCH {
+fn usage_row(path: &Path, project: &Path, kind: Kind) -> (PathBuf, Category) {
+    if kind == Kind::AgentScratch {
         let root = path.parent().and_then(Path::parent).unwrap_or(path);
-        return (root.into(), AGENT_SCRATCH_USAGE.into());
+        return (root.into(), Category::AgentScratch);
     }
     let category = if project.to_string_lossy().contains("/.cache/") || !project_kind(kind) {
-        "shared"
+        Category::Shared
     } else {
-        "projects"
+        Category::Projects
     };
-    (project.into(), category.into())
+    (project.into(), category)
 }
 
 // At most `room` sorted child paths of a directory, and whether that is all.

@@ -72,6 +72,10 @@ pub(crate) struct State {
     pub(crate) cancellation: Arc<AtomicBool>,
     /// `Some` keeps back what the settings of a profile are, and counts who waits.
     pub(crate) unanswered: Option<usize>,
+    /// Somebody cancels while a profile that did not connect is taken away again.
+    pub(crate) cancelled_on_delete: bool,
+    /// How often the counters of the device are read, in milliseconds. 0 is never.
+    pub(crate) refresh_rate: u32,
     /// This user may not change a radio.
     pub(crate) denied: bool,
     wireless_enabled: bool,
@@ -207,6 +211,8 @@ impl FakeNm {
             second: false,
             cancellation: Arc::new(AtomicBool::new(false)),
             unanswered: None,
+            cancelled_on_delete: false,
+            refresh_rate: 0,
             denied: false,
             wireless_enabled: true,
             wwan_enabled: false,
@@ -218,7 +224,7 @@ impl FakeNm {
         server.at(PROFILE, Profile(state.clone()))?;
         server.at(DEVICE, Device(state.clone()))?;
         server.at(DEVICE, Wireless(state.clone()))?;
-        server.at(DEVICE, Statistics)?;
+        server.at(DEVICE, Statistics(state.clone()))?;
         server.at(AP1, AccessPoint(5180, "00:11:22:33:44:55", state.clone()))?;
         server.at(AP2, AccessPoint(2412, "00:11:22:33:44:66", state.clone()))?;
         server.at(ACTIVE, Active(state.clone(), "test-vpn"))?;
@@ -512,6 +518,9 @@ impl Profile {
         let mut state = self.0.lock().unwrap();
         state.deleted += 1;
         state.settings.clear();
+        if state.cancelled_on_delete {
+            state.cancellation.store(true, Ordering::Release);
+        }
     }
 }
 struct Device(Arc<Mutex<State>>);
@@ -609,15 +618,17 @@ impl Wireless {
         }
     }
 }
-struct Statistics;
+struct Statistics(Arc<Mutex<State>>);
 #[zbus::interface(name = "org.freedesktop.NetworkManager.Device.Statistics")]
 impl Statistics {
     #[zbus(property)]
     fn refresh_rate_ms(&self) -> u32 {
-        0
+        self.0.lock().unwrap().refresh_rate
     }
     #[zbus(property)]
-    fn set_refresh_rate_ms(&self, _rate: u32) {}
+    fn set_refresh_rate_ms(&self, rate: u32) {
+        self.0.lock().unwrap().refresh_rate = rate;
+    }
     #[zbus(property)]
     fn rx_bytes(&self) -> u64 {
         4_294_967_296

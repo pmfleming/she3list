@@ -5,7 +5,7 @@
 // band is private state (see Membership), never part of the snapshot.
 use crate::{
     caches,
-    model::{Candidate, DAY, Policy, Snapshot},
+    model::{Candidate, DAY, Held, Kind, Pins, Policy, Reason, Snapshot},
     tree::Digest,
 };
 use serde::{Deserialize, Serialize};
@@ -16,24 +16,14 @@ use std::{
     path::{Component, Path, PathBuf},
 };
 
-// `<profile>/build`: each `build/<pkg>/<16 hex>` compile unit of Cargo
+// `CargoUnits` is `<profile>/build`: each `build/<pkg>/<16 hex>` compile unit of Cargo
 // 1.100's layout. A unit holding `run/` ran a build script: Cargo does not
 // rebuild its output once removed while its fingerprint remains, so such a
-// unit is never part of a band.
-pub const CARGO_UNITS: &str = "cargo-units";
-// `<profile>/incremental`: each `incremental/<name>` directory of rustc
-// sessions, in either layout.
-pub const CARGO_INCREMENTAL: &str = "cargo-incremental";
-pub(crate) fn band(kind: &str) -> bool {
-    matches!(kind, CARGO_UNITS | CARGO_INCREMENTAL)
+// unit is never part of a band. `CargoIncremental` is `<profile>/incremental`: each
+// `incremental/<name>` directory of rustc sessions, in either layout.
+pub(crate) fn band(kind: Kind) -> bool {
+    matches!(kind, Kind::CargoUnits | Kind::CargoIncremental)
 }
-// Why a band is or is not selected.
-pub const UNITS_OFF: &str = "Unit pruning is off";
-pub const UNITS_STALE: &str = "Unit retention changed; scan again";
-pub const UNITS_COLD: &str = "Units unused past unit retention";
-pub const UNITS_RECENT: &str = "Units used recently";
-pub const PROFILE_SELECTED: &str = "Whole profile selected";
-pub const PROFILE_MISSING: &str = "Profile not measured";
 
 // What a scan measured cold units against, and the identity their private
 // membership is saved under. A changed policy keeps the snapshot's measured
@@ -75,7 +65,7 @@ pub struct Unit {
 }
 impl Unit {
     // `<pkg>/<16 hex>` in a units band, one name in an incremental band.
-    pub(crate) fn placed(&self, kind: &str) -> bool {
+    pub(crate) fn placed(&self, kind: Kind) -> bool {
         let mut names = vec![];
         for component in self.path.components() {
             match component {
@@ -84,8 +74,8 @@ impl Unit {
             }
         }
         match (kind, names.as_slice()) {
-            (CARGO_UNITS, [_, unit]) => caches::unit_hash(Path::new(unit)),
-            (CARGO_INCREMENTAL, [_]) => true,
+            (Kind::CargoUnits, [_, unit]) => caches::unit_hash(Path::new(unit)),
+            (Kind::CargoIncremental, [_]) => true,
             _ => false,
         }
     }
@@ -100,14 +90,14 @@ pub struct Membership {
 
 // A band found by a scan, with its cold units, oldest last use first.
 pub(crate) struct Band {
-    pub kind: &'static str,
+    pub kind: Kind,
     pub path: PathBuf,
     pub newest: u64,
     pub bytes: u64,
     pub units: Vec<Unit>,
 }
 struct Measured {
-    kind: &'static str,
+    kind: Kind,
     digest: Digest,
     // A build-script run unit.
     run: bool,
@@ -147,23 +137,23 @@ impl Collector {
             return;
         };
         measured.digest.entry(path, meta);
-        if kind == CARGO_UNITS && names.len() == depth + 1 && names[depth] == "run" {
+        if kind == Kind::CargoUnits && names.len() == depth + 1 && names[depth] == "run" {
             measured.run = true;
         }
     }
     // The kind of unit an entry belongs to and how deep below the profile a
     // unit's own directory is, when the entry is at least that deep.
-    fn placed(&self, names: &[&OsStr]) -> Option<(&'static str, usize)> {
+    fn placed(&self, names: &[&OsStr]) -> Option<(Kind, usize)> {
         let (kind, depth) = match names.first() {
-            Some(name) if *name == "build" && self.modern => (CARGO_UNITS, 3),
-            Some(name) if *name == "incremental" => (CARGO_INCREMENTAL, 2),
+            Some(name) if *name == "build" && self.modern => (Kind::CargoUnits, 3),
+            Some(name) if *name == "incremental" => (Kind::CargoIncremental, 2),
             _ => return None,
         };
         (names.len() >= depth).then_some((kind, depth))
     }
     // A unit's own directory starts it. False when it is no unit.
-    fn start(&mut self, kind: &'static str, unit: &Path, path: &Path, meta: &Metadata) -> bool {
-        if !meta.is_dir() || (kind == CARGO_UNITS && !caches::unit_hash(path)) {
+    fn start(&mut self, kind: Kind, unit: &Path, path: &Path, meta: &Metadata) -> bool {
+        if !meta.is_dir() || (kind == Kind::CargoUnits && !caches::unit_hash(path)) {
             return false;
         }
         let measured = Measured {
@@ -178,7 +168,7 @@ impl Collector {
     // build-script run unit, and at most `room` units in all, the oldest
     // first. Whether units were left out for want of room.
     pub(crate) fn bands(self, at: u64, bound: u64, room: &mut usize) -> (Vec<Band>, bool) {
-        let mut cold: BTreeMap<&'static str, Vec<(u64, Unit)>> = BTreeMap::new();
+        let mut cold: BTreeMap<Kind, Vec<(u64, Unit)>> = BTreeMap::new();
         for (path, measured) in self.units {
             let summary = measured.digest.finish();
             if measured.run || at.saturating_sub(summary.newest) < bound {
@@ -219,23 +209,19 @@ impl Collector {
     }
 }
 // The directory a band of `kind` stands for inside its profile.
-fn directory(kind: &str) -> &'static str {
-    if kind == CARGO_UNITS {
+fn directory(kind: Kind) -> &'static str {
+    if kind == Kind::CargoUnits {
         "build"
     } else {
         "incremental"
     }
 }
 // The profile a band lies in, when its path is that band's own place.
-pub(crate) fn profile_of<'p>(band: &'p Path, kind: &str) -> Option<&'p Path> {
+pub(crate) fn profile_of(band: &Path, kind: Kind) -> Option<&Path> {
     let name = band.file_name()?;
     (name == directory(kind)).then_some(band.parent()?)
 }
 
-// What a band's profile decides for it: why it is held back, if it is.
-struct Profile {
-    held: Option<String>,
-}
 // Every band is decided before the whole candidates, by the ordinary age rule
 // against unit retention. A pinned, protected or busy profile holds its bands
 // back. A warm profile does not: a profile built every day is exactly where
@@ -243,20 +229,22 @@ struct Profile {
 // removal holds the profile's locks. Bands are never selected by budgets or
 // free space. Returns the bytes the selected
 // bands free inside each profile, which are then no longer the profile's.
-pub(crate) fn plan(snapshot: &mut Snapshot, policy: &Policy, at: u64) -> HashMap<PathBuf, u64> {
-    let profiles: HashMap<PathBuf, Profile> = (snapshot.candidates.iter())
-        .filter(|c| matches!(c.kind.as_str(), "cargo" | "cargo-shared"))
-        .map(|c| {
-            let held = (c.protected || c.activity_blocked).then(|| c.reason.clone());
-            (c.path.clone(), Profile { held })
-        })
+pub(crate) fn plan(
+    snapshot: &mut Snapshot,
+    policy: &Policy,
+    pins: &Pins,
+    at: u64,
+) -> HashMap<PathBuf, u64> {
+    let profiles: HashMap<PathBuf, Option<Held>> = (snapshot.candidates.iter())
+        .filter(|c| matches!(c.kind, Kind::Cargo | Kind::CargoShared))
+        .map(|c| (c.path.clone(), held(c)))
         .collect();
     let current = (snapshot.unit_scan.as_ref()).is_some_and(|scan| scan.current(policy));
     let mut freed = HashMap::<PathBuf, u64>::new();
-    for c in snapshot.candidates.iter_mut().filter(|c| band(&c.kind)) {
-        let path = profile_of(&c.path, &c.kind);
+    for c in snapshot.candidates.iter_mut().filter(|c| band(c.kind)) {
+        let path = profile_of(&c.path, c.kind);
         let profile = path.and_then(|path| profiles.get(path));
-        let (eligible, reason) = decide(c, profile, policy, at, current);
+        let (eligible, reason) = decide(c, profile, (policy, pins), at, current);
         c.eligible = eligible;
         c.reason = reason;
         if let (true, Some(path)) = (eligible, path) {
@@ -265,45 +253,52 @@ pub(crate) fn plan(snapshot: &mut Snapshot, policy: &Policy, at: u64) -> HashMap
     }
     freed
 }
+// What holds a profile back from being judged, and its bands with it.
+fn held(profile: &Candidate) -> Option<Held> {
+    (profile.protected || profile.activity_blocked).then(|| match &profile.reason {
+        Reason::Held(held) => held.clone(),
+        // The flags decide, whatever is said about them.
+        _ => Held::Building,
+    })
+}
 fn decide(
     band: &Candidate,
-    profile: Option<&Profile>,
-    policy: &Policy,
+    profile: Option<&Option<Held>>,
+    (policy, pins): (&Policy, &Pins),
     at: u64,
     current: bool,
-) -> (bool, String) {
-    let reason = |reason: &str| (false, reason.to_string());
-    let Some(profile) = profile else {
-        return reason(PROFILE_MISSING);
+) -> (bool, Reason) {
+    let Some(held) = profile else {
+        return (false, Reason::ProfileNotMeasured);
     };
     if !policy.units_enabled {
-        return reason(UNITS_OFF);
+        return (false, Reason::UnitsOff);
     }
     if !current {
-        return reason(UNITS_STALE);
+        return (false, Reason::UnitsStale);
     }
-    if policy.pins(&band.path) {
-        return reason("Pinned project");
+    if pins.hold(&band.path) {
+        return (false, Reason::Pinned);
     }
-    if let Some(held) = &profile.held {
-        return (false, format!("Profile held back: {held}"));
+    if let Some(held) = held {
+        return (false, Reason::ProfileHeld(held.clone()));
     }
     // Only a clock behind the scan makes cold units look recent here.
     if at.saturating_sub(band.newest) < bound(policy) {
-        return reason(UNITS_RECENT);
+        return (false, Reason::UnitsRecent);
     }
-    (true, UNITS_COLD.into())
+    (true, Reason::UnitsCold)
 }
 // A profile selected whole goes whole: its bands are not selected as well.
 pub(crate) fn supersede(snapshot: &mut Snapshot) {
     let selected: HashSet<PathBuf> = (snapshot.candidates.iter())
-        .filter(|c| c.eligible && matches!(c.kind.as_str(), "cargo" | "cargo-shared"))
+        .filter(|c| c.eligible && matches!(c.kind, Kind::Cargo | Kind::CargoShared))
         .map(|c| c.path.clone())
         .collect();
-    for c in snapshot.candidates.iter_mut().filter(|c| band(&c.kind)) {
-        if profile_of(&c.path, &c.kind).is_some_and(|profile| selected.contains(profile)) {
+    for c in snapshot.candidates.iter_mut().filter(|c| band(c.kind)) {
+        if profile_of(&c.path, c.kind).is_some_and(|profile| selected.contains(profile)) {
             c.eligible = false;
-            c.reason = PROFILE_SELECTED.into();
+            c.reason = Reason::WholeProfile;
         }
     }
 }

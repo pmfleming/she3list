@@ -189,6 +189,39 @@ fn an_answer_reaches_networkmanager_and_nobody_else() -> Result<()> {
     )
 }
 
+/// `password` fills the first value of a prompt. An empty one is none, also when a form sends all
+/// of its fields, and what was taken is given to NetworkManager.
+#[test]
+fn a_password_fills_the_value_that_is_empty() -> Result<()> {
+    session(
+        concat!(module_path!(), "::a_password_fills_the_value_that_is_empty"),
+        taking_agents([]),
+        async |session| {
+            let mut peer = session.peer().await?;
+            session.agent(&mut peer).await?;
+            let mut asked = watch(&mut peer).await?;
+            let empty = || Secret::new(String::new());
+            let answered = session.ask(SECURITY, &["psk"], false)?;
+            let prompt = prompt(&mut asked).await?;
+            let blank = SecretProvideParams {
+                password: Some(empty()),
+                values: BTreeMap::from([("psk".into(), empty())]),
+                ..answer(&prompt, false)
+            };
+            let refused = refuse::<ProvideSecret>(&mut peer, &blank).await?;
+            assert_eq!(refused, Refused::Said(NotDelivered::Incomplete));
+            let form = SecretProvideParams {
+                values: blank.values,
+                ..answer(&prompt, false)
+            };
+            let taken = give::<ProvideSecret>(&mut peer, &form).await?;
+            assert_eq!(taken.status, SecretAnswer::Accepted);
+            assert_eq!(psk(&answered.await??).as_deref(), Some(PASSWORD));
+            Ok(())
+        },
+    )
+}
+
 #[test]
 fn a_prompt_that_nobody_answers_is_closed() -> Result<()> {
     session(
