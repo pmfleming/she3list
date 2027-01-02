@@ -124,14 +124,15 @@ not in the database. In memory there is a copy for as long as the keyring is ope
   key cannot be deleted. The daemon writes down no names, so the state has none for it, only the
   kind of device, its icon and its address.
 * **Only a device that is known to have no key can go without the keyring.** In
-  `device-identities.json` the daemon notes beside the opaque key of a device *that* it has an
+  `known-devices.json` the daemon notes beside the opaque key of a device *that* it has an
   account key, or that it has none, and never the key itself. That it has none is known when the
-  keyring was open and had none, or when the device is new here. If there is neither note, as in
-  a file from before there were two, nothing is known, and the device waits for the keyring as
-  if it had a key. It also does if the keyring finds something for it, which most can do while
+  keyring was open and had none, or when the device is new here. A device that was paired with
+  another program is new here too: its opaque key is made when the daemon first sees it, so no
+  keyring has anything for it, and it goes whether the keyring is open, locked or away. A
+  device waits for the keyring all the same if that finds something for it, which most can do while
   they are locked. That a locked one finds nothing is no proof, because some find nothing at all
-  then. If a key could not be saved, the note is again what it was, or "not known" if the
-  keyring may have it all the same. The rule is in one place, `Keyring::forget`.
+  then. If a key could not be saved, the note is again what it was, or stays that there is
+  one if the keyring may have it all the same. The rule is in one place, `Keyring::forget`.
 * **A device can be left without its key:** the key is deleted, and then BlueZ refuses to remove
   the device, or the removal is given up. It is paired as before and works, but for what needs
   the key. `FastPairFeatures::provisioning` says `NotJustPaired` of it, or `NoMetadata` if the
@@ -156,8 +157,13 @@ not in the database. In memory there is a copy for as long as the keyring is ope
   is not cheap to fit to the runtime rules of this workspace. Whoever can listen there is the
   same user, who can ask the keyring as well.
 
-The file `fast-pair-account-keys.json` of earlier versions is neither read nor deleted. A device
-from then has to be paired again to be given a new key.
+What the daemon of the old shell remembered is stranded: this one begins without any device and
+learns from BlueZ which are paired, and `device-identities.json`, `device-policy.json` and
+`fast-pair-account-keys.json` stay where they are, unread and unchanged, with the devices, their
+policies and their keys in them. A key that an old daemon put into the keyring stays there
+untouched too, and a device from then has to be paired again to be given a new one.
+The settings of the daemon as a whole and which adapters were on (`management-policy.json`,
+`runtime-state.json`) are not about remembered devices, and are read as before.
 
 ## What it does
 
@@ -291,8 +297,8 @@ The others are leftovers of our own, each with the job it goes with.
 
 | What | Where | Goes with |
 |---|---|---|
-| The policies, and the state from before the last stop (`management-policy.json`, `device-policy.json`, `runtime-state.json`) | `management.rs`, through `state.rs` | job 12, state into the store |
-| The opaque keys of the devices, what is remembered of them, and which of them have an account key in the keyring or are known to have none (`device-identities.json`) | `identity/persistence.rs`, through `state.rs` | job 12, state into the store |
+| The policies, and the state from before the last stop (`management-policy.json`, `known-device-policies.json`, `runtime-state.json`) | `management.rs`, through `state.rs` | job 12, state into the store |
+| The opaque keys of the devices, what is remembered of them, and which of them have an account key in the keyring or are known to have none (`known-devices.json`) | `identity/persistence.rs`, through `state.rs` | job 12, state into the store |
 | The models that whoever runs the machine trusts (`/etc/bluetooth/fast-pair-models.json`) | `fast_pair/metadata.rs` | stays: a person writes it |
 | The default endpoints in the metadata of PipeWire | `audio.rs` | stays: PipeWire has them so |
 

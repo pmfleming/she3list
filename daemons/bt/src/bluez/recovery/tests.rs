@@ -36,7 +36,7 @@ async fn what_is_learned_at_the_stop_is_saved_or_the_stop_says_why_not() {
         ..Default::default()
     };
     stopped(&config, || {}).await.unwrap();
-    let file = root.path().join("device-identities.json");
+    let file = root.path().join("known-devices.json");
     let saved = std::fs::read_to_string(&file).unwrap_or_default();
     assert!(saved.contains("02:00:00:00:00:A7"), "{saved:?}");
 

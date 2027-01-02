@@ -523,8 +523,10 @@ impl Keyring {
         let (since, mut unsure) = (Instant::now(), false);
         let saved = within(line.create(device_key, &key, &mut unsure)).await;
         if let Err(error) = saved {
-            let note = if unsure { KeyNote::NotKnown } else { before };
-            self.identities.note_key(device_key, note);
+            // If it may have the key all the same, the note stays that it has one.
+            if !unsure {
+                self.identities.note_key(device_key, before);
+            }
             self.look_after_a_failure(&mut line, since).await;
             return Err(error.context("save a key of Fast Pair in the keyring"));
         }

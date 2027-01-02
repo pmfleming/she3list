@@ -20,6 +20,7 @@ does. All others need work that is not done unless a document says so.
 | Rust 1.100 or later. Turso is held at 0.8.4 until 0.9; GPUI and Rust follow upstream through the lock files. Database tests run only on Turso 0.8.4 or later. | 31 Dec 2026 |
 | No tokio in the shell. | 31 Dec 2026 |
 | Nothing is carried over from the old shell's data: no history, no pinned clipboard entries, no application categories or workspaces. The new shell starts empty. | 31 Dec 2026 |
+| The Bluetooth daemon takes over no device that the old one knew. What it remembered of them and their policies stays unread in the old files, and a key that the old daemon put into the keyring stays there untouched. | 2 Jan 2027 |
 | Commits carry no credit for AI tools. | 31 Dec 2026 |
 | No JSON between our own programs: they speak the binary socket, and JSON stays only where another program or format dictates it. The daemons move one by one; `app` is the first. | 1 Jan 2027 |
 

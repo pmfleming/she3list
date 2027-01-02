@@ -26,12 +26,12 @@ const EPHEMERAL_LIMIT: usize = 4096;
 /// What the daemon knows of a device and the keyring.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum KeyNote {
-    /// The keyring has an account key of it.
+    /// The keyring has an account key of it, or may have one that it took without a word. Also
+    /// if nothing was noted.
     HasOne,
     /// It has none: the keyring was open and had none, or the device is new and had no time to
     /// get one.
     HasNone,
-    NotKnown,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
@@ -72,7 +72,7 @@ struct RegistryFile {
     /// key itself nothing is here.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     with_account_key: BTreeSet<String>,
-    /// Those that have none. Of a remembered device that is in neither, nothing is known.
+    /// Those that have none.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     without_account_key: BTreeSet<String>,
     /// Those that BlueZ said are removed, and that are still remembered because of their key. Not
@@ -90,7 +90,8 @@ pub struct DeviceIdentityRegistry {
 
 impl DeviceIdentityRegistry {
     pub fn configured(config: &Config) -> Result<Arc<Self>> {
-        Self::load(config.state_file("device-identities.json")?)
+        // The daemon before this one had `device-identities.json`. That stays as it is, unread.
+        Self::load(config.state_file("known-devices.json")?)
     }
 
     #[cfg(test)]
@@ -331,15 +332,14 @@ struct Missing<'a> {
 
 impl RegistryFile {
     fn key_note(&self, device_key: &str) -> KeyNote {
-        if self.with_account_key.contains(device_key) {
-            return KeyNote::HasOne;
-        }
         // One that is not remembered got its opaque key from this daemon.
-        let old = self.devices.values().any(|it| it == device_key);
-        if old && !self.without_account_key.contains(device_key) {
-            return KeyNote::NotKnown;
+        let remembered = self.devices.values().any(|it| it == device_key);
+        let without = !remembered || self.without_account_key.contains(device_key);
+        if without && !self.with_account_key.contains(device_key) {
+            KeyNote::HasNone
+        } else {
+            KeyNote::HasOne
         }
-        KeyNote::HasNone
     }
 
     /// The remembered devices that are not `there`, although their adapter is.
@@ -604,10 +604,9 @@ mod tests {
         assert_ne!(registry.device_key("hci0", address), key);
     }
 
-    /// An earlier version wrote down whose keys it still had to delete. That is passed over, and
-    /// goes when the file is written again.
+    /// Whatever else is in the file is passed over, and goes when it is written again.
     #[test]
-    fn a_file_with_keys_that_are_owed_is_still_read() {
+    fn the_notes_about_keys_are_known_to_the_next_daemon() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("identities.json");
         let before = r#"{"version":1,"adapters":{"hci0":"00:11:22:33:44:55"},
@@ -617,7 +616,8 @@ mod tests {
         let registry = DeviceIdentityRegistry::load(path.clone()).unwrap();
         let address = "AA:BB:CC:DD:EE:FF".parse().unwrap();
         assert_eq!(registry.device_key("hci0", address), "device-lantern");
-        assert_eq!(registry.key_note("device-lantern"), KeyNote::NotKnown);
+        // Without a note it may have one.
+        assert_eq!(registry.key_note("device-lantern"), KeyNote::HasOne);
         registry.note_key("device-lantern", KeyNote::HasOne);
         registry.keep("device-lantern").unwrap();
         let now = fs::read_to_string(&path).unwrap();

@@ -52,7 +52,7 @@ async fn removed_during_a_snapshot() {
     let after = removal.await.unwrap().unwrap().unwrap();
     assert!(after.devices.iter().all(|it| it.key != lantern));
     backend.identities.flush().await.unwrap();
-    let known = std::fs::read_to_string(state.path().join("device-identities.json")).unwrap();
+    let known = std::fs::read_to_string(state.path().join("known-devices.json")).unwrap();
     assert!(!known.contains("02:00:00:00:00:01"), "{known}");
 }
 

@@ -534,7 +534,7 @@ async fn a_device_is_remembered_from_the_moment_it_is_paired() {
     let keyboard = server.interface::<_, bluez::Device>(path).await.unwrap();
     let paired = keyboard.get().await;
     paired.is_paired_from_there(keyboard.signal_emitter()).await;
-    let known = story.home.join("state/device-identities.json");
+    let known = story.home.join("state/known-devices.json");
     until("it is on the disk", async || {
         let known = std::fs::read_to_string(&known).unwrap_or_default();
         known.contains("02:00:00:00:00:02")

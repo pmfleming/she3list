@@ -142,7 +142,8 @@ impl ManagementStore {
         Self::load(
             Some(config.state_file("management-policy.json")?),
             Some(config.state_file("runtime-state.json")?),
-            Some(config.state_file("device-policy.json")?),
+            // By the same keys as the devices, so it is another file than the old daemon had.
+            Some(config.state_file("known-device-policies.json")?),
         )
     }
 
@@ -662,7 +663,7 @@ mod tests {
     #[test]
     fn each_setting_of_a_device_is_saved_and_can_be_taken_back() {
         let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("device-policy.json");
+        let path = directory.path().join("known-device-policies.json");
         let load = || ManagementStore::load(None, None, Some(path.clone())).unwrap();
         let mut store = load();
         let defaults = store.device_policy("peer");
@@ -689,7 +690,7 @@ mod tests {
     #[test]
     fn a_setting_that_is_not_saved_is_not_made() {
         let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("device-policy.json");
+        let path = directory.path().join("known-device-policies.json");
         let mut store = ManagementStore::load(None, None, Some(path.clone())).unwrap();
         let defaults = store.device_policy("peer");
         let power = |on| DevicePolicyChange {
@@ -795,7 +796,7 @@ mod tests {
             r#"{"version":1,"launch_state":"disable","trust_after_pair":false}"#,
         );
         let devices = file(
-            "device-policy.json",
+            "known-device-policies.json",
             r#"{"version":1,"devices":{"peer":{"trust_after_pair":false,"audio_route_on_connect":"switch"}}}"#,
         );
         let store = ManagementStore::load(policy, None, devices).unwrap();
@@ -810,7 +811,7 @@ mod tests {
             ..Default::default()
         };
         store.update_device_policy("other", &off).unwrap();
-        let left = std::fs::read_to_string(directory.path().join("device-policy.json"));
+        let left = std::fs::read_to_string(directory.path().join("known-device-policies.json"));
         assert!(!left.unwrap().contains("trust"));
         let unknown = file("other.json", r#"{"version":1,"launch_state":"sometimes"}"#);
         assert!(ManagementStore::load(unknown, None, None).is_err());

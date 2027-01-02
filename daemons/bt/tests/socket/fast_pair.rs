@@ -289,7 +289,7 @@ async fn without_a_keyring_only_a_device_without_a_key_can_go() {
     store.put(&[SCHEMA, ("device", &lantern)], &[4; 16]);
     let keyring = store.serve(story.bus.builder()).await;
     story.until_state(|it| it.keyring == Keyring::Open).await;
-    let known = story.home.join("state/device-identities.json");
+    let known = story.home.join("state/known-devices.json");
     until("it is on the disk", async || {
         let known = std::fs::read_to_string(&known).unwrap_or_default();
         known.contains("with_account_key")
@@ -408,7 +408,7 @@ impl Story {
     }
 
     fn knows_on_the_disk(&self, text: &str) -> bool {
-        let known = self.home.join("state/device-identities.json");
+        let known = self.home.join("state/known-devices.json");
         std::fs::read_to_string(known)
             .unwrap_or_default()
             .contains(text)
@@ -441,56 +441,113 @@ async fn a_slow_keyring_is_told_as_one_that_is_away() {
     assert!(store.secrets("device", &lantern).is_empty());
 }
 
-/// That a device has no key is known from an open keyring, and not because nothing was ever
-/// noted. Until then it waits like one that has a key.
+/// That a device has no key is known from an open keyring. That a locked one finds nothing is no
+/// proof: some find nothing at all then.
 #[tokio::test]
-async fn a_device_of_which_nothing_is_known_waits_for_the_keyring() {
+async fn a_locked_keyring_that_finds_nothing_proves_nothing() {
     let mut story = Story::begins().await;
     let (lantern, bell) = (story.device(LANTERN).await, story.device(BELL).await);
-    until("they are on the disk", async || {
-        story.knows_on_the_disk(&lantern) && story.knows_on_the_disk(&bell)
-    })
-    .await;
-    // What a daemon from before this was known has left.
-    let known = story.home.join("state/device-identities.json");
-    let devices = r#"{
-        "version": 1,
-        "adapters": { "hci0": "02:00:00:00:00:A0", "hci1": "02:00:00:00:00:A1" },
-        "devices": {
-            "02:00:00:00:00:A0:02:00:00:00:00:01": "LANTERN",
-            "02:00:00:00:00:A1:02:00:00:00:00:04": "BELL"
-        }
-    }"#;
-    let devices = devices.replace("LANTERN", &lantern).replace("BELL", &bell);
-    story.daemon.0.kill().unwrap();
-    story.daemon.0.wait().unwrap();
-    std::fs::write(&known, devices).unwrap();
-    story.begins_again().await;
-    assert_eq!(story.device(LANTERN).await, lantern);
-    let failed = |why| Stage::Failed(Fault::Said(why));
-    for key in [&lantern, &bell] {
-        let refused = ends(&mut story.caller, key, DeviceOperation::Remove).await;
-        assert_eq!(refused.stage, failed(Trouble::KeyringAway));
-    }
-    // It is locked, and finds nothing then.
     let store = Store::default();
     store.put(&[SCHEMA, ("device", &lantern)], &[4; 16]);
-    (store.kept().locked, store.kept().blind) = (true, true);
     let keyring = store.serve(story.bus.builder()).await;
-    story.until_state(|it| it.keyring == Keyring::Locked).await;
-    for key in [&lantern, &bell] {
-        let refused = ends(&mut story.caller, key, DeviceOperation::Remove).await;
-        assert_eq!(refused.stage, failed(Trouble::KeyringLocked));
-    }
-    // It was open once. Since then it is known, whatever the keyring does.
-    store.lock(&keyring, false).await;
     story.until_state(|it| it.keyring == Keyring::Open).await;
+    store.kept().blind = true;
     store.lock(&keyring, true).await;
     story.until_state(|it| it.keyring == Keyring::Locked).await;
     let refused = ends(&mut story.caller, &lantern, DeviceOperation::Remove).await;
-    assert_eq!(refused.stage, failed(Trouble::KeyringLocked));
+    let locked = Stage::Failed(Fault::Said(Trouble::KeyringLocked));
+    assert_eq!(refused.stage, locked);
     let removed = ends(&mut story.caller, &bell, DeviceOperation::Remove).await;
     assert_eq!(removed.stage, Stage::Completed);
+}
+
+/// What the old daemon remembered is stranded: this one reads none of it and changes none of it.
+/// Its files are in the same folder.
+#[tokio::test]
+async fn nothing_is_taken_over_from_the_old_daemon() {
+    let mut story = Story::begins().await;
+    story.stops();
+    let state = story.home.join("state");
+    // It may not have written anything yet.
+    let _ = std::fs::remove_dir_all(&state);
+    std::fs::create_dir(&state).unwrap();
+    let old = [
+        (
+            "device-identities.json",
+            r#"{"version":1,
+                "adapters":{"hci0":"02:00:00:00:00:A0"},
+                "devices":{"02:00:00:00:00:A0:02:00:00:00:00:01":"device-old-lantern",
+                           "02:00:00:00:00:A0:02:00:00:00:00:07":"device-old-gone"}}"#,
+        ),
+        (
+            "device-policy.json",
+            r#"{"version":1,"devices":{"device-old-lantern":{"reconnect_on_resume":false}}}"#,
+        ),
+    ];
+    for (name, text) in old {
+        std::fs::write(state.join(name), text).unwrap();
+    }
+    let store = Store::default();
+    store.put(&[SCHEMA, ("device", "device-old-lantern")], &[4; 16]);
+    let _keyring = store.serve(story.bus.builder()).await;
+    story.begins_again().await;
+    let now = story.until_state(|it| it.keyring == Keyring::Open).await;
+    // It has learned from BlueZ which devices there are, and knows of no other one.
+    assert!(now.left_over.is_empty(), "{:?}", now.left_over);
+    let lantern = device(&now, LANTERN);
+    assert!(lantern.state.paired && lantern.policy.reconnect_on_resume);
+    assert_ne!(lantern.key, "device-old-lantern");
+    story.has_a_policy(&lantern.key).await;
+    until("it is on the disk", async || {
+        story.knows_on_the_disk(&lantern.key)
+    })
+    .await;
+    let removed = ends(&mut story.caller, &lantern.key, DeviceOperation::Remove).await;
+    assert_eq!(removed.stage, Stage::Completed);
+    // The address of one that only the old daemon knew.
+    assert!(!story.knows_on_the_disk("02:00:00:00:00:07"));
+    for (name, text) in old {
+        assert_eq!(std::fs::read_to_string(state.join(name)).unwrap(), text);
+    }
+    assert_eq!(store.secrets("device", "device-old-lantern").len(), 1);
+}
+
+/// Somebody has paired it with another program, and the daemon sees it for the first time. It
+/// gets an opaque key that is new, and no keyring can have anything for that. So it has no account
+/// key, and that is known without asking.
+#[tokio::test]
+async fn a_device_that_is_met_for_the_first_time_can_go_whatever_the_keyring_does() {
+    let mut story = Story::begins().await;
+    let lantern = story.device(LANTERN).await;
+    let removed = ends(&mut story.caller, &lantern, DeviceOperation::Remove).await;
+    assert_eq!(removed.stage, Stage::Completed, "no keyring at all");
+    let store = Store::default();
+    for (seen, set) in [
+        (Keyring::Away, [true, false, false]),
+        (Keyring::Locked, [false, true, false]),
+        (Keyring::Locked, [false, true, true]),
+        (Keyring::Open, [false, false, false]),
+    ] {
+        {
+            let mut kept = store.kept();
+            [kept.silent, kept.locked, kept.blind] = set;
+        }
+        let keyring = store.serve(story.bus.builder()).await;
+        story.until_state(|it| it.keyring == seen).await;
+        bluez::lantern_comes(&story.bluez, &story.radio).await;
+        let there = |it: &Snapshot| {
+            it.devices
+                .iter()
+                .any(|it| it.identity.address.ends_with(":01"))
+        };
+        story.until_state(there).await;
+        let lantern = story.device(LANTERN).await;
+        let removed = ends(&mut story.caller, &lantern, DeviceOperation::Remove).await;
+        assert_eq!(removed.stage, Stage::Completed, "{seen:?} {set:?}");
+        keyring.close().await.unwrap();
+        story.until_state(|it| it.keyring == Keyring::Away).await;
+    }
+    assert_eq!((store.done("Unlock"), store.done("Prompt")), (0, 0));
 }
 
 /// The key goes with its device, whoever removes that: at once, or as soon as the keyring is
@@ -579,7 +636,7 @@ impl Story {
     }
 
     fn keeps_a_policy_of(&self, device: &str) -> bool {
-        let policies = self.home.join("state/device-policy.json");
+        let policies = self.home.join("state/known-device-policies.json");
         let policies = std::fs::read_to_string(policies).unwrap_or_default();
         policies.contains(device)
     }
