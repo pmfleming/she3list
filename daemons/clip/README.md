@@ -195,6 +195,11 @@ file copy/cut, thumbnails, favorites, bulk delete, inline edits, screenshots,
 annotation cancellation, image-as-file, safe URL/file opening and confirmed wipe.
 A committed edit with failed external publication is reported as partial success.
 
+Pictures are annotated with `satty`, or with the command in `CLIP_DAEMON_IMAGE_EDITOR_COMMAND`:
+one argument on each line, the program first, `{input}` and `{output}` on lines of their own. No
+shell reads it, and no line is empty. With a value that is not like this the
+daemon keeps to `satty`, and a warning in its log says which line is wrong.
+
 The package includes `share/yazi/plugins/yank-to-clip-daemon.yazi/main.lua`.
 Its `setup()` handler mirrors Yazi copy/cut selections through
 `clip-daemon publish-files` of the same package. Package tests
@@ -211,7 +216,7 @@ The daemon listens on `$XDG_RUNTIME_DIR/clip-daemon.sock` and speaks the frames 
 
 Both ends are the same build. Another one is turned away at the opening, before anything is asked. The daemon does not start by being called, also not over D-Bus: who finds nobody there is told so. `graphical-session.target` starts `clip-daemon.service`, and nothing else does, apart from a person and the restart after an update.
 
-When a connection ends, its watches, searches, paste sessions and edits end, its challenge to wipe is void, and its unfinished operations are cancelled: a screenshot that the person is choosing, an editor that is open. What is being written at that moment is written. To stop watching an operation does not end it; `CancelOperation` does, for the connection that began it. After a call without an answer nobody knows what became of it, and nothing is ever published, pasted or deleted again by itself.
+When a connection ends, its watches, searches, paste sessions and edits end, its challenge to wipe is void, and its unfinished operations are cancelled: a screenshot that the person is choosing, an editor that is open. What is being written at that moment is written, also when it is the daemon that ends: it takes no more calls, gives those it has 20 seconds, a search or a wait for a paste 3, and closes the history after them. To stop watching an operation does not end it; `CancelOperation` does, for the connection that began it. After a call without an answer nobody knows what became of it, and nothing is ever published, pasted or deleted again by itself.
 
 | Stream | Its state |
 |---|---|
