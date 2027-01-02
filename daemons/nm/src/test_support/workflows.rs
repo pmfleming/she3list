@@ -47,6 +47,7 @@ enum No {
     #[zbus(error)]
     ZBus(zbus::Error),
     ConnectionNotActive(String),
+    PermissionDenied(String),
     #[zbus(name = "Device.NotAllowed")]
     NotAllowed(String),
     #[zbus(name = "Device.Failed")]
@@ -82,6 +83,10 @@ pub(crate) struct State {
     pub(crate) has_just_scanned: bool,
     /// A connection ends by itself in the moment before it is asked to.
     pub(crate) ends_by_itself: bool,
+    /// The same as soon as somebody has seen that it is connected.
+    pub(crate) ends_once_seen: bool,
+    /// This user may not end a connection.
+    pub(crate) keeps_connections: bool,
     last_scan: i64,
     /// The connection leads to a sign-in page instead of the internet.
     pub(crate) captive: bool,
@@ -144,11 +149,14 @@ impl State {
         Ok(())
     }
 
-    fn active_state(&self) -> u32 {
+    fn active_state(&mut self) -> u32 {
         match self.current {
             Some(Outcome::Connected) => 2,
             Some(Outcome::CancelOnSuccess) => {
                 self.cancellation.store(true, Ordering::Release);
+                if self.ends_once_seen {
+                    (self.current, self.ends_by_itself) = (None, true);
+                }
                 2
             }
             Some(Outcome::CancelBeforeWait | Outcome::AwaitingSecrets) => 1,
@@ -241,6 +249,8 @@ impl FakeNm {
             unavailable: false,
             has_just_scanned: false,
             ends_by_itself: false,
+            ends_once_seen: false,
+            keeps_connections: false,
             last_scan: -1,
             captive: false,
             signed_in: false,
@@ -478,6 +488,9 @@ impl Manager {
                 return Err(No::ConnectionNotActive(
                     "The connection was not active.".into(),
                 ));
+            }
+            if state.keeps_connections {
+                return Err(No::PermissionDenied("not for this user".into()));
             }
             state.deactivated.push(active.to_string());
             if active.as_str() == ACTIVE2 {

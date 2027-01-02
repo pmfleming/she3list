@@ -47,13 +47,12 @@ fn run(nm: &crate::nm::Nm, operation: &Operation<Arc<HotspotProgress>>, request:
         End::Done(result) => HotspotProgress::Started(Box::new(result)),
         End::TooLate(result) => {
             // A late success must not leave a cancelled hotspot broadcasting.
-            let stopped = Application::new(nm).stop_hotspot();
             tracing::info!(
                 request_id = operation.id(),
                 ssid = result.hotspot.ssid.as_deref().unwrap_or("unknown"),
-                stopped = stopped.is_ok(),
-                "stopped hotspot that activated after cancellation"
+                "giving up a hotspot that activated after cancellation"
             );
+            nm.give_up_hotspot(&result.hotspot);
             HotspotProgress::Cancelled
         }
         End::Cancelled => HotspotProgress::Cancelled,
@@ -64,6 +63,8 @@ fn run(nm: &crate::nm::Nm, operation: &Operation<Arc<HotspotProgress>>, request:
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
+
+    use std::io::{Read as _, Seek as _};
 
     use nm_api::events::HotspotProgress;
     use nm_api::params::HotspotStartParams;
@@ -90,6 +91,73 @@ mod tests {
                 let state = fake.state.lock().unwrap();
                 assert_eq!(state.deactivated, [ACTIVE]);
                 assert_eq!(state.deleted, 1);
+                Ok(())
+            },
+        )
+    }
+
+    /// Nobody is told any more what is left of it, so the journal is. What the hotspot was called
+    /// and where its profile is are known from its start, also when it has ended by itself.
+    #[test]
+    fn a_hotspot_that_came_too_late_leaves_nothing_or_a_warning() -> anyhow::Result<()> {
+        use crate::test_support::workflows::{FakeNm, Outcome, isolated};
+        isolated(
+            concat!(
+                module_path!(),
+                "::a_hotspot_that_came_too_late_leaves_nothing_or_a_warning"
+            ),
+            || {
+                let mut wrong = Vec::new();
+                for (ends, keeps_connection, keeps_profile) in [
+                    (false, false, false),
+                    (false, false, true),
+                    (false, true, false),
+                    (true, false, false),
+                    (true, false, true),
+                ] {
+                    let fake = FakeNm::new([Outcome::CancelOnSuccess], false)?;
+                    {
+                        let mut state = fake.state.lock().unwrap();
+                        state.ends_once_seen = ends;
+                        state.keeps_connections = keeps_connection;
+                        state.keeps_profiles = keeps_profile;
+                    }
+                    let request = super::hotspot_request(HotspotStartParams {
+                        ssid: Some("Test".into()),
+                        passphrase: Some(Secret::new("synthetic-passphrase".into())),
+                        ..Default::default()
+                    });
+                    let (operation, told) = fake.operation(Arc::new(HotspotProgress::Preparing))?;
+                    let mut file = tempfile::tempfile()?;
+                    let journal = tracing_subscriber::fmt()
+                        .with_ansi(false)
+                        .with_max_level(tracing::Level::TRACE)
+                        .with_writer(Arc::new(file.try_clone()?))
+                        .finish();
+                    tracing::subscriber::with_default(journal, || {
+                        super::run(&fake.nm, &operation, &request);
+                    });
+                    assert!(matches!(**told.borrow(), HotspotProgress::Cancelled));
+                    let mut log = String::new();
+                    file.rewind()?;
+                    file.read_to_string(&mut log)?;
+                    assert!(!log.contains("synthetic-passphrase"), "{log}");
+                    let warns = log
+                        .lines()
+                        .any(|line| line.contains(" WARN ") && line.contains("not for this user"));
+                    let did = (fake.state.lock().unwrap().deleted, warns);
+                    let right = (
+                        usize::from(!keeps_profile),
+                        keeps_connection || keeps_profile,
+                    );
+                    if did != right {
+                        wrong.push(format!(
+                            "ends by itself: {ends}, connection kept: {keeps_connection}, \
+                             profile kept: {keeps_profile}: {did:?} instead of {right:?}"
+                        ));
+                    }
+                }
+                assert!(wrong.is_empty(), "{wrong:#?}");
                 Ok(())
             },
         )

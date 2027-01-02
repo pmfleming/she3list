@@ -93,7 +93,7 @@ To import the files of OpenVPN and WireGuard is not implemented; make profiles w
 
 The profile is volatile, with IPv4 `shared` and IPv6 `ignore`, so the passphrase never reaches the files of NetworkManager. The end `Started` has the passphrase and a code for other devices to join, and goes only to the connection that began it. NetworkManager does not give the secret of a running profile back, so `hotspot.status` has neither: the daemon does not invent them.
 
-When it is cancelled or fails, the profile is deactivated and deleted, and a hotspot that came up at the same moment is stopped: a cancelled start never leaves a radio sending.
+When it is cancelled or fails, the profile is deactivated and deleted, and a hotspot that came up at the same moment is stopped: a cancelled start never leaves a radio sending by itself. Whoever cancelled hears nothing more of it, so when NetworkManager does not let the connection or the profile go, the journal has a warning.
 
 `hotspot.stop` ends the hotspot and takes its profile away, with the passphrase in it. When the profile is still there because NetworkManager did not let it go, that is refused with the reason, and not told as `Stopped` or `Noop`. It says `Noop` when there was no hotspot, or when it had ended by itself. Only a hotspot of the daemon loses its profile: `hotspot.start` makes every one volatile, and NetworkManager takes that mark away when somebody saves the profile. A hotspot that a person saved is ended and stays saved, and the answer is `Stopped` as well. What is no hotspot by its own profile is left alone, whatever the device was a moment before.
 

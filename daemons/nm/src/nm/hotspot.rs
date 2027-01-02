@@ -386,13 +386,30 @@ impl Nm {
         }
     }
 
-    /// Best-effort cleanup after a cancelled or failed hotspot activation.
+    /// Takes back a hotspot that `start_hotspot` has started. It asks nobody which one is active:
+    /// this one can have ended by itself, and its profile is still there.
+    pub(crate) fn give_up_hotspot(&self, hotspot: &HotspotStatus) {
+        let path = |path: &Option<String>| {
+            let path = path.as_deref()?;
+            OwnedObjectPath::try_from(path).ok()
+        };
+        if let (Some(profile), Some(active)) = (
+            path(&hotspot.profile_path),
+            path(&hotspot.active_connection),
+        ) {
+            self.roll_back_hotspot(&profile, &active);
+        }
+    }
+
+    /// Best-effort cleanup after a cancelled or failed hotspot activation. Whoever asked for it
+    /// hears nothing of this, so the journal does.
     fn roll_back_hotspot(&self, profile_path: &OwnedObjectPath, active_path: &OwnedObjectPath) {
-        if let Err(error) = self
-            .root_proxy()
-            .call::<_, _, ()>("DeactivateConnection", &(active_path,))
-        {
-            tracing::debug!(%error, "hotspot activation was already inactive during rollback");
+        if let Err(error) = self.deactivate(active_path) {
+            tracing::warn!(
+                active = %active_path,
+                %error,
+                "a hotspot that was given up could not be ended"
+            );
         }
         // Volatile profiles usually disappear on deactivation; delete explicitly so
         // a generated passphrase can never survive a partial start.
@@ -400,7 +417,7 @@ impl Nm {
             tracing::warn!(
                 profile = %profile_path,
                 error = %crate::error::err_chain(&error),
-                "the profile of a hotspot that did not start is still there"
+                "the profile of a hotspot that was given up could not be taken away"
             );
         }
     }
