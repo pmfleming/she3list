@@ -2,20 +2,28 @@
 //! the connection as its standard input, as systemd hands it over. They run with the made-up
 //! configuration of a fixture, and root's own sockets are never touched.
 use crate::common::Fixture;
-use shelllist_daemon_core::{BlockingCaller, api::Daemon, blocking_caller::NoAnswer, socket};
+use shelllist_daemon_core::{
+    BlockingCaller,
+    api::{Call as _, Daemon},
+    blocking_caller::NoAnswer,
+    socket,
+};
 use std::{
     io::{Read, Write},
-    os::{fd::OwnedFd, unix::net::UnixStream},
-    process::{Child, Stdio},
+    os::{
+        fd::OwnedFd,
+        unix::{fs::PermissionsExt as _, net::UnixStream},
+    },
+    process::{Child, Command, Stdio},
     time::{Duration, Instant},
 };
 use update_api::{
     UpdateActions, UpdateObservations, UpdatePolicy,
     actions::Begin,
-    building::BuildSettings,
+    building::{BuildSettings, Power, PowerWarning},
     observations::Builds,
     params::Action,
-    policy::SetBuilds,
+    policy::{Set, SetBuilds},
     refusals::{NotSaved, NotStarted},
 };
 
@@ -34,6 +42,7 @@ fn start(f: &Fixture, program: &[&str]) -> (UnixStream, Child) {
     command.args(more);
     command.stdin(Stdio::from(OwnedFd::from(theirs.try_clone().unwrap())));
     command.stdout(Stdio::from(OwnedFd::from(theirs)));
+    command.stderr(Stdio::piped());
     (ours, command.spawn().unwrap())
 }
 
@@ -115,14 +124,16 @@ async fn somebody_else_begins_nothing_decides_nothing_and_may_read() {
 
     let (stream, child) = start(&f, POLICY);
     let mut root = over(UpdatePolicy, stream);
-    let refused = root.call::<SetBuilds>(&CHOSEN, PATIENCE).unwrap_err();
-    assert!(
-        matches!(
-            refused,
-            NoAnswer::Refused(socket::Refused::Said(NotSaved::NotYours))
-        ),
-        "{refused}"
-    );
+    let not_yours = |refused| {
+        let NoAnswer::Refused(socket::Refused::Said(why)) = refused else {
+            panic!("{refused}");
+        };
+        assert_eq!(why, NotSaved::NotYours);
+    };
+    not_yours(root.call::<SetBuilds>(&CHOSEN, PATIENCE).unwrap_err());
+    // Whoever it is hears nothing about the packages either: this one is not configured.
+    not_yours(root.call::<Set>(&Set::example(), PATIENCE).unwrap_err());
+    assert!(!f.config.packages_directory().join("policy.json").exists());
     drop(root);
     ends(child);
 
@@ -131,6 +142,101 @@ async fn somebody_else_begins_nothing_decides_nothing_and_may_read() {
     assert_eq!(root.call::<Builds>(&(), PATIENCE).unwrap(), None);
     drop(root);
     ends(child);
+}
+
+/// The programs as they are installed, and not the played worker with a made-up configuration:
+/// whoever starts one of them without being root gets nothing from it, and it takes nothing
+/// from the connection.
+#[test]
+fn the_installed_programs_answer_nobody_when_they_are_not_root() {
+    if nix::unistd::geteuid().is_root() {
+        return;
+    }
+    let worker = env!("CARGO_BIN_EXE_update-worker");
+    let reader = env!("CARGO_BIN_EXE_update-observation-reader");
+    for (program, args, opening, why) in [
+        (
+            worker,
+            &["action-service"][..],
+            UpdateActions::OPENING,
+            "updates require root",
+        ),
+        (
+            worker,
+            &["policy-service"],
+            UpdatePolicy::OPENING,
+            "updates require root",
+        ),
+        (
+            reader,
+            &[],
+            UpdateObservations::OPENING,
+            "requires system ownership",
+        ),
+    ] {
+        let (mut ours, theirs) = UnixStream::pair().unwrap();
+        ours.write_all(&opening.encode()).unwrap();
+        let child = Command::new(program)
+            .args(args)
+            .env_clear()
+            .stdin(Stdio::from(OwnedFd::from(theirs.try_clone().unwrap())))
+            .stdout(Stdio::from(OwnedFd::from(theirs)))
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let ended = child.wait_with_output().unwrap();
+        assert_eq!(ended.status.code(), Some(1), "{args:?}");
+        let said = String::from_utf8_lossy(&ended.stderr);
+        assert!(said.contains(why), "{args:?}: {said}");
+        ours.set_read_timeout(Some(PATIENCE)).unwrap();
+        let mut answer = Vec::new();
+        // With what was not read yet the end can be an error too.
+        let _ = ours.read_to_end(&mut answer);
+        assert!(answer.is_empty(), "{args:?}: {answer:?}");
+    }
+}
+
+/// Where the ledger cannot be read nobody knows that the person builds on battery. Then they
+/// are warned as if they did not, and the journal says why.
+#[tokio::test]
+async fn a_choice_that_cannot_be_read_is_taken_for_no_and_the_journal_says_so() {
+    let f = super::update::approved().await;
+    f.effect("systemctl", "systemctl");
+    f.mark("on-battery");
+    let press = Action::Update {
+        plan: super::update::plan(&f),
+        warning: PowerWarning::NotShown,
+    };
+    update_worker::building::choose(&f.config, CHOSEN).unwrap();
+    let asked = |f: &Fixture| {
+        let (stream, mut child) = start(f, ACTIONS);
+        let mut root = over(UpdateActions, stream);
+        let answer = root.call::<Begin>(&press, PATIENCE);
+        drop(root);
+        let mut journal = String::new();
+        let mut said = child.stderr.take().unwrap();
+        said.read_to_string(&mut journal).unwrap();
+        ends(child);
+        (answer, journal)
+    };
+    let (answer, journal) = asked(&f);
+    answer.unwrap();
+    assert!(!journal.contains("cannot be read"), "{journal}");
+
+    // Everybody could write this file, so nobody believes it.
+    let ledger = f.config.state_directory.join("updates-turso-v1.db");
+    std::fs::set_permissions(&ledger, std::fs::Permissions::from_mode(0o666)).unwrap();
+    let calls = f.calls().len();
+    let (answer, journal) = asked(&f);
+    let NoAnswer::Refused(socket::Refused::Said(why)) = answer.unwrap_err() else {
+        panic!("it was not refused in words");
+    };
+    let power = Power::Battery;
+    assert_eq!(why, NotStarted::NotOnMains { power });
+    assert_eq!(f.calls().len(), calls, "something was started");
+    for part in ["whether to build on battery cannot be read", "Untrusted"] {
+        assert!(journal.contains(part), "{journal}");
+    }
 }
 
 /// A place of one of root's sockets is not held by who says nothing: when its time is over the

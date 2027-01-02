@@ -31,7 +31,7 @@ fn revision(c: char) -> String {
 /// A configuration with one remote input and one local project, approved by a
 /// rebuild that recorded its deployed lock, with a newer nixpkgs observed four
 /// days ago and so past the three-day waiting period.
-async fn approved() -> Fixture {
+pub(super) async fn approved() -> Fixture {
     let f = Fixture::system().await;
     f.mark("switch-now");
     let lock = json!({"version":7,"root":"root","nodes":{
@@ -75,7 +75,7 @@ async fn approved() -> Fixture {
     f
 }
 
-fn plan(f: &Fixture) -> String {
+pub(super) fn plan(f: &Fixture) -> String {
     let set = pending::compute(&f.config, now(), None);
     assert_eq!(set.items.len(), 1, "{set:?}");
     assert_eq!(set.items[0].behind_days, Some(40));
