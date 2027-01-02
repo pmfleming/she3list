@@ -3,11 +3,13 @@ use super::{
     config::{ActivityConfig, WeatherConfig},
     locations::{home_place, same_place},
     model::{WeatherState, clock_at},
+    refusal::place_is_right,
 };
 use crate::location_place::{Place, Validate};
 use anyhow::{Context, Result, ensure};
-use bar_api::activity::location::Location;
+use bar_api::activity::location::{Location, NotSaved};
 use serde::{Deserialize, Serialize};
+use shelllist_daemon_tokio::frames::say;
 use std::collections::HashSet;
 
 pub(crate) const HOME: &str = "weather:home";
@@ -131,11 +133,11 @@ impl Catalog {
         Ok(())
     }
     pub fn add(&self, place: Place, revision: u64) -> Result<(Self, String)> {
-        ensure!(
-            revision == self.revision,
-            "City list changed; refresh before saving"
-        );
-        place.validate()?;
+        if revision != self.revision {
+            let sentence = "City list changed; refresh before saving";
+            return Err(say(NotSaved::Changed, sentence));
+        }
+        place_is_right(&place)?;
         if let Some(existing) = self
             .cities
             .iter()
@@ -143,10 +145,10 @@ impl Catalog {
         {
             return Ok((self.clone(), existing.id.clone()));
         }
-        ensure!(
-            self.cities.len() < 32,
-            "At most 32 saved cities (including Home) are supported"
-        );
+        if self.cities.len() >= 32 {
+            let sentence = "At most 32 saved cities (including Home) are supported";
+            return Err(say(NotSaved::Full, sentence));
+        }
         let mut next = self.clone();
         let id = format!("city:{}", next.next_id);
         next.next_id = next.next_id.checked_add(1).context("city ID exhausted")?;
@@ -164,18 +166,17 @@ impl Catalog {
         Ok((next, id))
     }
     pub fn remove(&self, id: &str, revision: u64) -> Result<Self> {
-        ensure!(
-            id != HOME && id != "current-location",
-            "Home and Current location cannot be removed"
-        );
-        ensure!(
-            revision == self.revision,
-            "City list changed; refresh before removing"
-        );
-        ensure!(
-            self.cities.iter().any(|c| c.id == id),
-            "City no longer exists"
-        );
+        if id == HOME || id == "current-location" {
+            let sentence = "Home and Current location cannot be removed";
+            return Err(say(NotSaved::Protected, sentence));
+        }
+        if revision != self.revision {
+            let sentence = "City list changed; refresh before removing";
+            return Err(say(NotSaved::Changed, sentence));
+        }
+        if !self.cities.iter().any(|c| c.id == id) {
+            return Err(say(NotSaved::NotFound, "City no longer exists"));
+        }
         let mut next = self.clone();
         next.cities.retain(|c| c.id != id);
         next.revision = next

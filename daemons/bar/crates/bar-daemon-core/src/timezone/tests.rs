@@ -1,10 +1,12 @@
 use super::{
-    BUS, Cached, LOCATION, Observations, PATH, PublicStatus, Timing, control_request,
+    BUS, Cached, Intent, LOCATION, Observations, PATH, PublicStatus, Timing, control_request,
     monitor_connection, parse_accepted_location, parse_location_status, read_location,
     state_for_timezone,
 };
-use crate::{model::LocationSource, state::StateStore};
+use crate::{activity::refusal::refused, model::LocationSource, state::StateStore};
+use bar_api::activity::location::{ControlRequest, NotLocated, Place};
 use chrono::{DateTime, Utc};
+use shelllist_daemon_core::socket::{Refused, Rule};
 use std::{
     path::Path,
     sync::{
@@ -437,53 +439,56 @@ async fn private_bus_monitor_is_idle_locally_and_recovers_updates_failures_and_o
 }
 
 #[test]
-fn control_methods_name_their_intent_and_keep_older_requests_implicit() {
-    let place = serde_json::json!({"name":"Dublin","country":"Ireland","region":"",
-        "timezone":"Europe/Dublin","latitude":53.35,"longitude":-6.26});
-    let ask = |method: &str, params: serde_json::Value| {
-        use bar_api::activity::Request::{
-            DetectLocation, ResumeLocation, ReturnToAutomaticLocation, SetManualLocation,
-        };
-        let request = match bar_api::activity::Request::decode(method, params) {
-            Ok(
-                SetManualLocation(request)
-                | ReturnToAutomaticLocation(request)
-                | DetectLocation(request)
-                | ResumeLocation(request),
-            ) => request,
-            other => anyhow::bail!("{other:?}"),
-        };
-        control_request(bar_api::activity::Method::parse(method).unwrap(), request)
+fn a_request_names_its_intent_and_an_older_service_gets_what_it_knows() {
+    let request = ControlRequest {
+        request_id: "r".into(),
+        revision: 3,
     };
-    let request = |method: &str, place: serde_json::Value| {
-        ask(
-            method,
-            serde_json::json!({"request_id":"r","revision":3,"place":place}),
-        )
-        .map(|json| serde_json::from_str::<serde_json::Value>(&json).unwrap())
+    let place = bar_api::activity::examples::place();
+    let sent = |intent: &Intent| -> serde_json::Value {
+        serde_json::from_str(&control_request(&request, intent).unwrap()).unwrap()
     };
-    let manual = request("location.setManual", place.clone()).unwrap();
-    assert_eq!(manual["place"]["name"], "Dublin");
-    assert!(manual.get("intent").is_none());
-    let automatic = request("location.returnToAutomatic", serde_json::Value::Null).unwrap();
-    assert!(automatic.get("intent").is_none());
-    for (method, intent) in [("location.detect", "detect"), ("location.resume", "resume")] {
-        assert_eq!(
-            request(method, serde_json::Value::Null).unwrap()["intent"],
-            intent
-        );
-        assert!(request(method, place.clone()).is_err());
+    let expected = serde_json::json!({"request_id":"r","revision":3,"place":place.clone()});
+    assert_eq!(sent(&Intent::Manual(place.clone())), expected);
+    let expected = serde_json::json!({"request_id":"r","revision":3,"place":null});
+    assert_eq!(sent(&Intent::Automatic), expected);
+    for (intent, name) in [(Intent::Detect, "detect"), (Intent::Resume, "resume")] {
+        let mut expected = expected.clone();
+        expected["intent"] = name.into();
+        assert_eq!(sent(&intent), expected);
     }
-    assert!(request("location.setManual", serde_json::Value::Null).is_err());
-    assert!(request("location.unknown", serde_json::Value::Null).is_err());
-    assert!(
-        ask(
-            "location.detect",
-            serde_json::json!({"request_id":"r","revision":3,"intent":"manual"})
-        )
-        .is_err(),
-        "callers cannot name an intent directly"
-    );
+
+    let refused_as = |request: &ControlRequest, intent: &Intent| {
+        let error = control_request(request, intent).unwrap_err();
+        match refused::<NotLocated>(error) {
+            Refused::Invalid { field, rule } => (field.as_str().to_owned(), rule),
+            other => panic!("{other:?}"),
+        }
+    };
+    for (name, rule) in [
+        ("", Rule::Empty),
+        ("a\nb", Rule::Form),
+        (
+            &*"x".repeat(161),
+            Rule::Length {
+                least: 1,
+                most: 160,
+            },
+        ),
+    ] {
+        let request = ControlRequest {
+            request_id: name.into(),
+            revision: 3,
+        };
+        let refused = refused_as(&request, &Intent::Detect);
+        assert_eq!(refused, ("request_id".into(), rule));
+    }
+    let nowhere = Place {
+        latitude: 91.0,
+        ..place
+    };
+    let (field, _) = refused_as(&request, &Intent::Manual(nowhere));
+    assert_eq!(field, "place.latitude");
 }
 
 async fn private_bus(

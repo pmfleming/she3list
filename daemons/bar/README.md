@@ -1,8 +1,8 @@
 # bar-daemon
 
 The session service is split into independently restartable processes. Each has a socket of
-its own and accepts only its own methods and streams. `power-daemon` is on the binary
-socket ([below](#the-sockets)). The others still speak bar-api version 2, lines of JSON, with
+its own and accepts only its own methods and streams. `power-daemon` and
+`activity-daemon` are on the binary socket ([below](#the-sockets)). The others still speak bar-api version 2, lines of JSON, with
 the existing object path and interface; there `bar.snapshot {}` returns that owner's state.
 
 | Executable / user service | Responsibilities | Session bus name |
@@ -11,7 +11,7 @@ the existing object path and interface; there `bar.snapshot {}` returns that own
 | `notification-daemon` | Notification server, history, privacy and toast routing | `org.laufan.BarNotificationDaemon` |
 | `power-daemon` | Battery, profiles, sleep, lid and critical-battery policy | none |
 | `compositor-daemon` | Workspace lifecycle, display policy, geometry and preferences | `org.laufan.BarCompositorDaemon` |
-| `activity-daemon` | Agenda, locations, weather, clocks and timezone | `org.laufan.BarActivityDaemon` |
+| `activity-daemon` | Agenda, locations, weather, clocks and timezone | none of its own |
 
 Each executable supports `daemon`, and those with lines of JSON also `client`. Each owns a
 correspondingly named socket in `XDG_RUNTIME_DIR`. Shelllist connects directly to each owner. Enabling
@@ -154,7 +154,6 @@ JSONL example:
 
 ```json
 {"op":"call","id":"snapshot","method":"bar.snapshot","params":{}}
-{"op":"call","id":"agenda","method":"activity.queryRange","params":{"from_unix_ms":1767225600000,"to_unix_ms":1769904000000}}
 {"op":"subscribe","id":"subscribe","streams":["workspaces.changed","media.changed"]}
 {"op":"call","id":"media","method":"media.operation","params":{"operation":"play-pause"}}
 {"op":"call","id":"media-cycle","method":"media.operation","params":{"operation":"cycle"}}
@@ -193,14 +192,15 @@ selecting it and restarting. See [the recovery runbook and isolated checks](test
 
 ## The sockets
 
-`power-daemon` listens on `$XDG_RUNTIME_DIR/power-daemon.sock` and speaks the frames of the
-framework, see [how both sides behave](../../framework/contracts/socket-connection.md). The
+`power-daemon` and `activity-daemon` listen on a socket of their name in `$XDG_RUNTIME_DIR`, such as
+`power-daemon.sock`, and speak the frames of the framework, see [how both sides behave](../../framework/contracts/socket-connection.md). The
 folder and the socket must be private (`0700`), and a caller must have the same user id. If it
 cannot listen, the daemon ends. A second daemon ends too, before it has touched anything.
 Both ends are the same build, and another one is turned away at the opening. The daemon does not
 start by being called: the target of the session starts it.
 
-`power.snapshot` has the state of all its streams, read at one moment. Every state has a
+`power.snapshot` and `activity.snapshot` have the state of all streams of their daemon, read at one
+moment. Every state has a
 `publication`, an `epoch` and a `revision`: a higher revision of the same epoch is newer, and
 another epoch is another start of the daemon. A watch begins with the whole state. Of the battery
 and of sleep every step is told, and a caller that is too slow hears how many it has missed; of the
@@ -212,7 +212,11 @@ known what became of the battery. After a crash nobody knows, and nothing is don
 
 ## Direct Unix JSONL ingress
 
-What follows is about the four daemons that are not on the binary socket yet.
+A change of the agenda, of the cities or of where the computer is goes on when its caller goes
+away, and the daemon waits for it before it ends. When nobody can say whether it was made, the
+answer is `Unconfirmed`: ask `agenda.receipt` with the name of the change, or `location.status`.
+
+What follows is about the three daemons that are not on the binary socket yet.
 
 The shared listener serves `$XDG_RUNTIME_DIR/bar-daemon.sock`. Runtime directory
 and socket must be private `0700`, canonical and owned by this UID; the framework

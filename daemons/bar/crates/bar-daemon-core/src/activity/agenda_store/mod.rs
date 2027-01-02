@@ -7,9 +7,11 @@ mod receipt;
 #[cfg(test)]
 mod tests;
 
+use super::refusal::Cause;
 use anyhow::{Result, anyhow};
 use database::Database;
 use model::*;
+use shelllist_daemon_core::field_name;
 use std::{path::PathBuf, sync::Arc};
 use tokio::sync::{mpsc, oneshot};
 
@@ -95,9 +97,10 @@ impl Store {
                 let _ = tx.send(operation(db));
             })))
             .await
-            .map_err(|_| anyhow!("agenda worker closed"))?;
+            .map_err(|_| Cause::Unavailable.because("agenda worker closed"))?;
         rx.await.map_err(|_| {
-            anyhow!("agenda worker failed; resolve mutation by receipt after restart")
+            Cause::Unconfirmed
+                .because("agenda worker failed; resolve mutation by receipt after restart")
         })?
     }
     /// Fence accepted provider-content changes; never call for midnight/zone projection.
@@ -110,12 +113,12 @@ impl Store {
             .await
     }
     pub async fn get(&self, id: String) -> Result<Option<Record>> {
-        model::identifier(&id)?;
+        model::identifier(&id, field_name!("id"))?;
         self.call(move |db| futures::executor::block_on(db.get(&id)))
             .await
     }
     pub async fn receipt(&self, request_id: String) -> Result<Option<MutationResult>> {
-        model::identifier(&request_id)?;
+        model::identifier(&request_id, field_name!("request_id"))?;
         self.call(move |db| {
             futures::executor::block_on(db.receipt(&request_id))
                 .map(|r| r.map(|(_, result)| result))
@@ -123,7 +126,7 @@ impl Store {
         .await
     }
     pub async fn create(&self, request_id: String, item: NewItem) -> Result<MutationResult> {
-        model::identifier(&request_id)?;
+        model::identifier(&request_id, field_name!("request_id"))?;
         model::validate_new(&item)?;
         self.call(move |db| {
             futures::executor::block_on(db.mutate(database::Mutation::Create { request_id, item }))
@@ -137,8 +140,8 @@ impl Store {
         expected_revision: u64,
         patch: ItemPatch,
     ) -> Result<MutationResult> {
-        model::identifier(&request_id)?;
-        model::identifier(&id)?;
+        model::identifier(&request_id, field_name!("request_id"))?;
+        model::identifier(&id, field_name!("id"))?;
         model::validate_patch(&patch)?;
         self.call(move |db| {
             futures::executor::block_on(db.mutate(database::Mutation::Patch {
@@ -156,8 +159,8 @@ impl Store {
         id: String,
         expected_revision: u64,
     ) -> Result<MutationResult> {
-        model::identifier(&request_id)?;
-        model::identifier(&id)?;
+        model::identifier(&request_id, field_name!("request_id"))?;
+        model::identifier(&id, field_name!("id"))?;
         self.call(move |db| {
             futures::executor::block_on(db.mutate(database::Mutation::Delete {
                 request_id,

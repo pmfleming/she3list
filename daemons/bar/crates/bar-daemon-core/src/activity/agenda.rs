@@ -2,19 +2,23 @@
 use super::{
     agenda_projection::{Projection, date},
     agenda_store::model::{ItemKind, Record},
+    refusal::{check, wrong},
 };
-use anyhow::{Result, ensure};
+use anyhow::Result;
 use bar_api::activity::agenda::{
-    EventSummary, ListRequest, ListResult, Marker, MarkersRequest, MarkersResult,
+    Cursor, EventSummary, ListRequest, ListResult, Marker, MarkersRequest, MarkersResult, NotRead,
     SourceDiagnostics, Summary, TaskSummary,
 };
 use chrono::{NaiveDate, TimeZone};
-use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use shelllist_daemon_core::{
+    field_name,
+    socket::{FieldName, Rule},
+};
+use shelllist_daemon_tokio::frames::say;
 
 fn summary(item: &Record) -> Summary {
     Summary {
-        summary: true,
         id: item.id.clone(),
         kind: item.kind,
         source_id: item.source_id.clone(),
@@ -244,20 +248,37 @@ pub(crate) fn store_unavailable(error: &anyhow::Error) -> String {
     )
 }
 
-#[derive(Deserialize, Serialize, PartialEq, Eq)]
-struct Fence {
-    query: String,
-    day: Option<String>,
-    today: String,
-    timezone: String,
+/// What a list is made of, as one number: with another one it is another list, and a cursor of it
+/// has no place in it.
+fn name_of(
+    query: &str,
+    day: Option<&str>,
+    today: &str,
+    timezone: &str,
     revision: u64,
-    imports: String,
+    imports: &str,
+) -> [u8; 32] {
+    let mut name = Sha256::new();
+    let revision = revision.to_string();
+    for part in [
+        Some(query),
+        day,
+        Some(today),
+        Some(timezone),
+        Some(&revision),
+        Some(imports),
+    ] {
+        // With its length, so that two lists never have the same parts one after the other.
+        let length = part.map_or(u64::MAX, |part| part.len() as u64);
+        name.update(length.to_be_bytes());
+        name.update(part.unwrap_or_default());
+    }
+    name.finalize().into()
 }
-#[derive(Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-struct Cursor {
-    fence: Fence,
-    offset: usize,
+
+/// A day that a caller names.
+fn asked_day(value: &str, field: FieldName) -> Result<NaiveDate> {
+    date(value).map_err(|error| wrong(field, Rule::Form, error.to_string()))
 }
 
 fn order<T: TimeZone>(item: &Record, p: &Projection<T>) -> (u8, i64) {
@@ -368,26 +389,38 @@ pub(crate) fn list<T: TimeZone>(
     timezone: &str,
     request: ListRequest,
 ) -> Result<ListResult> {
-    ensure!(request.query.len() <= 4096, "query too long");
+    check(
+        request.query.len() <= 4096,
+        field_name!("query"),
+        Rule::Length {
+            least: 0,
+            most: 4096,
+        },
+        "query too long",
+    )?;
     let limit = request.limit.unwrap_or(100);
-    ensure!((1..=100).contains(&limit), "limit must be 1..100");
-    let day = request.day.as_deref().map(date).transpose()?;
+    check(
+        (1..=100).contains(&limit),
+        field_name!("limit"),
+        Rule::Range {
+            least: 1,
+            most: 100,
+        },
+        "limit must be 1..100",
+    )?;
+    let day = (request.day.as_deref())
+        .map(|day| asked_day(day, field_name!("day")))
+        .transpose()?;
     let query = request.query.trim().to_lowercase();
-    let fence = Fence {
-        query: query.clone(),
-        day: request.day,
-        today: p.today.to_string(),
-        timezone: timezone.into(),
-        revision,
-        imports: imports.into(),
-    };
-    let offset = if let Some(cursor) = request.cursor {
-        ensure!(cursor.len() <= 65536, "cursor too long");
-        let cursor: Cursor = serde_json::from_str(&cursor)?;
-        ensure!(cursor.fence == fence, "stale agenda cursor; restart query");
-        cursor.offset
-    } else {
-        0
+    let today = p.today.to_string();
+    let day_asked = request.day.as_deref();
+    let name = name_of(&query, day_asked, &today, timezone, revision, imports);
+    let offset = match request.cursor {
+        Some(cursor) if cursor.list != name => {
+            return Err(say(NotRead::Changed, "stale agenda cursor; restart query"));
+        }
+        Some(cursor) => cursor.after as usize,
+        None => 0,
     };
     // Accepted catalog/search text is cached by revision + today + zone.
     // Keystrokes scan cached text, never re-read or re-sort stored history.
@@ -403,35 +436,26 @@ pub(crate) fn list<T: TimeZone>(
         })
         .map(|((item, _), _)| item)
         .collect();
-    ensure!(offset <= candidates.len(), "invalid cursor offset");
-    let mut end = offset;
-    let mut summaries = Vec::new();
-    let mut bytes = 0;
-    // Transport accepts at most 4 MiB. Reserve ample space for the envelope,
-    // escaped query cursor and projection identity; list payload stays <2 MiB.
-    for item in candidates.iter().skip(offset).take(limit) {
-        let summary = summary(item);
-        let length = serde_json::to_vec(&summary)?.len() + 1;
-        if bytes + length > 2 * 1024 * 1024 - 128 * 1024 {
-            break;
-        }
-        bytes += length;
-        end += 1;
-        summaries.push(summary);
-    }
-    ensure!(
-        end > offset || offset == candidates.len(),
-        "agenda summary exceeds transport budget"
-    );
-    let next_cursor = (end < candidates.len())
-        .then(|| serde_json::to_string(&Cursor { fence, offset: end }))
-        .transpose()?;
+    check(
+        offset <= candidates.len(),
+        field_name!("cursor"),
+        Rule::Form,
+        "invalid cursor offset",
+    )?;
+    let end = candidates.len().min(offset + limit as usize);
+    let next_cursor = (end < candidates.len()).then(|| Cursor {
+        list: name,
+        after: end.try_into().unwrap_or(u32::MAX),
+    });
     Ok(ListResult {
         diagnostics: SourceDiagnostics::default(),
-        items: summaries,
+        items: candidates[offset..end]
+            .iter()
+            .map(|item| summary(item))
+            .collect(),
         next_cursor,
         catalog_revision: revision,
-        today: p.today.to_string(),
+        today,
         timezone: timezone.into(),
     })
 }
@@ -442,13 +466,17 @@ pub(crate) fn markers<T: TimeZone>(
     timezone: &str,
     request: MarkersRequest,
 ) -> Result<MarkersResult> {
-    let first = date(&request.from_date)?;
-    let last = date(&request.to_date)?;
+    let first = asked_day(&request.from_date, field_name!("from_date"))?;
+    let last = asked_day(&request.to_date, field_name!("to_date"))?;
     let length = (last - first).num_days() + 1;
-    ensure!(
+    check(
         (1..=370).contains(&length),
-        "marker range must be 1..370 inclusive days"
-    );
+        field_name!("to_date"),
+        Rule::Against {
+            other: field_name!("from_date"),
+        },
+        "marker range must be 1..370 inclusive days",
+    )?;
     let days = (0..length)
         .map(|offset| {
             let day: NaiveDate = first + chrono::Duration::days(offset);

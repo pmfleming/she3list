@@ -3,8 +3,12 @@ use super::{
     agenda_projection::{Projection, date},
     agenda_store::model::*,
 };
-use bar_api::activity::agenda::{ListRequest, MarkersRequest, SourceDiagnostics};
-use serde_json::json;
+use crate::activity::refusal::refused;
+use anyhow::Result;
+use bar_api::activity::agenda::{
+    List, ListRequest, ListResult, MarkersRequest, NotRead, SourceDiagnostics,
+};
+use shelllist_daemon_core::{api::Call as _, socket::Refused};
 fn record(id: &str, kind: ItemKind, completed: bool, schedule: Schedule) -> Record {
     Record {
         id: id.into(),
@@ -204,42 +208,28 @@ fn ordering_search_windows_and_every_cursor_fence() {
             .id,
         "today-z"
     );
-    assert!(list(&catalog, 2, "imports", &p, "UTC", next()).is_err());
-    assert!(list(&catalog, 1, "changed-imports", &p, "UTC", next()).is_err());
-    assert!(list(&catalog, 1, "imports", &p, "Europe/Berlin", next()).is_err());
+    let changed = |answer: Result<ListResult>| {
+        let refused = refused::<NotRead>(answer.unwrap_err());
+        assert_eq!(refused, Refused::Said(NotRead::Changed));
+    };
+    changed(list(&catalog, 2, "imports", &p, "UTC", next()));
+    changed(list(&catalog, 1, "changed-imports", &p, "UTC", next()));
+    changed(list(&catalog, 1, "imports", &p, "Europe/Berlin", next()));
     let tomorrow = Projection {
         today: p.today.succ_opt().unwrap(),
         zone: p.zone,
     };
-    assert!(list(&catalog, 1, "imports", &tomorrow, "UTC", next()).is_err());
-    assert!(
-        list(
-            &catalog,
-            1,
-            "imports",
-            &p,
-            "UTC",
-            ListRequest {
-                query: "needle".into(),
-                ..next()
-            }
-        )
-        .is_err()
-    );
-    assert!(
-        list(
-            &catalog,
-            1,
-            "imports",
-            &p,
-            "UTC",
-            ListRequest {
-                day: Some("2026-10-27".into()),
-                ..next()
-            }
-        )
-        .is_err()
-    );
+    changed(list(&catalog, 1, "imports", &tomorrow, "UTC", next()));
+    let other = ListRequest {
+        query: "needle".into(),
+        ..next()
+    };
+    changed(list(&catalog, 1, "imports", &p, "UTC", other));
+    let other = ListRequest {
+        day: Some("2026-10-27".into()),
+        ..next()
+    };
+    changed(list(&catalog, 1, "imports", &p, "UTC", other));
     let found = list(
         &catalog,
         1,
@@ -292,19 +282,21 @@ fn ordering_search_windows_and_every_cursor_fence() {
             1,
             &p,
             "UTC",
-            serde_json::from_value(json!({"from_date":"2026-01-01","to_date":"2027-01-06"}))
-                .unwrap()
+            MarkersRequest {
+                from_date: "2026-01-01".into(),
+                to_date: "2027-01-06".into(),
+            }
         )
         .is_err()
     );
 }
 #[test]
-fn list_summaries_are_lazy_and_byte_bounded_without_dropping_records() {
+fn the_longest_page_of_a_list_fits_its_answer_without_the_longer_texts() {
     let p = Projection {
         today: date("2026-10-27").unwrap(),
         zone: chrono_tz::UTC,
     };
-    let records = (0..100)
+    let records = (0..150)
         .map(|n| {
             let mut item = record(
                 &format!("id-{n:03}"),
@@ -312,57 +304,40 @@ fn list_summaries_are_lazy_and_byte_bounded_without_dropping_records() {
                 false,
                 Schedule::default(),
             );
-            item.title = "\u{1}".repeat(4096);
+            item.title = "t".repeat(4096);
             item.notes = "private large notes".repeat(1000);
-            item.event.as_mut().unwrap().location = "\u{1}".repeat(8192);
-            item.event.as_mut().unwrap().people = vec!["not in summary".into()];
+            let event = item.event.as_mut().unwrap();
+            event.location = "l".repeat(8192);
+            event.status = "s".repeat(128);
+            event.people = vec!["not in summary".into()];
+            validate(&item).unwrap();
             item
         })
         .collect();
     let catalog = Catalog::new(records, &p);
-    let mut cursor = None;
-    let mut ids = Vec::new();
-    let mut pages = 0;
-    loop {
-        let mut page = list(
-            &catalog,
-            1,
-            "imports",
-            &p,
-            "UTC",
-            ListRequest {
-                cursor,
-                ..request(None)
-            },
-        )
-        .unwrap();
-        assert!(page.items.len() < 100);
-        page.diagnostics = SourceDiagnostics {
-            failing_source_count: 10000,
-            source_error: Some("\u{1}".repeat(1024)),
+    let page = |cursor| {
+        let request = ListRequest {
+            cursor,
+            ..request(None)
         };
-        let wire = serde_json::to_value(&page).unwrap();
-        assert!(serde_json::to_vec(&wire).unwrap().len() < 2 * 1024 * 1024);
-        assert_eq!(wire["items"][0]["summary"], true);
-        assert!(wire["items"][0].get("notes").is_none());
-        assert!(wire["items"][0].get("links").is_none());
-        assert!(wire["items"][0]["event"].get("people").is_none());
-        ids.extend(page.items.into_iter().map(|i| i.id));
-        pages += 1;
-        cursor = page.next_cursor;
-        if cursor.is_none() {
-            break;
-        }
-    }
-    assert!(pages > 1);
-    assert_eq!(ids.len(), 100);
-    assert_eq!(
-        ids.into_iter()
-            .collect::<std::collections::HashSet<_>>()
-            .len(),
-        100
-    );
-    assert!(!catalog.get("id-050").unwrap().notes.is_empty());
+        list(&catalog, 1, "imports", &p, "UTC", request).unwrap()
+    };
+    let mut first = page(None);
+    first.diagnostics = SourceDiagnostics {
+        failing_source_count: 10_000,
+        source_error: Some("{1}".repeat(1024)),
+    };
+    let answer = List::write_answer(&Ok(first.clone())).unwrap();
+    assert!(answer.length() < List::MOST_ANSWER / 4);
+    let text = String::from_utf8_lossy(answer.bytes()).into_owned();
+    assert!(!text.contains("private large notes") && !text.contains("not in summary"));
+
+    let second = page(first.next_cursor);
+    assert_eq!((first.items.len(), second.items.len()), (100, 50));
+    assert_eq!(second.next_cursor, None);
+    let items = first.items.iter().chain(&second.items);
+    let ids: std::collections::HashSet<_> = items.map(|item| &item.id).collect();
+    assert_eq!(ids.len(), 150);
 }
 #[test]
 fn source_diagnostics_are_nonfatal_ordered_unicode_bounded_and_redact_input_values() {
@@ -389,11 +364,8 @@ fn source_diagnostics_are_nonfatal_ordered_unicode_bounded_and_redact_input_valu
     for max in 0..30 {
         assert!(bounded_diagnostic("日月年\n".repeat(20).as_str(), max).len() <= max);
     }
-    let healthy = serde_json::to_value(source_diagnostics(std::iter::empty())).unwrap();
-    assert_eq!(
-        healthy,
-        json!({"failing_source_count":0,"source_error":null})
-    );
+    let healthy = source_diagnostics(std::iter::empty());
+    assert_eq!(healthy, SourceDiagnostics::default());
 }
 
 #[test]

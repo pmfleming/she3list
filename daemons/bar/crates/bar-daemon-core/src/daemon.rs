@@ -4,7 +4,7 @@ use anyhow::{Context, Result};
 use zbus::connection;
 
 use crate::{
-    activity::{ActivityService, notifications},
+    activity::notifications,
     api::{ApiService, OBJECT_PATH},
     media::MediaService,
     state::StateStore,
@@ -12,9 +12,11 @@ use crate::{
 
 use self::{subscriptions::BarDaemon, tasks::MonitorTasks};
 
-#[cfg(test)]
-mod agenda_tests;
+mod activity;
 mod owner;
+#[cfg(test)]
+#[path = "../../../../../framework/crates/shelllist-daemon-tokio/tests/support/peer.rs"]
+mod peer;
 mod power;
 mod search;
 mod socket;
@@ -30,10 +32,6 @@ async fn claim_names(
     native_notifications: bool,
 ) -> Result<()> {
     use zbus::fdo::{RequestNameFlags, RequestNameReply};
-    if component == crate::component::Component::Activity {
-        reserve_legacy_agenda_name(connection).await?;
-    }
-
     for name in std::iter::once(component.bus_name())
         .chain(native_notifications.then_some(notifications::server::BUS_NAME))
     {
@@ -67,9 +65,6 @@ async fn reserve_startup(
         "{} startup is already in progress",
         component.name()
     );
-    if component == crate::component::Component::Activity {
-        reserve_legacy_agenda_name(connection).await?;
-    }
     let bus = zbus::fdo::DBusProxy::new(connection).await?;
     for name in std::iter::once(component.bus_name())
         .chain(native_notifications.then_some(notifications::server::BUS_NAME))
@@ -82,44 +77,13 @@ async fn reserve_startup(
     Ok(())
 }
 
-/// Own the pre-split writer's bus name for the entire agenda lifetime. This
-/// excludes old binaries started after us, without querying the status process.
-async fn reserve_legacy_agenda_name(connection: &zbus::Connection) -> Result<()> {
-    use zbus::fdo::{RequestNameFlags, RequestNameReply};
-    let reply = tokio::time::timeout(
-        std::time::Duration::from_secs(3),
-        connection.request_name_with_flags("org.laufan.BarDaemon", RequestNameFlags::DO_NOT_QUEUE),
-    )
-    .await
-    .context("D-Bus unavailable while reserving the legacy agenda writer name")?;
-    let reply = match reply {
-        Ok(reply) => reply,
-        Err(zbus::Error::NameTaken) => anyhow::bail!(
-            "a legacy bar-daemon owns the agenda writer name; stop it before starting activity"
-        ),
-        Err(error) => {
-            return Err(error).context("D-Bus failed while reserving the agenda writer name");
-        }
-    };
-    anyhow::ensure!(
-        matches!(
-            reply,
-            RequestNameReply::PrimaryOwner | RequestNameReply::AlreadyOwner
-        ),
-        "a legacy bar-daemon owns the agenda writer name; stop it before starting activity"
-    );
-    Ok(())
-}
-
 struct Services {
-    activity: Option<Arc<ActivityService>>,
     notification_engine: Option<Arc<notifications::engine::NotificationEngine>>,
     notification_service: Arc<notifications::service::NotificationService>,
 }
 type Build = fn(StateStore) -> futures::future::BoxFuture<'static, Result<Services>>;
 type ApiFactory = fn(
     StateStore,
-    Option<Arc<ActivityService>>,
     Arc<notifications::service::NotificationService>,
     MediaService,
     crate::brightness::BrightnessService,
@@ -134,16 +98,6 @@ struct Assembly {
 fn basic_services(_: StateStore) -> futures::future::BoxFuture<'static, Result<Services>> {
     Box::pin(async {
         Ok(Services {
-            activity: None,
-            notification_engine: None,
-            notification_service: notifications::service::NotificationService::remote(),
-        })
-    })
-}
-fn activity_services(state: StateStore) -> futures::future::BoxFuture<'static, Result<Services>> {
-    Box::pin(async {
-        Ok(Services {
-            activity: Some(ActivityService::new(state).await),
             notification_engine: None,
             notification_service: notifications::service::NotificationService::remote(),
         })
@@ -172,7 +126,6 @@ fn notification_services(
             None => notifications::service::NotificationService::swaync(),
         };
         Ok(Services {
-            activity: None,
             notification_engine: engine,
             notification_service: service,
         })
@@ -183,22 +136,19 @@ pub(crate) async fn run_component(
     native: bar_native_api::NativeProviders,
 ) -> Result<()> {
     use crate::component::Component;
-    if component == Component::Power {
-        return power::run(native).await;
+    match component {
+        Component::Power => return power::run(native).await,
+        Component::Activity => return activity::run(native).await,
+        _ => {}
     }
     let shutdown = shelllist_daemon_tokio::Shutdown::register()?;
     let (build, api, spawn): (Build, ApiFactory, Spawn) = match component {
         Component::Bar => (basic_services, ApiService::new, MonitorTasks::bar),
-        Component::Power => unreachable!("it runs by itself"),
+        Component::Power | Component::Activity => unreachable!("it runs by itself"),
         Component::Compositor => (
             basic_services,
             ApiService::without_audio,
             MonitorTasks::compositor,
-        ),
-        Component::Activity => (
-            activity_services,
-            ApiService::without_audio,
-            MonitorTasks::activity,
         ),
         Component::Notifications => (
             notification_services,
@@ -229,8 +179,7 @@ async fn run(
     let native_notifications = component == crate::component::Component::Notifications
         && !env::var("BAR_DAEMON_NOTIFICATION_BACKEND")
             .is_ok_and(|value| value.eq_ignore_ascii_case("swaync"));
-    // Claim component ownership before opening persistent stores. Activity also
-    // checks for a legacy monolith that may not know the agenda ownership lock.
+    // Claim component ownership before opening persistent stores.
     let connection = connection::Builder::session()
         .build()
         .await
@@ -239,7 +188,6 @@ async fn run(
     reserve_startup(&connection, component, native_notifications).await?;
     let services = (assembly.build)(state.clone()).await?;
     let engine = services.notification_engine.clone();
-    let activity = services.activity.clone();
     let served = serve(
         assembly,
         state,
@@ -249,33 +197,19 @@ async fn run(
         shutdown,
     )
     .await;
-    close_stores(served, engine, activity).await
+    close_store(served, engine).await
 }
 
-/// Close every open store, however serving ended. The first error is returned.
-async fn close_stores(
+/// Closes the store, however serving ended. The first error is returned.
+async fn close_store(
     served: Result<()>,
     engine: Option<Arc<notifications::engine::NotificationEngine>>,
-    activity: Option<Arc<ActivityService>>,
 ) -> Result<()> {
-    let mut result = served;
-    if let Some(engine) = engine {
-        result = result.and(
-            engine
-                .shutdown()
-                .await
-                .context("drain notification store on shutdown"),
-        );
-    }
-    if let Some(activity) = activity {
-        result = result.and(
-            activity
-                .shutdown()
-                .await
-                .context("drain agenda store on shutdown"),
-        );
-    }
-    result
+    let Some(engine) = engine else {
+        return served;
+    };
+    let closed = engine.shutdown().await;
+    served.and(closed.context("drain notification store on shutdown"))
 }
 
 /// Export the interfaces and claim the names, which is the readiness boundary:
@@ -320,7 +254,6 @@ async fn serve(
     assembly: Assembly,
     state: StateStore,
     Services {
-        activity,
         notification_engine,
         notification_service,
     }: Services,
@@ -333,7 +266,6 @@ async fn serve(
     let brightness = crate::brightness::BrightnessService::new(state.clone());
     let api = (assembly.api)(
         state.clone(),
-        activity.clone(),
         Arc::clone(&notification_service),
         media.clone(),
         brightness.clone(),
@@ -355,7 +287,6 @@ async fn serve(
     }
     let tasks = (assembly.spawn)(tasks::Inputs {
         state: state.clone(),
-        activity: activity.clone(),
         notifications: notification_service,
         media,
         brightness,
@@ -396,46 +327,24 @@ mod store_tests {
     use super::*;
 
     #[tokio::test]
-    async fn a_failed_start_and_a_failed_store_still_close_every_store() {
-        for engine_fails in [false, true] {
-            let root = tempfile::tempdir().unwrap();
-            let history = root.path().join("history.db");
-            let todos = root.path().join("activity/todos.json");
-            let open_activity = || {
-                ActivityService::with_paths(
-                    StateStore::default(),
-                    root.path().join("config.json"),
-                    todos.clone(),
-                )
-            };
-            let open_engine = || {
-                notifications::engine::NotificationEngine::persistent(
-                    StateStore::default(),
-                    history.clone(),
-                )
-            };
-            let engine = open_engine().await.unwrap();
-            let activity = open_activity().await;
-            if engine_fails {
-                // Its worker has ended, so the next request to it fails.
-                engine.shutdown().await.unwrap();
-            }
-            let served = match engine_fails {
-                true => Ok(()),
-                false => Err(anyhow::anyhow!("export refused")),
-            };
-            let error = close_stores(served, Some(engine.clone()), Some(activity.clone()))
-                .await
-                .unwrap_err();
-            let expected = match engine_fails {
-                true => "drain notification store on shutdown",
-                false => "export refused",
-            };
-            assert_eq!(error.to_string(), expected);
-            // Both owner locks are free while the old handles still exist.
-            open_engine().await.unwrap().shutdown().await.unwrap();
-            let lock = std::fs::File::open(root.path().join("activity/agenda/agenda.db.lock"));
-            lock.unwrap().try_lock().unwrap();
-        }
+    async fn a_failed_start_still_closes_the_store() {
+        let root = tempfile::tempdir().unwrap();
+        let history = root.path().join("history.db");
+        let open = || {
+            notifications::engine::NotificationEngine::persistent(
+                StateStore::default(),
+                history.clone(),
+            )
+        };
+        let engine = open().await.unwrap();
+        let served = Err(anyhow::anyhow!("export refused"));
+        let error = close_store(served, Some(engine.clone())).await.unwrap_err();
+        assert_eq!(error.to_string(), "export refused");
+        // Its lock is free while the old handle still exists.
+        open().await.unwrap().shutdown().await.unwrap();
+
+        // The worker of this one has ended, so the next request to it fails.
+        let error = close_store(Ok(()), Some(engine)).await.unwrap_err();
+        assert_eq!(error.to_string(), "drain notification store on shutdown");
     }
 }

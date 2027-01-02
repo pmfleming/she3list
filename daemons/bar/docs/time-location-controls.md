@@ -7,7 +7,8 @@ last operation outcome and the effective manual place (if still applicable).
 it receives `{request_id, revision, place}`. A validated place requests Manual;
 explicit null requests Return to Automatic. The real bus caller supplies identity,
 never a user-provided UID. The session daemon proxies these through
-`location.status`, `location.setManual`, and `location.returnToAutomatic`.
+`location.status`, `location.setManual`, and `location.returnToAutomatic`, which say in types why the
+authority refused: it does not run, does not allow it, is at another revision, or is paused.
 
 The authority serializes controls with acquisition, fences queued work with the
 same control epoch, and checks the native coordinate-derived canonical timezone.

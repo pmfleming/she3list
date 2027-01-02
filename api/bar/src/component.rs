@@ -87,7 +87,7 @@ impl Component {
 
     pub fn owns_method(self, name: &str) -> bool {
         match name {
-            "bar.snapshot" => self != Self::Power,
+            "bar.snapshot" => !matches!(self, Self::Power | Self::Activity),
             _ => Self::method_owner(name) == self,
         }
     }
@@ -113,11 +113,10 @@ macro_rules! targets {
     };
 }
 
-// A connection to one of them takes its own methods and no others. The power daemon is
-// not here: it speaks no lines any more, see [`crate::PowerDaemon`].
+// A connection to one of them takes its own methods and no others. The others
+// speak no lines any more, see [`crate::PowerDaemon`] and [`crate::ActivityDaemon`].
 targets! {
     BarDaemon is Bar;
     NotificationDaemon is Notifications;
     CompositorDaemon is Compositor;
-    ActivityDaemon is Activity;
 }

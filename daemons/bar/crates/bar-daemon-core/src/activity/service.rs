@@ -5,8 +5,10 @@ use std::{
     time::Duration,
 };
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result};
+use bar_api::activity::location::NotSaved;
 use chrono::{Local, TimeZone};
+use shelllist_daemon_tokio::frames::say;
 use tokio::sync::{Mutex, RwLock};
 
 use crate::{state::StateStore, time::unix_ms_i64 as unix_ms};
@@ -23,6 +25,7 @@ use super::{
         chronological, clock as clock_now,
     },
     provider::ProviderRegistry,
+    refusal::Cause,
     weather,
 };
 
@@ -51,11 +54,12 @@ struct ActivityData {
 impl ActivityData {
     fn readable_agenda(&self) -> Result<&super::agenda_store::model::Snapshot> {
         if let Some(error) = &self.todo_error {
-            bail!(super::agenda::bounded_diagnostic(error, 1024));
+            let sentence = super::agenda::bounded_diagnostic(error, 1024);
+            return Err(Cause::Unavailable.because(sentence));
         }
-        self.agenda_snapshot
-            .as_ref()
-            .context("Agenda store unavailable; no accepted snapshot")
+        self.agenda_snapshot.as_ref().ok_or_else(|| {
+            Cause::Unavailable.because("Agenda store unavailable; no accepted snapshot")
+        })
     }
 
     fn source_diagnostics(&self) -> bar_api::activity::agenda::SourceDiagnostics {
@@ -109,14 +113,24 @@ impl ActivityData {
 /// The status-bar line while saved cities cannot be changed.
 const CITIES_UNAVAILABLE: &str = "Saved cities can't be changed right now. Retrying.";
 
-/// What the user is told when a city is not saved; the cause goes to the journal.
-fn city_not_saved(failure: &Failure) -> anyhow::Error {
+/// Why a city is not saved. What failed goes to the journal.
+fn city_not_saved(failure: &Failure, cause: Option<Cause>) -> anyhow::Error {
     tracing::warn!(cause = %failure.cause, "city not saved");
-    anyhow::anyhow!(if failure.disk_full {
+    let sentence = if failure.disk_full {
         "City not saved: the disk is full. Free some space and try again."
     } else {
         "City not saved: storage error. Try again."
-    })
+    };
+    match cause {
+        Some(cause @ Cause::Unconfirmed) => cause.because(sentence),
+        _ if failure.disk_full => say(NotSaved::DiskFull, sentence),
+        Some(cause) => cause.because(sentence),
+        None => anyhow::anyhow!(sentence),
+    }
+}
+
+fn no_city_store() -> anyhow::Error {
+    Cause::Unavailable.because("City store unavailable")
 }
 
 pub(crate) struct ActivityService {
@@ -269,7 +283,7 @@ impl ActivityService {
             Err(error) => {
                 let message = super::agenda::store_unavailable(&error);
                 self.data.write().await.todo_error = Some(message.clone());
-                bail!(message)
+                Err(Cause::Unavailable.because(message))
             }
         }
     }
@@ -578,9 +592,9 @@ impl ActivityService {
         let (next, value) = {
             let data = self.data.read().await;
             if let Some(failure) = self.catalog_unavailable(&data) {
-                return Err(city_not_saved(&failure));
+                return Err(city_not_saved(&failure, Some(Cause::Unavailable)));
             }
-            let catalog = data.catalog.as_ref().context("City store unavailable")?;
+            let catalog = data.catalog.as_ref().ok_or_else(no_city_store)?;
             let (next, value) = change(catalog)?;
             if next == *catalog {
                 return Ok(value);
@@ -588,26 +602,26 @@ impl ActivityService {
             (next, value)
         };
         let Some(store) = &self.location_store else {
-            bail!("City store unavailable");
+            return Err(no_city_store());
         };
         let outcome = store.save_catalog(next.clone()).await;
         let mut data = self.data.write().await;
-        let failure = match outcome {
+        let (failure, cause) = match outcome {
             Outcome::Saved => {
                 data.catalog = Some(next);
                 return Ok(value);
             }
             Outcome::NotSaved(failure, durable) => {
                 data.catalog = Some(durable);
-                failure
+                (failure, None)
             }
             // Whether it landed is unknown until the store is back.
             Outcome::Unavailable(failure) => {
                 data.catalog_failure = Some(failure.clone());
-                failure
+                (failure, Some(Cause::Unconfirmed))
             }
         };
-        Err(city_not_saved(&failure))
+        Err(city_not_saved(&failure, cause))
     }
 
     pub(crate) async fn query_range(
@@ -935,6 +949,7 @@ mod tests {
     use tempfile::tempdir;
 
     use crate::state::StateStore;
+    use bar_api::activity::agenda::{ItemKind, NewItem, Schedule};
 
     use super::ActivityService;
 
@@ -1008,13 +1023,11 @@ mod tests {
             .create_todo("Keep endpoint".into(), None, Some("2030-10-30".into()), 0)
             .await
             .unwrap();
-        let mut events = service
-            .state
-            .subscribe_domains(&[crate::protocol::stream::ACTIVITY]);
+        let mut events = service.state.changes(&[crate::protocol::stream::ACTIVITY]);
         let monitor = tokio::spawn(std::sync::Arc::clone(&service).monitor_sources());
         tokio::time::timeout(std::time::Duration::from_secs(3), async {
             loop {
-                events.recv().await.unwrap();
+                events.next().await;
                 if !service.state.read(|s| s.activity.syncing).await {
                     break;
                 }
@@ -1029,7 +1042,7 @@ mod tests {
         service.state.record_resume().await;
         tokio::time::timeout(std::time::Duration::from_secs(3), async {
             loop {
-                events.recv().await.unwrap();
+                events.next().await;
                 if service
                     .state
                     .read(|s| s.activity.agenda.as_ref().unwrap().today != "1900-01-01")
@@ -1053,9 +1066,7 @@ mod tests {
         let directory = tempdir().unwrap();
         let service = service_in(&directory).await;
         let store = service.data.read().await.agenda_store.clone().unwrap();
-        let item = |title| {
-            serde_json::from_value(serde_json::json!({"kind":"task","title":title})).unwrap()
-        };
+        let item = |title| NewItem::new(ItemKind::Task, title);
         // Simulate a completion lost after durable worker commit, before service
         // publication. Receipt recovery is a read, never mutation replay.
         let committed = store
@@ -1735,11 +1746,14 @@ mod tests {
                     service
                         .agenda_create(
                             format!("day-{zone}-{day}"),
-                            serde_json::from_value(serde_json::json!({
-                                "kind":"task", "title":day,
-                                "schedule":{"mode":"date","start_date":day,"end_date":day}
-                            }))
-                            .unwrap(),
+                            NewItem {
+                                schedule: Schedule {
+                                    start_date: Some(day.clone()),
+                                    end_date: Some(day.clone()),
+                                    ..Default::default()
+                                },
+                                ..NewItem::new(ItemKind::Task, day)
+                            },
                         )
                         .await
                         .unwrap()
@@ -2117,12 +2131,7 @@ mod store_recovery_tests {
         service.refresh().await;
         assert_eq!(published(&service).await, writable(1));
         let activity = service.state.read(|s| s.activity.clone()).await;
-        assert!(
-            serde_json::to_value(&activity).unwrap()["location_catalog"]
-                .get("status")
-                .is_none(),
-            "omitted when absent"
-        );
+        assert_eq!(activity.location_catalog.unwrap().status, None);
         service.add_city(haarlem(), 1).await.unwrap();
         assert_eq!(published(&service).await, writable(2));
     }

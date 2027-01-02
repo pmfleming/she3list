@@ -8,7 +8,7 @@ use std::{
 
 use bar_api::{
     API, Call, CallError, ClientMessage, ClientRequest, Component, Publication, Snapshot, State,
-    WireError, activity, check_params, displays,
+    WireError, check_params, displays,
     events::{Data, Event},
     examples, method_example, method_sockets, methods, notifications,
     publication::project,
@@ -127,8 +127,6 @@ fn an_empty_state_arrives_as_it_was_sent() -> Result<(), WireError> {
         assert_eq!(read.publication, publication);
         Ok(())
     }
-    check::<activity::ActivityState>()?;
-    check::<activity::location::TimezoneState>()?;
     check::<status::audio::AudioState>()?;
     check::<status::brightness::BrightnessState>()?;
     check::<status::media::MediaState>()?;
@@ -242,13 +240,6 @@ macro_rules! answers {
 fn every_answer_arrives_as_it_was_sent() {
     let states = examples::snapshot();
     let media = examples::media();
-    let activity = examples::activity();
-    let control = examples::location_control();
-    let place = control.effective_place.clone().unwrap();
-    let saved = activity::location::Saved {
-        id: "city:porto".into(),
-        activity: activity.clone(),
-    };
     let displays = examples::display_policy();
     let notifications = examples::notifications();
     let audio = examples::audio();
@@ -280,37 +271,6 @@ fn every_answer_arrives_as_it_was_sent() {
         status::SetInputMuted => [audio];
         status::AdjustBrightness => [brightness.clone()];
         status::SetBrightness => [brightness];
-        activity::Refresh => [activity::Refreshed {
-            activity,
-            operation: activity::RefreshOperation { state: activity::RefreshState::Accepted },
-        }];
-        activity::SearchLocations => [vec![place], vec![]];
-        activity::AddLocation => [saved.clone()];
-        activity::RemoveLocation => [saved];
-        activity::LocationStatus => [control.clone()];
-        activity::SetManualLocation => [control.clone()];
-        activity::ReturnToAutomaticLocation => [control.clone()];
-        activity::DetectLocation => [control.clone()];
-        activity::ResumeLocation => [control];
-        activity::QueryRange => [examples::activity_range()];
-        activity::CreateTodo => [examples::todo()];
-        activity::CompleteTodo => [examples::todo()];
-        activity::DeleteTodo => ["task-1".to_owned()];
-        activity::ListAgenda => [examples::agenda_list()];
-        activity::GetItem => [activity::agenda::Item {
-            item: examples::agenda_record(),
-            catalog_revision: 4,
-        }];
-        activity::CreateItem => [examples::agenda_mutation()];
-        activity::PatchItem => [examples::agenda_mutation()];
-        activity::DeleteItem => [activity::agenda::MutationResult {
-            item: None,
-            deleted_id: Some("item-1".into()),
-            ..examples::agenda_mutation()
-        }];
-        activity::MarkDays => [examples::agenda_markers()];
-        activity::ReadReceipt => [Some(examples::agenda_mutation()), None];
-        activity::ReadSchedule => [examples::agenda_record().schedule];
         displays::EditProfiles => [displays.clone()];
         displays::SetPolicy => [displays.clone()];
         displays::SetFocus => [displays.clone()];
@@ -389,7 +349,7 @@ fn a_call_is_read_as_it_was_written() {
     // One of each kind: nothing, a few fields, a list, a tagged choice, and a form.
     example::<notifications::TogglePanel>();
     example::<status::MediaOperation>();
-    example::<activity::CreateItem>();
+    example::<notifications::SetSettings>();
     example::<displays::EditProfiles>();
     example::<displays::PreviewLayout>();
     for change in [
@@ -410,9 +370,6 @@ fn a_caller_may_leave_out_what_is_usual() {
     assert_eq!((query.page, query.group_similar), (1, true));
     let query: HistoryQuery = serde_json::from_value(json!({})).unwrap();
     assert_eq!(query.limit, 50);
-    let todo: activity::calendar::CompleteTodoRequest =
-        serde_json::from_value(json!({"id": "task-1"})).unwrap();
-    assert!(todo.completed);
     for everything in [json!({}), Value::Null] {
         let params: snapshot::SnapshotParams = serde_json::from_value(everything).unwrap();
         assert_eq!(params.streams, None);

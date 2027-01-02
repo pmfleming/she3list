@@ -5,10 +5,7 @@
 //! called here with parameters it accepts.
 use super::BarDaemon;
 use crate::{
-    activity::{
-        ActivityService,
-        notifications::{engine::NotificationEngine, service::NotificationService},
-    },
+    activity::notifications::{engine::NotificationEngine, service::NotificationService},
     api::{ApiService, Route},
     daemon::{owner::Owner, test_socket::TestSocket},
     examples::{publish, snapshot as full},
@@ -19,7 +16,6 @@ use crate::{
 };
 use bar_api::{
     API, Call, ClientMessage, ClientRequest, Component, ServerMessage, Snapshot, State, WireError,
-    activity::{self, agenda},
     events::{Data, Event},
     examples, read_body, read_result,
     replies::{Cancelled, ErrorCode, RequestKind, Subscribed, read_snapshot},
@@ -186,22 +182,19 @@ impl Peer {
     }
 }
 
-/// A daemon that has the parts of all five, in a temporary directory.
+/// A daemon that has the parts of all five.
 struct World {
     state: StateStore,
     daemon: Option<BarDaemon>,
-    _directory: tempfile::TempDir,
 }
 
 impl World {
     async fn new() -> Self {
-        let directory = tempfile::tempdir().unwrap();
         let state = StateStore::default();
         let engine = NotificationEngine::new(state.clone()).await;
         engine.observe_sharing(Some(true)).await;
         let api = ApiService::new(
             state.clone(),
-            ActivityService::in_dir(state.clone(), directory.path()).await,
             NotificationService::native(engine),
             MediaService::default(),
             crate::brightness::BrightnessService::new(state.clone()),
@@ -209,7 +202,6 @@ impl World {
         Self {
             daemon: Some(BarDaemon::new(api, state.clone())),
             state,
-            _directory: directory,
         }
     }
 
@@ -293,9 +285,9 @@ async fn a_snapshot_has_the_streams_that_were_asked_for() -> Result<(), WireErro
     for everything in [json!({}), Value::Null] {
         assert_eq!(keys(peer.send("bar.snapshot", &everything).await), all);
     }
-    let two = json!({"streams": ["media.changed", "timezone.changed"]});
+    let two = json!({"streams": ["media.changed", "updates.changed"]});
     let two = keys(peer.send("bar.snapshot", &two).await);
-    assert_eq!(two, ["media", "timezone"]);
+    assert_eq!(two, ["media", "updates"]);
     let none = keys(peer.send("bar.snapshot", &json!({"streams": []})).await);
     assert!(none.is_empty());
     drop(peer);
@@ -303,12 +295,10 @@ async fn a_snapshot_has_the_streams_that_were_asked_for() -> Result<(), WireErro
     Ok(())
 }
 
-/// The refusal of parameters that are not those of the method. Three families have a code
+/// The refusal of parameters that are not those of the method. Two families have a code
 /// of their own for everything.
 fn refusal_of_parameters(method: &str) -> ErrorCode {
     match method.split('.').next().unwrap() {
-        "location" | "locations" => ErrorCode::LocationError,
-        "agenda" => ErrorCode::AgendaError,
         // These are not looked at where displays are not managed.
         "displayLayout" | "displayProfiles" => ErrorCode::DisplayLayoutFailed,
         "displayFocus" => ErrorCode::DisplayFocusFailed,
@@ -331,9 +321,7 @@ async fn wrong_parameters_are_refused_with_the_code_of_the_method() {
                 Err(bar_api::CallError::UnknownMethod) => method.starts_with("search."),
                 Ok(()) => false,
             };
-            if !refused || method.starts_with("location.") {
-                // `location.` asks the system bus before it refuses.
-
+            if !refused {
                 continue;
             }
             let text = peer.send(method, &wrong).await;
@@ -354,7 +342,6 @@ async fn a_refusal_says_by_its_code_why() {
     publish(&world.state, full()).await;
     let socket = world.serve().await;
     let mut peer = Peer::connect(&socket).await;
-    let place = |name: &str, timezone: &str| json!({"name": name, "timezone": timezone, "latitude": 1.0, "longitude": 1.0});
     #[rustfmt::skip]
     let calls = [
         ("media.unknown", json!({}), ErrorCode::UnsupportedMethod),
@@ -369,20 +356,6 @@ async fn a_refusal_says_by_its_code_why() {
         ("audio.adjust", json!({"delta_percent": 100_000}), ErrorCode::ValidationError),
         ("audio.adjust", json!({"delta_percent": 5}), ErrorCode::UnsupportedDomain),
         ("brightness.set", json!({"percent": 256}), ErrorCode::ValidationError),
-        ("activity.queryRange", json!({"from_unix_ms": 2, "to_unix_ms": 1}), ErrorCode::ActivityQueryFailed),
-        ("activity.queryRange", json!({"from_unix_ms": 2}), ErrorCode::ValidationError),
-        ("todos.create", json!({"title": " "}), ErrorCode::TodoCreateFailed),
-        ("todos.complete", json!({"id": "x"}), ErrorCode::TodoCompleteFailed),
-        ("todos.delete", json!({"id": "x"}), ErrorCode::TodoDeleteFailed),
-        ("locations.search", json!({"query": "x"}), ErrorCode::LocationError),
-        ("locations.add", json!({"place": {"name": "x"}, "revision": 1}), ErrorCode::LocationError),
-        ("locations.add", json!({"place": {"unexpected": 1}, "revision": 1}), ErrorCode::LocationError),
-        ("locations.add", json!({"place": place("x", "Nowhere/Example"), "revision": 1}), ErrorCode::LocationError),
-        ("locations.add", json!({"place": place("Porto", "Europe/Lisbon"), "revision": 9}), ErrorCode::LocationError),
-        ("locations.remove", json!({"id": "weather:home", "revision": 1}), ErrorCode::LocationError),
-        ("agenda.get", json!({"id": "x"}), ErrorCode::AgendaError),
-        ("agenda.create", json!({"request_id": "x", "item": {"kind": "other", "title": "x"}}), ErrorCode::AgendaError),
-        ("agenda.schedule", json!({"mode": "date", "start_text": "x", "end_text": "", "timezone": "Europe/Lisbon"}), ErrorCode::AgendaError),
         ("notifications.contextAction", json!({"id": 1, "created_unix_ms": 1, "updated_unix_ms": 1, "key": "copy-code"}), ErrorCode::NotificationOperationFailed),
         ("notifications.snoozeSharing", json!({"generation": 9, "minutes": 15}), ErrorCode::NotificationOperationFailed),
         // Where displays are not managed.
@@ -570,225 +543,19 @@ async fn the_settings_of_notifications_are_answered_as_they_are_kept() -> Result
     Ok(())
 }
 
-#[tokio::test]
-async fn a_place_is_added_and_removed() -> Result<(), WireError> {
-    use activity::{
-        AddLocation, RemoveLocation,
-        location::{Add, Remove},
-    };
-    let mut world = World::new().await;
-    let socket = world.serve().await;
-    let mut peer = Peer::connect(&socket).await;
-    let place = examples::location_control().effective_place.unwrap();
-    let add = Add {
-        place: place.clone(),
-        revision: 1,
-    };
-    let added = peer.call::<AddLocation>(&add).await?;
-    let rows = &added.activity.locations;
-    let row = rows.iter().find(|it| it.id == added.id).unwrap();
-    assert_eq!(row.place, Some(place));
-    assert!(row.removable);
-    let remove = Remove {
-        id: added.id.clone(),
-        revision: 2,
-    };
-    let removed = peer.call::<RemoveLocation>(&remove).await?;
-    assert_eq!(removed.id, added.id);
-    let rows = &removed.activity.locations;
-    assert!(rows.iter().all(|it| it.id != added.id));
-    drop(peer);
-    socket.shutdown().await;
-    Ok(())
-}
-
-/// In the temporary directory.
-#[tokio::test]
-async fn an_item_of_the_agenda_from_its_creation_to_its_receipt() -> Result<(), WireError> {
-    use activity::{
-        CreateItem, CreateTodo, DeleteItem, GetItem, ListAgenda, MarkDays, PatchItem, ReadReceipt,
-        ReadSchedule, calendar::CreateTodoRequest,
-    };
-    use agenda::{
-        ChecklistStep, Create, Delete, EventDetails, Get, ItemKind, ItemPatch, Link, ListRequest,
-        Marker, MarkersRequest, NewItem, Patch, Receipt, Schedule, ScheduleMode, TaskDetails,
-    };
-    let mut world = World::new().await;
-    let socket = world.serve().await;
-    let mut peer = Peer::connect(&socket).await;
-
-    let typed = |mode, start: &str, end: &str| agenda::Request {
-        mode,
-        start_text: start.into(),
-        end_text: end.into(),
-        timezone: "Europe/Lisbon".into(),
-    };
-    let days = typed(ScheduleMode::Date, "2026-01-15", "2026-01-16");
-    let days = peer.call::<ReadSchedule>(&days).await?;
-    assert_eq!(days.start_date.as_deref(), Some("2026-01-15"));
-    assert_eq!(days.end_date.as_deref(), Some("2026-01-16"));
-    assert_eq!((days.start_unix_ms, days.timezone), (None, None));
-    let hour = typed(
-        ScheduleMode::Timed,
-        "2026-01-15T09:00:00+00:00",
-        "2026-01-15T10:00:00+00:00",
-    );
-    let schedule = peer.call::<ReadSchedule>(&hour).await?;
-    let expected = Schedule {
-        mode: ScheduleMode::Timed,
-        start_date: None,
-        end_date: None,
-        start_unix_ms: Some(1_768_467_600_000),
-        end_unix_ms: Some(1_768_471_200_000),
-        timezone: Some("Europe/Lisbon".into()),
-    };
-    assert_eq!(schedule, expected);
-
-    let create = Create {
-        request_id: "task-1".into(),
-        item: NewItem {
-            kind: ItemKind::Task,
-            title: "Write release".into(),
-            notes: "Example".into(),
-            links: vec![Link {
-                id: "link".into(),
-                label: "Notes".into(),
-                url: "https://notes.example/1".into(),
-            }],
-            schedule,
-            event: None,
-            task: Some(TaskDetails {
-                priority: 7,
-                status: "open".into(),
-                completed: false,
-                completed_unix_ms: None,
-                checklist: vec![ChecklistStep {
-                    id: "step".into(),
-                    text: "Run tests".into(),
-                    checked: false,
-                }],
-            }),
-        },
-    };
-    let created = peer.call::<CreateItem>(&create).await?;
-    let task = created.item.clone().unwrap();
-    assert_eq!(task.revision, 1);
-    assert_eq!(task.links, create.item.links);
-    assert_eq!(task.schedule, create.item.schedule);
-    assert_eq!(task.task, create.item.task);
-    assert!(task.capabilities.write && task.capabilities.complete);
-    let again = peer.call::<CreateItem>(&create).await?;
-    assert_eq!(again, created, "the same request is done once");
-    let receipt = |id: &str| Receipt {
-        request_id: id.into(),
-    };
-    let kept = peer.call::<ReadReceipt>(&receipt("task-1")).await?;
-    assert_eq!(kept, Some(created));
-    assert_eq!(peer.call::<ReadReceipt>(&receipt("unknown")).await?, None);
-
-    let event = Create {
-        request_id: "event-1".into(),
-        item: NewItem {
-            kind: ItemKind::Event,
-            title: "Unscheduled event".into(),
-            notes: String::new(),
-            links: vec![],
-            schedule: Schedule::default(),
-            event: Some(EventDetails {
-                location: "Room 1".into(),
-                people: vec!["Example".into()],
-                status: "confirmed".into(),
-            }),
-            task: None,
-        },
-    };
-    let event = peer.call::<CreateItem>(&event).await?.item.unwrap();
-    assert_eq!(event.event.unwrap().people, ["Example"]);
-
-    let get = Get {
-        id: task.id.clone(),
-    };
-    assert_eq!(peer.call::<GetItem>(&get).await?.item, task);
-    let list = |query: &str, limit| ListRequest {
-        query: query.into(),
-        day: None,
-        cursor: None,
-        limit: Some(limit),
-    };
-    assert_eq!(peer.call::<ListAgenda>(&list("", 10)).await?.items.len(), 2);
-    let found = peer.call::<ListAgenda>(&list("release", 1)).await?;
-    let found: Vec<_> = found.items.iter().map(|it| &it.id).collect();
-    assert_eq!(found, [&task.id]);
-    let january = MarkersRequest {
-        from_date: "2026-01-01".into(),
-        to_date: "2026-01-31".into(),
-    };
-    let marked = Marker {
-        date: "2026-01-15".into(),
-        event: false,
-        task: true,
-    };
-    let mut days = peer.call::<MarkDays>(&january).await?.days;
-    assert_eq!(days.len(), 31);
-    days.retain(|day| day.event || day.task);
-    assert_eq!(days, [marked]);
-
-    let patch = |request: &str, title: &str| Patch {
-        request_id: request.into(),
-        id: task.id.clone(),
-        expected_revision: 1,
-        patch: ItemPatch {
-            title: Some(title.into()),
-            ..ItemPatch::default()
-        },
-    };
-    let patched = peer.call::<PatchItem>(&patch("patch-1", "Release")).await?;
-    let patched = patched.item.unwrap();
-    assert_eq!((patched.title.as_str(), patched.revision), ("Release", 2));
-    assert_eq!(patched.task, task.task, "what was not sent stays");
-    let stale = peer.call::<PatchItem>(&patch("patch-2", "Lost")).await;
-    assert_eq!(code(&stale.unwrap_err()), ErrorCode::AgendaError.as_str());
-
-    let delete = Delete {
-        request_id: "delete-1".into(),
-        id: task.id.clone(),
-        expected_revision: 2,
-    };
-    let deleted = peer.call::<DeleteItem>(&delete).await?;
-    assert_eq!(deleted.deleted_id, Some(task.id));
-    assert_eq!(deleted.item, None);
-    let kept = peer.call::<ReadReceipt>(&receipt("delete-1")).await?;
-    assert_eq!(kept, Some(deleted));
-
-    let todo = CreateTodoRequest {
-        title: "Plan".into(),
-        due_unix_ms: None,
-        due_date: Some("2026-01-15".into()),
-        priority: 2,
-    };
-    let todo = peer.call::<CreateTodo>(&todo).await?;
-    assert_eq!(todo.due_date.as_deref(), Some("2026-01-15"));
-    assert_eq!((todo.priority, todo.completed), (2, false));
-    drop(peer);
-    socket.shutdown().await;
-    Ok(())
-}
-
 /// Every typed method, at each daemon that its declaration names. One that takes any
 /// parameters acts when it is sent, such as `displayFocus.reset`; for these it is only
 /// looked up who would serve them.
 #[tokio::test]
 async fn a_daemon_answers_every_method_that_its_types_give_it() {
     let unreadable = json!("text");
-    // The methods of `power-daemon` are not lines of JSON any more.
+    // The methods of the others are not lines of JSON any more.
     let mut lines = Component::ALL.to_vec();
-    lines.retain(|it| *it != Component::Power);
+    lines.retain(|it| !matches!(it, Component::Power | Component::Activity));
     for component in lines {
-        let directory = tempfile::tempdir().unwrap();
         let state = StateStore::for_component(component);
         let api = ApiService::without_audio(
             state.clone(),
-            Some(ActivityService::in_dir(state.clone(), directory.path()).await),
             NotificationService::native(NotificationEngine::new(state.clone()).await),
             MediaService::default(),
             crate::brightness::BrightnessService::new(state.clone()),
@@ -801,9 +568,7 @@ async fn a_daemon_answers_every_method_that_its_types_give_it() {
             assert_eq!(state.owns_method(method), named, "{method}");
             let served = Route::find(component, method).is_some();
             assert_eq!(served, named, "{method} at {}", component.name());
-            // `location.` asks the system bus before it refuses.
-            let harmless = bar_api::check_params(method, unreadable.clone()).is_err()
-                && !method.starts_with("location.");
+            let harmless = bar_api::check_params(method, unreadable.clone()).is_err();
             if harmless {
                 let reply = peer.send(method, &unreadable).await;
                 let refusal = read_body::<Value>(API, &reply).expect_err(method);

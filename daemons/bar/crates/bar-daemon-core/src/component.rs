@@ -124,7 +124,6 @@ mod tests {
             let state = crate::state::StateStore::for_component(component);
             let api = crate::api::ApiService::new(
                 state.clone(),
-                None,
                 crate::activity::notifications::service::NotificationService::remote(),
                 crate::media::MediaService::default(),
                 crate::brightness::BrightnessService::new(state.clone()),

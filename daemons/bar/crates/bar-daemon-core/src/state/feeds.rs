@@ -6,6 +6,10 @@
 use std::{collections::BTreeMap, sync::Arc};
 
 use bar_api::{
+    activity::{
+        ActivityChanged, ActivityState,
+        location::{TimezoneChanged, TimezoneState},
+    },
     power::{
         battery::{BatteryChanged, BatteryState},
         profile::{PowerProfileChanged, PowerProfileState},
@@ -52,6 +56,8 @@ macro_rules! stated {
 }
 
 stated! {
+    ActivityChanged is ActivityState: newest, |s| s.activity.clone();
+    TimezoneChanged is TimezoneState: newest, |s| s.timezone.clone();
     BatteryChanged is BatteryState: every, |s| s.battery.clone();
     PowerProfileChanged is PowerProfileState: newest, |s| s.power_profile.clone();
     PowerSleepChanged is PowerSleepState: every, |s| s.power_sleep.clone();

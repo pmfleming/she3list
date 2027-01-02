@@ -3,8 +3,6 @@ use crate::Component;
 
 /// Complete Material Tonal Spot role-to-hex map changed.
 pub const THEME: &str = "theme.changed";
-/// Activity summary changed.
-pub const ACTIVITY: &str = "activity.changed";
 /// Workspace state changed.
 pub const WORKSPACES: &str = "workspaces.changed";
 pub const WORKAREA: &str = "workarea.changed";
@@ -26,8 +24,6 @@ pub const NOTIFICATIONS: &str = "notifications.changed";
 pub const NOTIFICATION_ACTIVE: &str = "notifications.active.changed";
 /// Update readiness changed.
 pub const UPDATES: &str = "updates.changed";
-/// System timezone changed.
-pub const TIMEZONE: &str = "timezone.changed";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Stream {
@@ -56,12 +52,11 @@ const fn ordered(stream: Stream) -> Stream {
     }
 }
 
-static ALL: [Stream; 14] = TABLE;
-const TABLE: [Stream; 14] = {
-    use Component::{Activity, Bar, Compositor, Notifications};
+static ALL: [Stream; 12] = TABLE;
+const TABLE: [Stream; 12] = {
+    use Component::{Bar, Compositor, Notifications};
     [
         state(THEME, "theme", Bar),
-        state(ACTIVITY, "activity", Activity),
         state(WORKSPACES, "workspaces", Compositor),
         state(WORKAREA, "workarea", Compositor),
         state(COMPOSITOR, "compositor", Compositor),
@@ -77,7 +72,6 @@ const TABLE: [Stream; 14] = {
             Notifications,
         )),
         state(UPDATES, "updates", Bar),
-        state(TIMEZONE, "timezone", Activity),
     ]
 };
 

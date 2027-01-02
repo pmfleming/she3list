@@ -109,7 +109,6 @@ pub(crate) fn project(stream: &Stream, snapshot: &BarSnapshot) -> Value {
     }
     states! {
         THEME => theme,
-        ACTIVITY => activity,
         WORKSPACES => workspaces,
         WORKAREA => workarea,
         COMPOSITOR => compositor,
@@ -120,7 +119,6 @@ pub(crate) fn project(stream: &Stream, snapshot: &BarSnapshot) -> Value {
         NOTIFICATIONS => notifications,
         NOTIFICATION_ACTIVE => notification_active,
         UPDATES => updates,
-        TIMEZONE => timezone,
     }
 }
 

@@ -1,17 +1,14 @@
 //! Exercise the composition root without starting monitors or contacting host services.
-use super::{ActivityService, ApiService, MediaService, NotificationService, StateStore};
+use super::{ApiService, MediaService, NotificationService, StateStore};
 use crate::{activity::notifications::engine::NotificationEngine, protocol::stream};
 use serde_json::{Value, json};
 
 #[tokio::test]
 async fn dispatch_preserves_projection_publication_validation_and_failure_fences() {
-    let directory = tempfile::tempdir().unwrap();
     let state = StateStore::default();
-    let activity = ActivityService::in_dir(state.clone(), directory.path()).await;
     let notifications = NotificationService::native(NotificationEngine::new(state.clone()).await);
     let api = ApiService::new(
         state.clone(),
-        activity,
         notifications,
         MediaService::default(),
         crate::brightness::BrightnessService::new(state.clone()),
@@ -24,7 +21,7 @@ async fn dispatch_preserves_projection_publication_validation_and_failure_fences
     for streams in [
         json!([]),
         json!([stream::THEME]),
-        json!([stream::THEME, stream::ACTIVITY, stream::THEME]),
+        json!([stream::THEME, stream::UPDATES, stream::THEME]),
     ] {
         let expected: serde_json::Map<String, Value> = streams
             .as_array()
@@ -91,10 +88,6 @@ async fn dispatch_preserves_projection_publication_validation_and_failure_fences
     }
     for method in [
         "unknown",
-        "activity.unknown",
-        "locations.unknown",
-        "location.unknown",
-        "todos.unknown",
         "battery.unknown",
         "notifications.unknown",
         "audio.unknown",
@@ -107,32 +100,23 @@ async fn dispatch_preserves_projection_publication_validation_and_failure_fences
         );
     }
     assert_eq!(
-        api.dispatch("todos.create", json!({"title":"Local only"}))
-            .await["ok"],
-        true
-    );
-    assert_eq!(
         api.dispatch("notifications.setDnd", json!({"enabled":true}))
             .await["data"]["notifications"]["dnd"],
         true
     );
     state
-        .monitor_failed("activity", &[stream::ACTIVITY], "test failure")
+        .monitor_failed("updates", &[stream::UPDATES], "test failure")
         .await;
-    for params in [json!({}), json!({"streams":[stream::ACTIVITY]})] {
+    for params in [json!({}), json!({"streams":[stream::UPDATES]})] {
         let result = api.dispatch("bar.snapshot", params).await;
-        assert_eq!(result["data"]["snapshot"]["activity"]["available"], false);
+        assert_eq!(result["data"]["snapshot"]["updates"]["available"], false);
         assert!(
-            result["data"]["snapshot"]["activity"]["error"]
+            result["data"]["snapshot"]["updates"]["error"]
                 .as_str()
                 .unwrap()
                 .contains("test failure")
         );
     }
-    assert_eq!(
-        api.dispatch("activity.refresh", json!({})).await["data"]["activity"]["available"],
-        false
-    );
     assert_eq!(
         serde_json::to_value(state.read(|s| s.theme.clone()).await).unwrap(),
         resolved["data"]["theme"]

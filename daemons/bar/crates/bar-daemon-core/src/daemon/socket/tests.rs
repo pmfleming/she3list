@@ -1,10 +1,7 @@
 //! Real listener/D-Bus parity without starting monitors or touching host services.
 use super::*;
 use crate::{
-    activity::{
-        ActivityService,
-        notifications::{engine::NotificationEngine, service::NotificationService},
-    },
+    activity::notifications::{engine::NotificationEngine, service::NotificationService},
     api::ApiService,
     media::MediaService,
     state::StateStore,
@@ -52,11 +49,9 @@ async fn demand(state: &StateStore, expected: usize) {
     .await
     .unwrap();
 }
-async fn fixture_daemon(directory: &std::path::Path, state: StateStore) -> BarDaemon {
-    let activity = ActivityService::in_dir(state.clone(), directory).await;
+async fn fixture_daemon(state: StateStore) -> BarDaemon {
     let api = ApiService::new(
         state.clone(),
-        activity,
         NotificationService::native(NotificationEngine::new(state.clone()).await),
         MediaService::default(),
         crate::brightness::BrightnessService::new(state.clone()),
@@ -80,7 +75,7 @@ impl Fixture {
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(directory.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
         let state = StateStore::default();
-        let daemon = fixture_daemon(directory.path(), state.clone()).await;
+        let daemon = fixture_daemon(state.clone()).await;
         let subscriptions = daemon.subscriptions.clone();
         let bus = crate::battery::helper::authorization_tests::Bus::new();
         let server = bus.connection().await;

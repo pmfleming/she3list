@@ -23,7 +23,6 @@ use crate::{
 /// What an owner's monitors may consume; each owner takes only its share.
 pub(super) struct Inputs {
     pub(super) state: StateStore,
-    pub(super) activity: Option<Arc<ActivityService>>,
     pub(super) notifications: Arc<NotificationService>,
     pub(super) media: MediaService,
     pub(super) brightness: BrightnessService,
@@ -173,19 +172,9 @@ impl MonitorTasks {
         );
         tasks
     }
-    pub(super) fn activity(
-        Inputs {
-            state, activity, ..
-        }: Inputs,
-    ) -> Self {
+    pub(super) fn activity(state: StateStore, activity: Arc<ActivityService>) -> Self {
         let tasks = Self::empty(state.clone());
-        tasks.add(
-            "activity",
-            &[ACTIVITY],
-            activity
-                .expect("activity assembly owns the store")
-                .monitor(),
-        );
+        tasks.add("activity", &[ACTIVITY], activity.monitor());
         tasks.add("timezone", &[TIMEZONE], timezone::monitor(state.clone()));
         tasks.add(
             "session-sleep",

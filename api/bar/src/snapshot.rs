@@ -6,7 +6,6 @@ use serde_json::{Map, Value, json};
 
 use crate::{
     Published,
-    activity::{ActivityState, location::TimezoneState},
     displays::DisplayPolicyState,
     events,
     notifications::{active::NotificationActiveState, settings::NotificationState},
@@ -72,7 +71,6 @@ macro_rules! states {
 }
 
 states! {
-    Activity(ActivityState) in activity, stream::ACTIVITY;
     Audio(AudioState) in audio, stream::AUDIO, schema;
     Brightness(BrightnessState) in brightness, stream::BRIGHTNESS, schema;
     DisplayPolicy(DisplayPolicyState) in display_policy, stream::DISPLAY_POLICY;
@@ -81,7 +79,6 @@ states! {
     Notifications(NotificationState) in notifications, stream::NOTIFICATIONS;
     OsdHardware(OsdHardwareState) in osd_hardware, stream::OSD_HARDWARE;
     Theme(ThemeRoles) in theme, stream::THEME, schema;
-    Timezone(TimezoneState) in timezone, stream::TIMEZONE;
 }
 
 /// Which streams to read; without a list, all that the daemon has.
@@ -127,8 +124,7 @@ shelllist_daemon_core::declare_api! {
     daemons: [
         crate::BarDaemon,
         crate::NotificationDaemon,
-        crate::CompositorDaemon,
-        crate::ActivityDaemon
+        crate::CompositorDaemon
     ];
     reply: Reply;
     ReadSnapshot {

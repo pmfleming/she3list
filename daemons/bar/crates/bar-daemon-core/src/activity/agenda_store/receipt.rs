@@ -1,6 +1,8 @@
 //! One persisted-receipt validation contract for startup, lookup and restore.
+use super::super::refusal::kept;
 use super::model::{MutationResult, identifier, validate};
 use anyhow::{Result, ensure};
+use shelllist_daemon_core::field_name;
 
 pub(super) fn decode(
     request: &str,
@@ -8,7 +10,7 @@ pub(super) fn decode(
     body: &[u8],
     catalog_revision: u64,
 ) -> Result<MutationResult> {
-    identifier(request)?;
+    identifier(request, field_name!("request_id")).map_err(kept)?;
     ensure!(
         fingerprint.len() == 64 && fingerprint.bytes().all(|byte| byte.is_ascii_hexdigit()),
         "invalid receipt fingerprint"
@@ -22,10 +24,10 @@ pub(super) fn decode(
         "invalid receipt identity/revision/outcome"
     );
     if let Some(item) = &result.item {
-        validate(item)?;
+        validate(item).map_err(kept)?;
     }
     if let Some(id) = &result.deleted_id {
-        identifier(id)?;
+        identifier(id, field_name!("id")).map_err(kept)?;
     }
     Ok(result)
 }

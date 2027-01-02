@@ -4,8 +4,8 @@ The messages of the five session daemons of `daemons/bar`, as types. Each has a 
 own, and they are built and changed together. So this is one crate with a module for each
 daemon, and what they share is beside the modules.
 
-`power-daemon` is on the binary socket, as [`app`](../app) is: its module `power` has one table for
-each subject, and nothing of it is JSON. The other four still share one protocol, `bar-api`
+`power-daemon` and `activity-daemon` are on the binary socket, as [`app`](../app) is: their modules
+have one table for each subject, and nothing of them is JSON. The other three still share one protocol, `bar-api`
 version 2, one list of methods and one kind of event, and move one after the other.
 
 The general pattern is in [`../README.md`](../README.md). This file has what is
@@ -13,7 +13,7 @@ particular to `bar`: the plan, how far it is, and what does not fit.
 
 ## The plan
 
-100 methods and 19 streams. Each row moves as a whole: types, declaration, and the daemon
+101 methods and 19 streams. Each row moves as a whole: types, declaration, and the daemon
 using both for everything it reads and writes there. "Typed before" says what the daemon
 had before the row moved.
 
@@ -21,9 +21,9 @@ had before the row moved.
 |---|---|---|---|---|---|---|
 | 1 | Media | `bar-daemon` | `media.operation` | `media.changed` | parameters, results and state; dispatch by hand | done |
 | 1 | Snapshots, subscriptions, the parts of every event | all | `bar.snapshot` | | by hand | done |
-| 2 | Locations, weather, time zone | `activity-daemon` | `activity.refresh`, `locations.*` (3), `location.*` (5) | `activity.changed`, `timezone.changed` | state typed except the texts for display; the parameters inside functions; replies with `json!` | done |
-| 3 | Calendar range, to-dos | `activity-daemon` | `activity.queryRange`, `todos.*` (3) | (the above) | yes | done |
-| 3 | Agenda | `activity-daemon` | `agenda.*` (8) | (the above) | parameters yes; some results with `json!` | done |
+| 2 | Locations, weather, time zone | `activity-daemon` | `activity.snapshot`, `activity.refresh`, `locations.*` (3), `location.*` (5) | `activity.changed`, `timezone.changed` | | binary socket |
+| 3 | Calendar range, to-dos | `activity-daemon` | `activity.queryRange`, `todos.*` (3) | (the above) | | binary socket |
+| 3 | Agenda | `activity-daemon` | `agenda.*` (8) | (the above) | | binary socket |
 | 4 | Audio, brightness, hardware state | `bar-daemon` | `audio.*` (3), `brightness.*` (2) | `audio.changed`, `brightness.changed`, `osd-hardware.changed` | yes; audio already declared with a macro | done |
 | 5 | Battery | `power-daemon` | `power.snapshot`, `battery.*` (11) | `battery.changed`, `battery.operation` | | binary socket |
 | 6 | Power profile | `power-daemon` | `powerProfile.*` (4) | `power-profile.changed` | | binary socket |
@@ -35,7 +35,7 @@ had before the row moved.
 | 12 | Search | `bar-daemon` | `search.*` (3) | | requests yes, replies with `json!` | planned |
 | 13 | Updates | `bar-daemon` | `updates.refresh`; 8 more that it only passes on | `updates.changed` | state in `shelllist-update-status` | planned |
 
-80 methods and 15 streams are done: all that the panels Media, Time and weather and Displays
+81 methods and 15 streams are done: all that the panels Media, Time and weather and Displays
 read or call, and all that the daemons say about audio, battery, calendar and
 notifications. What a panel needs and no daemon says yet is not in this plan; it would be a
 new message.
@@ -69,8 +69,7 @@ socket the declaration writes these tests, and `tests/meaning.rs` has what the t
 
 `daemons/bar/crates/bar-daemon-core/src/daemon/subscriptions/socket_tests.rs` starts each
 daemon in a temporary directory, asks it over a socket as a caller does, and reads the
-answers with the types from here. The vendor, model and serial number of the battery,
-places, identifiers and times are made up.
+answers with the types from here. What is in them is made up.
 
 ## Where things are
 
@@ -81,10 +80,10 @@ places, identifiers and times are made up.
 | `displays` | `compositor-daemon` | `output`, `layout`, `profiles`, `focus` |
 | `notifications` | `notification-daemon` | `active`, `history`, `center`, `settings` |
 | `power` | `power-daemon` | `battery`, `operations`, `profile`, `sleep` |
-| `published` | `power-daemon` | the number of a state, and which start of the daemon it belongs to |
-| `snapshot`, `events`, `stream`, `publication`, `replies`, `component` | the other four | what they share |
+| `published` | `power-daemon`, `activity-daemon` | the number of a state, and which start of the daemon it belongs to |
+| `snapshot`, `events`, `stream`, `publication`, `replies`, `component` | the other three | what they share |
 
-A module has one `declare_api!` for what one part of its daemon answers, so `power` has five.
+A module has one `declare_api!` for what one part of its daemon answers, so `power` has five and `activity` four.
 In the daemon, the part implements `Handler`, `api.rs` finds it with `Route` and sends the call
 there with `answer!`, and the codes and texts of refusals are in `protocol.rs` and `protocol/`.
 
@@ -110,7 +109,7 @@ act, such as `displayFocus.reset`.
   not follow from the types: examples that lack fields, results with a sentence in them.
   So most methods have `registry:` in `declare_api!`. Remove it when the contract may
   change; what the macro makes is better.
-* **The code of wrong parameters differs by family.** `location*`, `agenda.*`, `displayLayout.*`,
+* **The code of wrong parameters differs by family.** `displayLayout.*`,
   `displayProfiles.*` and `displayFocus.*` have a code of their own for everything; the
   others answer `validation-error`. See `protocol::refuse` in the daemon.
 * **States beside replies.** When a reply has a field called like a stream, the daemon adds
@@ -126,7 +125,7 @@ act, such as `displayFocus.reset`.
 * **Parameters from a form.** `displayLayout.preview` takes numbers as text, and what the
   daemon said about the display before. `displays/draft.rs` reads that; what a caller
   writes with `Preview` is plain.
-* **Types that are closed.** Places, the agenda, the sleep policy, layouts and profiles of displays, and
+* **Types that are closed.** The sleep policy, layouts and profiles of displays, and
   settings of notifications are also parameters or files with `deny_unknown_fields`. They cannot get a
   field without a new version. A theme can only get colours.
 

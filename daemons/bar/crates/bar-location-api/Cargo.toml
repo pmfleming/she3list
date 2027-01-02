@@ -6,6 +6,5 @@ rust-version.workspace = true
 license.workspace = true
 
 [dependencies]
-anyhow = "1"
 bar-api = { path = "../../../../api/bar" }
 chrono-tz = "0.10"

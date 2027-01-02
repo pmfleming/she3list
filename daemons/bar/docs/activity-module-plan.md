@@ -95,19 +95,7 @@ Weather locations are optional and configuration-owned; city names and coordinat
 
 ## API
 
-Additive bar-api v1 methods:
-
-- `activity.queryRange`
-- `activity.refresh`
-- `todos.create`
-- `todos.complete`
-- `todos.delete`
-
-Additive stream:
-
-- `activity.changed`
-
-`activity.queryRange` is bounded to 370 days. State streams carry complete compact domain values and preserve the existing subscribed/changed/lagged recovery contract.
+They are the tables of [`bar_api::activity`](../../../api/bar/src/activity), on the socket of `activity-daemon`. `activity.queryRange` is bounded to 370 days. Each stream begins with the whole compact state; a caller that is slow gets the newest one.
 
 ## Notification migration
 

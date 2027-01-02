@@ -489,10 +489,10 @@ mod tests {
         weather(&mut projected, now);
         // No forecast: the sun is still computed, nothing else is invented.
         assert_eq!(json!(projected.display)["sun_estimated"], true);
-        assert!(json!(projected.display).get("temperature").is_none());
+        assert!(projected.display.as_ref().unwrap().temperature.is_empty());
         projected.timezone = "invalid".into();
         weather(&mut projected, now);
-        assert_eq!(json!(projected.display), json!({}));
+        assert_eq!(projected.display, Some(Default::default()));
         assert!(projected.solar_noon.is_none());
     }
     #[test]
@@ -571,7 +571,7 @@ mod tests {
             false,
             "no sunrise follows the data"
         );
-        assert!(json!(projected.display).get("sky_phase").is_none());
+        assert_eq!(field(&projected, "sky_phase"), "");
 
         projected.daily[1].sunrise_unix_ms = utc(18, 7, 1);
         projected.daily[1].sunset_unix_ms = utc(18, 15, 45);
@@ -628,7 +628,10 @@ mod tests {
         update(&mut state, before);
         assert!(state.locations[0].clock_unavailable);
         assert_eq!(state.locations[0].subtitle, "Timezone unavailable");
-        assert_eq!(json!(state.locations[0].clock.clock_display), json!({}));
+        assert_eq!(
+            state.locations[0].clock.clock_display,
+            Some(Default::default())
+        );
     }
     #[test]
     fn sun_and_sky_survive_an_unavailable_forecast() {

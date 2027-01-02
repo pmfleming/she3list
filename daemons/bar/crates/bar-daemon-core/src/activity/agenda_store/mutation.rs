@@ -1,6 +1,7 @@
 //! Record-level mutation policy, independent of transaction and SQL mechanics.
 use super::model::*;
-use anyhow::{Context, Result, anyhow, ensure};
+use anyhow::{Context, Result, anyhow};
+use shelllist_daemon_tokio::frames::say;
 
 pub(super) fn create_record(id: String, item: NewItem, now: i64) -> Record {
     let mut record = Record {
@@ -39,21 +40,37 @@ pub(super) fn create_record(id: String, item: NewItem, now: i64) -> Record {
     record
 }
 
+pub(super) fn same_revision(record: &Record, expected: u64) -> Result<()> {
+    if record.revision == expected {
+        Ok(())
+    } else {
+        Err(changed())
+    }
+}
+
+pub(super) fn changed() -> anyhow::Error {
+    say(NotChanged::Changed, "revision conflict")
+}
+
 pub(super) fn patch_record(
     mut record: Record,
     expected_revision: u64,
     patch: ItemPatch,
     now: i64,
 ) -> Result<Record> {
-    ensure!(record.revision == expected_revision, "revision conflict");
-    ensure!(record.capabilities.write, "source is read-only");
+    same_revision(&record, expected_revision)?;
+    if !record.capabilities.write {
+        return Err(say(NotChanged::ReadOnly, "source is read-only"));
+    }
     if let Some(mut task) = patch.task {
-        ensure!(record.kind == ItemKind::Task, "task fields on event");
+        if record.kind != ItemKind::Task {
+            return Err(say(NotChanged::OtherKind, "task fields on event"));
+        }
         // Stored reads already validate this invariant, but mutation policy also
         // makes its requirement explicit rather than panicking on a missing task.
         let old = record.task.as_ref().context("task details required")?;
-        if task.completed != old.completed {
-            ensure!(record.capabilities.complete, "source cannot complete");
+        if task.completed != old.completed && !record.capabilities.complete {
+            return Err(say(NotChanged::ReadOnly, "source cannot complete"));
         }
         task.completed_unix_ms = match (task.completed, task.completed_unix_ms, old.completed) {
             (false, _, _) => None,

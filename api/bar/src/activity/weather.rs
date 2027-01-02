@@ -1,4 +1,8 @@
 //! The forecast of a place, with the texts that a view shows.
+//!
+//! [`WeatherState`], [`WeatherHour`] and [`WeatherDay`] are also what the store of the daemon keeps
+//! of a forecast, without the texts. Their names and the attributes of `serde` on them are those of
+//! the store.
 use serde::{Deserialize, Serialize};
 
 use super::sky::SolarNoon;
@@ -67,88 +71,56 @@ pub struct WeatherDay {
     pub sunset_unix_ms: i64,
 }
 
-/// The texts and proportions of a [`WeatherState`]. A text that is empty here is absent
-/// on the wire: then the daemon does not know it. Known, but without a value, is "—".
+/// The texts and proportions of a [`WeatherState`]. The daemon does not
+/// know a text that is empty. Known, but without a value, is "—".
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
 pub struct WeatherDisplay {
     // From the forecast.
-    #[serde(skip_serializing_if = "String::is_empty")]
     pub temperature: String,
-    #[serde(skip_serializing_if = "String::is_empty")]
     pub apparent_temperature: String,
-    #[serde(skip_serializing_if = "String::is_empty")]
     pub low: String,
-    #[serde(skip_serializing_if = "String::is_empty")]
     pub high: String,
-    #[serde(skip_serializing_if = "String::is_empty")]
     pub precipitation: String,
-    #[serde(skip_serializing_if = "String::is_empty")]
     pub wind: String,
     /// When the forecast was read.
-    #[serde(skip_serializing_if = "String::is_empty")]
     pub updated: String,
     /// `night`, `storm`, `wet`, `overcast` or `clear`.
-    #[serde(skip_serializing_if = "String::is_empty")]
     pub palette: String,
     /// Which of [`WeatherState::hourly`] to show, the next twelve hours at most.
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub hour_indices: Option<Vec<usize>>,
 
     // Also without a forecast, from the coordinates.
     /// The local time of the place.
-    #[serde(skip_serializing_if = "String::is_empty")]
     pub time: String,
-    #[serde(skip_serializing_if = "String::is_empty")]
     pub sunrise: String,
-    #[serde(skip_serializing_if = "String::is_empty")]
     pub sunset: String,
-    #[serde(skip_serializing_if = "String::is_empty")]
     pub solar_noon: String,
-    #[serde(skip_serializing_if = "String::is_empty")]
     pub daylight: String,
     /// Whether the sun rises and sets today.
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub sun_available: Option<bool>,
     /// Computed, because there is no forecast.
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub sun_estimated: Option<bool>,
-    #[serde(skip_serializing_if = "String::is_empty")]
     pub sun_altitude: String,
     /// Negative below the horizon.
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub sun_altitude_degrees: Option<f64>,
-    #[serde(skip_serializing_if = "String::is_empty")]
     pub sun_peak_altitude: String,
 
-    // The daylight or the night that is now. Absent where that has no beginning and end.
-    #[serde(skip_serializing_if = "Option::is_none")]
+    // The daylight or the night that is now. `None` where that has no beginning and end.
     pub sky_available: Option<bool>,
     /// `day` or `night`.
-    #[serde(skip_serializing_if = "String::is_empty")]
     pub sky_phase: String,
     /// The beginning is estimated.
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub sky_approximate: Option<bool>,
     /// From 0 to 1.
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub sky_progress: Option<f64>,
-    #[serde(skip_serializing_if = "String::is_empty")]
     pub sky_start: String,
-    #[serde(skip_serializing_if = "String::is_empty")]
     pub sky_mid: String,
-    #[serde(skip_serializing_if = "String::is_empty")]
     pub sky_end: String,
-    #[serde(skip_serializing_if = "String::is_empty")]
     pub sky_remaining: String,
-    #[serde(skip_serializing_if = "String::is_empty")]
     pub sky_length: String,
     /// A time of day as a part of 24 hours, for a dial.
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub sky_start_clock_fraction: Option<f64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub sky_end_clock_fraction: Option<f64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub now_clock_fraction: Option<f64>,
 }
 

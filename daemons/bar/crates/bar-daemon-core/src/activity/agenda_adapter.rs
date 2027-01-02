@@ -3,6 +3,7 @@ use super::{
     agenda_projection::date,
     agenda_store::model::*,
     model::{ActivityEvent, TodoItem},
+    refusal::kept,
 };
 use anyhow::{Context, Result};
 use sha2::{Digest, Sha256};
@@ -49,7 +50,7 @@ pub(super) fn imported(event: &ActivityEvent) -> Result<Record> {
             ..Schedule::default()
         }
     };
-    validate_schedule(&schedule, true)?;
+    validate_schedule(&schedule, true).map_err(kept)?;
     let record = Record {
         id: imported_id(event),
         kind: ItemKind::Event,
@@ -77,7 +78,7 @@ pub(super) fn imported(event: &ActivityEvent) -> Result<Record> {
         }),
         task: None,
     };
-    validate(&record)?;
+    validate(&record).map_err(kept)?;
     Ok(record)
 }
 pub(super) fn legacy_event<T: chrono::TimeZone>(

@@ -1,7 +1,10 @@
+use super::super::refusal::{Cause, kept};
 use super::{model::*, mutation, receipt};
 use anyhow::{Context, Result, anyhow, ensure};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use shelllist_daemon_core::field_name;
+use shelllist_daemon_tokio::frames::say;
 use std::{
     fs::{self, File, OpenOptions},
     io::Write,
@@ -76,6 +79,9 @@ impl Mutation {
             | Self::Delete { request_id, .. } => request_id,
         }
     }
+}
+fn missing() -> anyhow::Error {
+    say(NotChanged::NotFound, "item not found")
 }
 pub(super) fn fingerprint(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
@@ -285,7 +291,7 @@ impl Database {
                     // Commit may have become durable despite its error. No subsequent
                     // writes until reopening reconciles receipts and the catalog.
                     self.blocked = true;
-                    Err(error.into())
+                    Err(Cause::Unconfirmed.after(error, "agenda commit failed; resolve by receipt"))
                 }
             },
             Err(error) => Err(error),
@@ -302,8 +308,10 @@ impl Database {
         if let Err(error) = self.harden_sidecars() {
             self.blocked = true;
             if result.is_ok() {
-                return Err(error)
-                    .context("committed but sidecar protection failed; resolve by receipt");
+                return Err(Cause::Unconfirmed.after(
+                    error,
+                    "committed but sidecar protection failed; resolve by receipt",
+                ));
             }
         }
         result
@@ -323,11 +331,10 @@ impl Database {
         let migrations = self
             .integer("SELECT coalesce(sum(length(payload)),0) FROM migrations")
             .await?;
-        ensure!(
+        within(
             items + receipts + migrations <= 100 * 1024 * 1024,
-            "agenda payload capacity reached; export and reconcile explicitly"
-        );
-        Ok(())
+            "agenda payload capacity reached; export and reconcile explicitly",
+        )
     }
     pub(super) async fn invalidate_catalog(&mut self) -> Result<u64> {
         ensure!(!self.read_only && !self.blocked, "agenda writes fenced");
@@ -349,7 +356,7 @@ impl Database {
     async fn decode_row(&self, row: &turso::Row) -> Result<Record> {
         let bytes: Vec<u8> = row.get(5)?;
         let record: Record = serde_json::from_slice(&bytes)?;
-        validate(&record)?;
+        validate(&record).map_err(kept)?;
         ensure!(
             record.id == row.get::<String>(0)?
                 && record.source_id == row.get::<String>(1)?
@@ -396,10 +403,10 @@ impl Database {
         // A failed rollback may leave this owner inside its own transaction.
         // Such reads can see uncommitted items/receipts, not durable outcomes.
         // An ambiguous COMMIT that ended the transaction is still resolvable.
-        ensure!(
-            !self.blocked || self.conn.is_autocommit()?,
-            "agenda reads fenced until transaction recovery"
-        );
+        if self.blocked && !self.conn.is_autocommit()? {
+            let sentence = "agenda reads fenced until transaction recovery";
+            return Err(Cause::Unavailable.because(sentence));
+        }
         Ok(())
     }
     pub(super) async fn snapshot(&self) -> Result<Snapshot> {
@@ -458,7 +465,7 @@ impl Database {
     }
     pub(super) async fn receipt(&self, request: &str) -> Result<Option<(String, MutationResult)>> {
         self.ensure_committed_reads()?;
-        identifier(request)?;
+        identifier(request, field_name!("request_id"))?;
         let row = self
             .conn
             .query(
@@ -501,9 +508,11 @@ impl Database {
             !self.read_only,
             "existing-only maintenance store is read-only"
         );
-        ensure!(!self.blocked, "agenda writes fenced");
+        if self.blocked {
+            return Err(Cause::Unavailable.because("agenda writes fenced"));
+        }
         let request = mutation.request_id().to_owned();
-        identifier(&request)?;
+        identifier(&request, field_name!("request_id"))?;
         // Reject oversized envelopes before allocating a serialized fingerprint.
         match &mutation {
             Mutation::Create { item, .. } => validate_new(item)?,
@@ -512,25 +521,28 @@ impl Database {
         }
         let hash = fingerprint(&serde_json::to_vec(&mutation)?);
         if let Some((previous, result)) = self.receipt(&request).await? {
-            ensure!(hash == previous, "request_id fingerprint mismatch");
+            if hash != previous {
+                let sentence = "request_id fingerprint mismatch";
+                return Err(say(NotChanged::NameUsed, sentence));
+            }
             return Ok(result);
         }
         // Never evict receipts: an old uncertain mutation must not become replayable.
-        ensure!(
+        within(
             self.integer("SELECT count(*) FROM operation_receipts")
                 .await?
-                < 100000,
-            "receipt capacity reached; export and reconcile explicitly"
-        );
+                < 100_000,
+            "receipt capacity reached; export and reconcile explicitly",
+        )?;
         self.conn.execute("BEGIN IMMEDIATE", ()).await?;
         let result = self.apply(mutation, &request, &hash).await;
         self.finish(result).await
     }
     async fn create_item(&self, request: &str, item: NewItem, now: i64) -> Result<Record> {
-        ensure!(
-            self.integer("SELECT count(*) FROM items").await? < 10000,
-            "agenda item capacity reached"
-        );
+        within(
+            self.integer("SELECT count(*) FROM items").await? < 10_000,
+            "agenda item capacity reached",
+        )?;
         ensure!(
             self.capabilities("local").await?.write,
             "local source is read-only"
@@ -547,10 +559,7 @@ impl Database {
         patch: ItemPatch,
         now: i64,
     ) -> Result<Record> {
-        let record = self
-            .get(id)
-            .await?
-            .ok_or_else(|| anyhow!("item not found"))?;
+        let record = self.get(id).await?.ok_or_else(missing)?;
         let record = mutation::patch_record(record, expected_revision, patch, now)?;
         let changes = self
             .conn
@@ -564,26 +573,27 @@ impl Database {
                 ],
             )
             .await?;
-        ensure!(changes == 1, "revision conflict");
+        if changes != 1 {
+            return Err(mutation::changed());
+        }
         Ok(record)
     }
     async fn delete_item(&self, id: &str, expected_revision: u64) -> Result<()> {
-        let record = self
-            .get(id)
-            .await?
-            .ok_or_else(|| anyhow!("item not found"))?;
-        ensure!(record.revision == expected_revision, "revision conflict");
-        ensure!(record.capabilities.delete, "source cannot delete");
-        ensure!(
-            self.conn
-                .execute(
-                    "DELETE FROM items WHERE id=? AND revision=?",
-                    params![id, expected_revision as i64]
-                )
-                .await?
-                == 1,
-            "revision conflict"
-        );
+        let record = self.get(id).await?.ok_or_else(missing)?;
+        mutation::same_revision(&record, expected_revision)?;
+        if !record.capabilities.delete {
+            return Err(say(NotChanged::ReadOnly, "source cannot delete"));
+        }
+        let deleted = self
+            .conn
+            .execute(
+                "DELETE FROM items WHERE id=? AND revision=?",
+                params![id, expected_revision as i64],
+            )
+            .await?;
+        if deleted != 1 {
+            return Err(mutation::changed());
+        }
         Ok(())
     }
     async fn apply(&self, mutation: Mutation, request: &str, hash: &str) -> Result<MutationResult> {
@@ -710,7 +720,7 @@ impl Database {
         let result = async {
             self.conn.execute("DELETE FROM sources", ()).await?;
             for (id, w, d, c) in export.sources {
-                identifier(&id)?;
+                identifier(&id, field_name!("source_id"))?;
                 self.conn
                     .execute("INSERT INTO sources VALUES(?,?,?,?)", params![id, w, d, c])
                     .await?;

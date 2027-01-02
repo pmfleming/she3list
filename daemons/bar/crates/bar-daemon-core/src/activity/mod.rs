@@ -17,6 +17,7 @@ pub(crate) mod notifications;
 pub(crate) mod place_search;
 pub(crate) mod presentation;
 pub(crate) mod provider;
+pub(crate) mod refusal;
 mod service;
 mod weather;
 

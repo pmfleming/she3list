@@ -170,7 +170,9 @@ async fn finish(store: &Store, operation: Result<()>) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::activity::agenda_store::model::{ItemPatch, NewItem};
+    use bar_api::activity::agenda::{
+        ChecklistStep, EventDetails, ItemKind, ItemPatch, Link, NewItem, TaskDetails,
+    };
     use serde_json::{Value, json};
 
     async fn export(root: &Path, output: &Path) -> Result<()> {
@@ -223,12 +225,24 @@ mod tests {
         let store = Store::open(root.clone(), Some(legacy.clone()))
             .await
             .unwrap();
-        let new_item: NewItem = serde_json::from_value(json!({
-            "kind": "task", "title": "Post-migration edit", "notes": "plain\r\n🦀",
-            "links": [{"id":"link", "label":"reference", "url":"https://example.org"}],
-            "task": {"priority":42, "checklist":[{"id":"step","text":"independent","checked":true}]}
-        }))
-        .unwrap();
+        let new_item = NewItem {
+            notes: "plain\r\n🦀".into(),
+            links: vec![Link {
+                id: "link".into(),
+                label: "reference".into(),
+                url: "https://example.org".into(),
+            }],
+            task: Some(TaskDetails {
+                priority: 42,
+                checklist: vec![ChecklistStep {
+                    id: "step".into(),
+                    text: "independent".into(),
+                    checked: true,
+                }],
+                ..Default::default()
+            }),
+            ..NewItem::new(ItemKind::Task, "Post-migration edit")
+        };
         let created = store
             .create("create-request".into(), new_item)
             .await
@@ -351,8 +365,7 @@ mod tests {
         let temp = private_tempdir();
         let root = temp.path().join("store");
         let store = Store::open(root.clone(), None).await.unwrap();
-        let item =
-            serde_json::from_value(json!({"kind":"task", "title":"Do not overwrite"})).unwrap();
+        let item = NewItem::new(ItemKind::Task, "Do not overwrite");
         store.create("keep".into(), item).await.unwrap();
         let backup = temp.path().join("backup.json");
         let before = offline_backup(store, &root, &backup).await;
@@ -448,9 +461,14 @@ mod tests {
         };
         futures::executor::block_on(async {
             let store = Store::open(root.into(), None).await.unwrap();
-            let item: NewItem = serde_json::from_value(json!({
-                "kind": "event", "title": "Committed in WAL", "event": {"location":"Room", "people":["Person"]}
-            })).unwrap();
+            let item = NewItem {
+                event: Some(EventDetails {
+                    location: "Room".into(),
+                    people: vec!["Person".into()],
+                    ..Default::default()
+                }),
+                ..NewItem::new(ItemKind::Event, "Committed in WAL")
+            };
             store.create("wal-receipt".into(), item).await.unwrap();
             // No drop, checkpoint or shutdown: the export must recover the committed WAL.
             std::process::exit(0);
@@ -489,7 +507,7 @@ mod tests {
         let temp = private_tempdir();
         let original = temp.path().join("original");
         let store = Store::open(original.clone(), None).await.unwrap();
-        let item = serde_json::from_value(json!({"kind":"event", "title":"Valid"})).unwrap();
+        let item = NewItem::new(ItemKind::Event, "Valid");
         store.create("receipt".into(), item).await.unwrap();
         let good = temp.path().join("good.json");
         let bytes = offline_backup(store, &original, &good).await;

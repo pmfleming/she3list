@@ -1,14 +1,31 @@
 //! Service integration: all mutations (including todos.*) use one Turso owner.
 use super::ActivityService;
 use crate::activity::{
-    agenda, agenda_adapter, agenda_projection::Projection, agenda_store::model::*, model::TodoItem,
+    agenda, agenda_adapter,
+    agenda_projection::{Projection, date},
+    agenda_store::model::*,
+    model::TodoItem,
+    refusal::{Cause, check},
 };
 use anyhow::{Context, Result, ensure};
 use bar_api::activity::agenda::{
-    CatalogInfo, Item, ListRequest, ListResult, MarkersRequest, MarkersResult, SourceDiagnostics,
+    CatalogInfo, Item, ListRequest, ListResult, MarkersRequest, MarkersResult, NotRead,
+    SourceDiagnostics,
 };
 use chrono::Utc;
+use shelllist_daemon_core::{field_name, socket::Rule};
+use shelllist_daemon_tokio::frames::say;
 use std::sync::atomic::Ordering;
+
+fn unavailable() -> anyhow::Error {
+    Cause::Unavailable.because("Agenda store unavailable")
+}
+fn missing(sentence: &'static str) -> anyhow::Error {
+    say(NotChanged::NotFound, sentence)
+}
+fn no_task() -> anyhow::Error {
+    say(NotChanged::OtherKind, "item is not a task")
+}
 
 impl ActivityService {
     pub(crate) async fn shutdown(&self) -> Result<()> {
@@ -50,7 +67,9 @@ impl ActivityService {
                 .ok()
                 .or_else(|| iana_time_zone::get_timezone().ok())
         };
-        let zone: chrono_tz::Tz = name.parse().ok().or_else(|| system()?.trim_start_matches(':').parse().ok()).context("System timezone unavailable; agenda projection is fenced until a valid IANA zone is known")?;
+        let zone: chrono_tz::Tz = name.parse().ok().or_else(|| system()?.trim_start_matches(':').parse().ok()).ok_or_else(|| {
+            Cause::NoTimezone.because("System timezone unavailable; agenda projection is fenced until a valid IANA zone is known")
+        })?;
         Ok((
             Projection {
                 today: now.with_timezone(&zone).date_naive(),
@@ -204,13 +223,11 @@ impl ActivityService {
         Ok(result)
     }
     pub(crate) async fn agenda_get(&self, id: &str) -> Result<Item> {
-        ensure!(
-            !id.trim().is_empty() && id.len() <= 512,
-            "invalid agenda id"
-        );
+        identifier(id, field_name!("id"))?;
         let (p, zone) = self.agenda_context().await?;
         let (catalog, revision, _, _) = self.cached_catalog(&p, &zone).await?;
-        let item = catalog.get(id).context("agenda item not found")?;
+        let item =
+            (catalog.get(id)).ok_or_else(|| say(NotRead::NotFound, "agenda item not found"))?;
         Ok(Item {
             item: item.clone(),
             catalog_revision: revision,
@@ -228,17 +245,12 @@ impl ActivityService {
         Ok(())
     }
     pub(crate) async fn agenda_receipt(&self, id: String) -> Result<Option<MutationResult>> {
-        ensure!(
-            !id.trim().is_empty() && id.len() <= 512,
-            "invalid request id"
-        );
+        identifier(&id, field_name!("request_id"))?;
         let _guard = self.todo_guard.lock().await;
         let store = {
             let data = self.data.read().await;
             data.readable_agenda()?;
-            data.agenda_store
-                .clone()
-                .context("Agenda store unavailable")?
+            data.agenda_store.clone().ok_or_else(unavailable)?
         };
         let receipt = store.receipt(id).await?;
         let cached_revision = self
@@ -265,7 +277,17 @@ impl ActivityService {
             self.todo_sequence.fetch_add(1, Ordering::Relaxed)
         )
     }
+    /// Takes over what the store has done. It is done, also when this fails.
     async fn accept_agenda(&self, result: MutationResult) -> Result<MutationResult> {
+        self.follow_agenda(&result).await.map_err(|error| {
+            Cause::Unconfirmed.after(
+                error,
+                "agenda changed but not read again; resolve by receipt",
+            )
+        })?;
+        Ok(result)
+    }
+    async fn follow_agenda(&self, result: &MutationResult) -> Result<()> {
         let (cached_revision, store) = {
             let data = self.data.read().await;
             (
@@ -278,21 +300,17 @@ impl ActivityService {
         if result.catalog_revision > cached_revision.saturating_add(1) {
             // A missing completion must not leave an incremental cache gap.
             let store = store.context("Agenda store unavailable")?;
-            self.reload_agenda_snapshot(&store).await?;
-            return Ok(result);
+            return self.reload_agenda_snapshot(&store).await;
         }
-        let changed = self.data.write().await.apply_agenda_result(&result)?;
+        let changed = self.data.write().await.apply_agenda_result(result)?;
         if changed {
             self.publish_state(None).await;
         }
-        Ok(result)
+        Ok(())
     }
     async fn check_agenda_capacity(&self, replacing: Option<&str>, extra: usize) -> Result<()> {
         let data = self.data.read().await;
-        let snapshot = data
-            .agenda_snapshot
-            .as_ref()
-            .context("Agenda store unavailable")?;
+        let snapshot = data.agenda_snapshot.as_ref().ok_or_else(unavailable)?;
         let mut bytes = extra.saturating_add(4096); // reserved record metadata growth
         for item in snapshot
             .items
@@ -305,11 +323,10 @@ impl ActivityService {
             bytes =
                 bytes.saturating_add(serde_json::to_vec(&agenda_adapter::imported(event)?)?.len());
         }
-        ensure!(
+        within(
             bytes <= 100 * 1024 * 1024,
-            "combined agenda catalog exceeds 100 MiB; remove records or sources before retrying"
-        );
-        Ok(())
+            "combined agenda catalog exceeds 100 MiB; remove records or sources before retrying",
+        )
     }
     pub(crate) async fn agenda_create(
         &self,
@@ -335,10 +352,9 @@ impl ActivityService {
         let _guard = self.todo_guard.lock().await;
         let store = self.writable_agenda().await?;
         if store.receipt(request_id.clone()).await?.is_none() {
-            let mut candidate = store
-                .get(id.clone())
-                .await?
-                .context("agenda item not found or imported calendar is read-only")?;
+            let mut candidate = store.get(id.clone()).await?.ok_or_else(|| {
+                missing("agenda item not found or imported calendar is read-only")
+            })?;
             if let Some(v) = &patch.title {
                 candidate.title = v.clone();
             }
@@ -381,12 +397,38 @@ impl ActivityService {
         due_date: Option<String>,
         priority: u8,
     ) -> Result<TodoItem> {
-        ensure!(!title.trim().is_empty(), "todo title cannot be empty");
-        ensure!(priority <= 9, "todo priority must be between 0 and 9");
-        ensure!(
+        check(
+            !title.trim().is_empty(),
+            field_name!("title"),
+            Rule::Empty,
+            "todo title cannot be empty",
+        )?;
+        check(
+            priority <= 9,
+            field_name!("priority"),
+            Rule::Range { least: 0, most: 9 },
+            "todo priority must be between 0 and 9",
+        )?;
+        check(
             due_date.is_none() || due_unix_ms.is_none(),
-            "todo due date and instant are incompatible"
-        );
+            field_name!("due_date"),
+            Rule::Against {
+                other: field_name!("due_unix_ms"),
+            },
+            "todo due date and instant are incompatible",
+        )?;
+        check(
+            due_date.as_deref().is_none_or(|day| date(day).is_ok()),
+            field_name!("due_date"),
+            Rule::Form,
+            "invalid civil date",
+        )?;
+        check(
+            due_unix_ms.is_none_or(|at| chrono::DateTime::from_timestamp_millis(at).is_some()),
+            field_name!("due_unix_ms"),
+            Rule::Form,
+            "invalid instant",
+        )?;
         let schedule = if due_unix_ms.is_some() {
             let (_, timezone) = self.agenda_context().await?;
             Schedule {
@@ -427,8 +469,8 @@ impl ActivityService {
         let record = store
             .get(id.into())
             .await?
-            .with_context(|| format!("todo {id} was not found"))?;
-        let mut task = record.task.context("item is not a task")?;
+            .ok_or_else(|| missing("todo was not found"))?;
+        let mut task = record.task.ok_or_else(no_task)?;
         task.completed = completed;
         task.completed_unix_ms = completed.then(crate::time::unix_ms_i64);
         let result = store
@@ -452,8 +494,10 @@ impl ActivityService {
         let record = store
             .get(id.into())
             .await?
-            .with_context(|| format!("todo {id} was not found"))?;
-        ensure!(record.kind == ItemKind::Task, "item is not a task");
+            .ok_or_else(|| missing("todo was not found"))?;
+        if record.kind != ItemKind::Task {
+            return Err(no_task());
+        }
         let result = store
             .delete(self.legacy_request(), id.into(), record.revision)
             .await?;

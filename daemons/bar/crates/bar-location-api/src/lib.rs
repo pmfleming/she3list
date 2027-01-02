@@ -1,30 +1,66 @@
 //! Validated place identities shared by the catalog and privileged authority.
-use anyhow::{Context, Result, ensure};
 pub use bar_api::activity::location::Place;
-use std::collections::HashMap;
+use std::{collections::HashMap, error::Error, fmt};
+
+/// The most bytes that each of the names of a place has.
+pub const MOST_LABEL: usize = 240;
 
 /// What a place has to be before a daemon keeps it or passes it on.
 pub trait Validate {
-    fn validate(&self) -> Result<()>;
+    fn validate(&self) -> Result<(), WrongPlace>;
 }
 
+/// What of a place is wrong.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WrongPlace {
+    /// It has no name.
+    Nameless,
+    Name,
+    Country,
+    Region,
+    Latitude,
+    Longitude,
+    Timezone,
+}
+
+impl fmt::Display for WrongPlace {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(match self {
+            Self::Nameless => "place name is required",
+            Self::Name | Self::Country | Self::Region => "invalid place label",
+            Self::Latitude | Self::Longitude => "invalid place coordinates",
+            Self::Timezone => "invalid place timezone",
+        })
+    }
+}
+
+impl Error for WrongPlace {}
+
 impl Validate for Place {
-    fn validate(&self) -> Result<()> {
-        for text in [&self.name, &self.country, &self.region] {
-            ensure!(
-                text.len() <= 240 && !text.chars().any(char::is_control),
-                "invalid place label"
-            );
+    fn validate(&self) -> Result<(), WrongPlace> {
+        let label = |text: &str| text.len() <= MOST_LABEL && !text.chars().any(char::is_control);
+        let wrong = [
+            (!label(&self.name), WrongPlace::Name),
+            (!label(&self.country), WrongPlace::Country),
+            (!label(&self.region), WrongPlace::Region),
+            (self.name.trim().is_empty(), WrongPlace::Nameless),
+            (
+                !(-90.0..=90.0).contains(&self.latitude),
+                WrongPlace::Latitude,
+            ),
+            (
+                !(-180.0..=180.0).contains(&self.longitude),
+                WrongPlace::Longitude,
+            ),
+            (
+                self.timezone.parse::<chrono_tz::Tz>().is_err(),
+                WrongPlace::Timezone,
+            ),
+        ];
+        match wrong.into_iter().find(|(wrong, _)| *wrong) {
+            Some((_, what)) => Err(what),
+            None => Ok(()),
         }
-        ensure!(!self.name.trim().is_empty(), "place name is required");
-        ensure!(
-            (-90.0..=90.0).contains(&self.latitude) && (-180.0..=180.0).contains(&self.longitude),
-            "invalid place coordinates"
-        );
-        self.timezone
-            .parse::<chrono_tz::Tz>()
-            .context("invalid place timezone")?;
-        Ok(())
     }
 }
 
@@ -72,9 +108,13 @@ mod tests {
             latitude: f64::NAN,
             longitude: 4.9,
         };
-        assert!(place.validate().is_err());
+        assert_eq!(place.validate(), Err(WrongPlace::Latitude));
         place.latitude = 52.4;
         place.name = "\n".into();
-        assert!(place.validate().is_err());
+        assert_eq!(place.validate(), Err(WrongPlace::Name));
+        place.name = " ".into();
+        assert_eq!(place.validate(), Err(WrongPlace::Nameless));
+        place.name = "Amsterdam".into();
+        assert_eq!(place.validate(), Ok(()));
     }
 }

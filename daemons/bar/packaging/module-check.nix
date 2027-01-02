@@ -59,13 +59,12 @@ assert
 assert
   session.systemd.user.services.compositor-daemon.serviceConfig.BusName
   == "org.laufan.BarCompositorDaemon";
-assert
-  session.systemd.user.services.activity-daemon.serviceConfig.BusName
-  == "org.laufan.BarActivityDaemon";
 assert session.systemd.user.services.bar-daemon.conflicts == [ ];
-# Its callers come over its socket.
+# Their callers come over their sockets.
 assert session.systemd.user.services.power-daemon.serviceConfig.Type == "simple";
 assert !(session.systemd.user.services.power-daemon.serviceConfig ? BusName);
+assert session.systemd.user.services.activity-daemon.serviceConfig.Type == "simple";
+assert !(session.systemd.user.services.activity-daemon.serviceConfig ? BusName);
 assert builtins.elem "BAR_DAEMON_IDLE_CONFIG=%h/.config/hypr/hypridle.conf"
   session.systemd.user.services.power-daemon.serviceConfig.Environment;
 assert

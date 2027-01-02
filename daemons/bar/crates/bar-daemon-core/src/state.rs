@@ -4,6 +4,7 @@ use std::sync::{
 };
 
 use bar_api::{
+    activity::{ActivityChanged, location::TimezoneChanged},
     power::{
         battery::BatteryChanged,
         profile::PowerProfileChanged,
@@ -230,6 +231,15 @@ impl StateStore {
     /// The state of a stream as its callers get it.
     pub(crate) async fn published<W: Stated>(&self) -> Published<W::Value> {
         self.published_in::<W>(&*self.snapshot.read().await)
+    }
+
+    /// What `activity-daemon` has, all at one moment.
+    pub(crate) async fn activity_snapshot(&self) -> bar_api::activity::ActivitySnapshot {
+        let snapshot = self.snapshot.read().await;
+        bar_api::activity::ActivitySnapshot {
+            activity: self.published_in::<ActivityChanged>(&snapshot),
+            timezone: self.published_in::<TimezoneChanged>(&snapshot),
+        }
     }
 
     /// What `power-daemon` has, all at one moment.

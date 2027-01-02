@@ -14,14 +14,13 @@ use bar_api::power::{
     profile::{self, *},
     sleep::{self, *},
 };
-use rustix::process::{Pid, Signal, kill_process};
 use shelllist_daemon_core::{
     api::Call as _,
     field_name,
     socket::{Answer, Body, Ended, Never, NotDone, Refused, Rule, Unknown},
 };
 
-use crate::support::{self, Session, no, peer::PATIENCE, within};
+use crate::support::{self, Session, no, peer::PATIENCE, terminate, within};
 use tokio::{process::Child, time::timeout};
 
 type Peer = support::peer::Peer<PowerDaemon>;
@@ -40,14 +39,6 @@ async fn ready(session: &Session) -> Result<Peer> {
     let mut states = peer.watch::<PowerProfileChanged>(&()).await?;
     states.until(|it| it.available).await?;
     Ok(peer)
-}
-
-async fn terminate(daemon: &mut Child) -> Result<()> {
-    let pid = Pid::from_raw(daemon.id().context("it ended early")? as i32).context("pid")?;
-    kill_process(pid, Signal::TERM)?;
-    let status = timeout(PATIENCE * 2, daemon.wait()).await??;
-    ensure!(status.success(), "{status}");
-    Ok(())
 }
 
 const LIMIT: ThresholdRequest = ThresholdRequest {

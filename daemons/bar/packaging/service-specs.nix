@@ -26,8 +26,7 @@
   };
   activity-daemon = {
     role = "activity";
-    bus = "org.laufan.BarActivityDaemon";
     description = "Agenda, locations, clocks and weather";
-    aliases = [ "org.laufan.BarDaemon" ];
+    aliases = [ ];
   };
 }

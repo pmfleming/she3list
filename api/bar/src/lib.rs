@@ -65,7 +65,7 @@
 //! * An enum of a state is closed. Another value of it needs a new version, because an
 //!   older caller cannot read the whole state then.
 //! * Some types are closed, with `deny_unknown_fields`, because they are also parameters or
-//!   saved: places, the agenda, the policy of sleep, layouts and profiles of displays, the
+//!   saved: layouts and profiles of displays, the
 //!   settings of notifications. An older caller cannot read them with another field. A theme can only get colours.
 //!
 //! [`examples`] has a message of every kind with everything optional in it. The tests of
@@ -86,7 +86,8 @@ pub mod snapshot;
 pub mod status;
 pub mod stream;
 
-pub use component::{ActivityDaemon, BarDaemon, Component, CompositorDaemon, NotificationDaemon};
+pub use activity::ActivityDaemon;
+pub use component::{BarDaemon, Component, CompositorDaemon, NotificationDaemon};
 pub use params::NoParams;
 pub use power::PowerDaemon;
 pub use publication::{Publication, Published};
@@ -100,8 +101,11 @@ use serde_json::Value;
 use shelllist_daemon_core::{ApiIdentity, MethodPolicy};
 
 shelllist_daemon_core::on_socket! {
-    tables: [power, power::battery, power::operations, power::profile, power::sleep];
-    sources: ["src/power", "src/published.rs"];
+    tables: [
+        power, power::battery, power::operations, power::profile, power::sleep,
+        activity, activity::agenda, activity::calendar, activity::location,
+    ];
+    sources: ["src/activity", "src/power", "src/published.rs"];
 }
 
 pub const NAME: &str = "bar-api";
@@ -157,4 +161,4 @@ macro_rules! modules {
     };
 }
 
-modules!(snapshot, status, activity, displays, notifications);
+modules!(snapshot, status, displays, notifications);

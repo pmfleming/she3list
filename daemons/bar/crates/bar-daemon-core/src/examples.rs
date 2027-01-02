@@ -17,7 +17,7 @@ pub(crate) fn snapshot() -> BarSnapshot {
     BarSnapshot {
         publications: BTreeMap::new(),
         theme: crate::theme::scheme(material_colors::color::Argb::from_u32(0xff008577), true),
-        activity: examples::activity(),
+        activity: bar_api::activity::examples::activity(),
         workspaces: WorkspaceState {
             available: true,
             ..Default::default()
@@ -60,7 +60,7 @@ pub(crate) fn snapshot() -> BarSnapshot {
             available: true,
             ..Default::default()
         },
-        timezone: examples::timezone(),
+        timezone: bar_api::activity::examples::timezone(),
     }
 }
 

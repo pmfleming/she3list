@@ -3,6 +3,10 @@
 #[cfg(not(test))]
 #[path = "../../crates/bar-daemon-core/src/activity/agenda_store/mod.rs"]
 mod agenda_store;
+#[cfg(not(test))]
+#[allow(dead_code, reason = "most of it is for the methods of the daemon")]
+#[path = "../../crates/bar-daemon-core/src/activity/refusal.rs"]
+mod refusal;
 
 #[cfg(not(test))]
 #[tokio::main]

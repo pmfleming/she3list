@@ -1,9 +1,14 @@
 //! Process ownership and failure isolation on a private D-Bus and private runtime.
 use anyhow::{Context, Result, ensure};
+#[path = "session/activity.rs"]
+mod activity;
 #[path = "session/power.rs"]
 mod power;
 mod support;
-use bar_api::power::{PowerDaemon, Snapshot};
+use bar_api::{
+    activity::{self as agenda, ActivityDaemon, location::TimezoneChanged},
+    power::{PowerDaemon, Snapshot},
+};
 use std::{path::Path, process::Stdio, time::Duration};
 use support::{Session, no};
 use tokio::{
@@ -11,16 +16,6 @@ use tokio::{
     process::{Child, Command},
     time::{sleep, timeout},
 };
-
-struct Timedate;
-
-#[zbus::interface(name = "org.freedesktop.timedate1")]
-impl Timedate {
-    #[zbus(property)]
-    fn timezone(&self) -> &str {
-        "Etc/UTC"
-    }
-}
 
 /// A daemon that still has its name on the bus, and lines of JSON behind it.
 impl Session {
@@ -167,16 +162,7 @@ async fn compositor_owner_rejects_foreign_calls_and_its_death_leaves_power_avail
 #[tokio::test]
 async fn activity_restarts_without_resetting_power_or_bar() -> Result<()> {
     let session = Session::new().await?;
-    // Agenda requires a verified system timezone; the private bus has no host timedated.
-    session
-        .connection
-        .object_server()
-        .at("/org/freedesktop/timedate1", Timedate)
-        .await?;
-    session
-        .connection
-        .request_name("org.freedesktop.timedate1")
-        .await?;
+    activity::services::serve_timezone(&session).await?;
     let mut bar = session.start(Path::new(env!("CARGO_BIN_EXE_bar-daemon")))?;
     let mut power = session.start(Path::new(env!("CARGO_BIN_EXE_power-daemon")))?;
     session.ready("org.laufan.BarStatusDaemon").await?;
@@ -186,45 +172,16 @@ async fn activity_restarts_without_resetting_power_or_bar() -> Result<()> {
     assert_no_audio_controller(&power)?;
     ensure!(!session.root.path().join("state/bar-daemon/agenda").exists());
     let mut activity = session.start(Path::new(env!("CARGO_BIN_EXE_activity-daemon")))?;
-    session.ready("org.laufan.BarActivityDaemon").await?;
-    let initial = timeout(Duration::from_secs(20), async {
-        loop {
-            let snapshot = session.snapshot("org.laufan.BarActivityDaemon").await?;
-            if snapshot["data"]["snapshot"]["timezone"]["available"] == true {
-                return Ok::<_, anyhow::Error>(snapshot);
-            }
-            sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await??;
+    let mut calendar = session.peer(ActivityDaemon).await?;
+    let mut zones = calendar.watch::<TimezoneChanged>(&()).await?;
+    zones.until(|it| it.available).await?;
+    let initial = calendar.call::<agenda::Snapshot>(&()).await?.map_err(no)?;
     assert_no_audio_controller(&activity)?;
-    ensure!(
-        initial["data"]["snapshot"]
-            .as_object()
-            .context("activity snapshot")?
-            .len()
-            == 2
-    );
-    let proxy = zbus::Proxy::new(
-        &session.connection,
-        "org.laufan.BarActivityDaemon",
-        "/org/laufan/BarDaemon",
-        "org.laufan.BarDaemon2",
-    )
-    .await?;
-    let list: String = proxy.call("Call", &("agenda.list", "{}")).await?;
-    ensure!(
-        serde_json::from_str::<serde_json::Value>(&list)?["ok"] == true,
-        "{list}"
-    );
     activity.kill().await?;
     let mut replacement = session.start(Path::new(env!("CARGO_BIN_EXE_activity-daemon")))?;
-    session.ready("org.laufan.BarActivityDaemon").await?;
-    let restarted = session.snapshot("org.laufan.BarActivityDaemon").await?;
-    ensure!(
-        restarted["data"]["snapshot"]["activity"]["_publication"]["epoch"]
-            != initial["data"]["snapshot"]["activity"]["_publication"]["epoch"]
-    );
+    let mut calendar = session.peer(ActivityDaemon).await?;
+    let restarted = calendar.call::<agenda::Snapshot>(&()).await?.map_err(no)?;
+    ensure!(restarted.activity.publication.epoch != initial.activity.publication.epoch);
     let after = panel.call::<Snapshot>(&()).await?.map_err(no)?;
     ensure!(after.battery.publication.epoch == before.battery.publication.epoch);
     ensure!(bar.try_wait()?.is_none() && power.try_wait()?.is_none());

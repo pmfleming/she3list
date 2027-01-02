@@ -41,10 +41,6 @@ codes! {
     MediaOperationFailed = "media-operation-failed",
     AudioOperationFailed = "audio-operation-failed",
     BrightnessOperationFailed = "brightness-operation-failed",
-    /// Of every method about places, also when its parameters are wrong.
-    LocationError = "location-error",
-    /// Of every method `agenda.*`, also when its parameters are wrong.
-    AgendaError = "agenda-error",
     /// Of `displayLayout.*` and `displayProfiles.set`, also when the parameters are wrong.
     DisplayLayoutFailed = "display-layout-failed",
     /// Of `displayFocus.*`, also when the parameters are wrong.
@@ -52,10 +48,6 @@ codes! {
     DisplayPolicyFailed = "display-policy-failed",
     /// It may have been done or not. Read the state before trying again.
     OutcomeUnknown = "outcome-unknown",
-    ActivityQueryFailed = "activity-query-failed",
-    TodoCreateFailed = "todo-create-failed",
-    TodoCompleteFailed = "todo-complete-failed",
-    TodoDeleteFailed = "todo-delete-failed",
     /// Another program has the notifications.
     NativeNotificationsRequired = "native-notifications-required",
     NotificationNotFound = "notification-not-found",

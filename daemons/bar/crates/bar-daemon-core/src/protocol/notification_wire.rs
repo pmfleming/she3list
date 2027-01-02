@@ -1,6 +1,11 @@
 //! Why the methods about notifications are refused.
 use super::Refusal;
-pub(crate) use super::activity_wire::failed;
+/// The refusal of a method that failed.
+pub(crate) fn failed(
+    code: bar_api::replies::ErrorCode,
+) -> impl Fn(anyhow::Error) -> super::Refusal {
+    move |error| super::Refusal::new(code, error.to_string())
+}
 use crate::activity::notifications::history::HistoryError;
 use bar_api::{notifications::history::HistoryRequest, replies::ErrorCode};
 

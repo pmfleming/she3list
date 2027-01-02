@@ -1,6 +1,7 @@
 //! The session daemons as processes of their own, on a private bus that stands in for both of
 //! the host's and in folders of the test.
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, ensure};
+use rustix::process::{Pid, Signal, kill_process};
 use shelllist_daemon_core::{api::Daemon, socket::Refused};
 use std::{
     os::unix::fs::PermissionsExt,
@@ -130,6 +131,15 @@ impl Session {
 /// A refusal where the test expects none.
 pub fn no<E: std::fmt::Debug>(refused: Refused<E>) -> anyhow::Error {
     anyhow::anyhow!("refused: {refused:?}")
+}
+
+/// As the user manager ends it, and it goes away in order.
+pub async fn terminate(daemon: &mut Child) -> Result<()> {
+    let pid = Pid::from_raw(daemon.id().context("it ended early")? as i32).context("pid")?;
+    kill_process(pid, Signal::TERM)?;
+    let status = timeout(PATIENCE * 2, daemon.wait()).await??;
+    ensure!(status.success(), "{status}");
+    Ok(())
 }
 
 /// What `ask` gives as soon as it gives something.

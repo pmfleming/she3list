@@ -2,11 +2,8 @@ use std::sync::Arc;
 
 pub(crate) use crate::protocol::{decode_request, error, success, unsupported_method};
 use crate::{
-    activity::{ActivityService, notifications::service::NotificationService},
-    component::Component,
-    media::MediaService,
-    protocol,
-    state::StateStore,
+    activity::notifications::service::NotificationService, component::Component,
+    media::MediaService, protocol, state::StateStore,
 };
 use bar_api::{SnapshotParams, displays, status, stream};
 use serde_json::Value;
@@ -31,7 +28,6 @@ macro_rules! answer {
     }};
 }
 
-mod activity;
 mod display;
 mod effects;
 mod notifications;
@@ -39,7 +35,7 @@ mod notifications;
 mod tests;
 mod updates;
 
-use self::{activity::ActivityApi, effects::DesktopEffects, notifications::NotificationApi};
+use self::{effects::DesktopEffects, notifications::NotificationApi};
 
 #[cfg(test)]
 pub(crate) const BUS_NAME: &str = "org.laufan.BarStatusDaemon";
@@ -50,7 +46,6 @@ pub(crate) struct ApiService {
     /// The owner this process serves; `None` serves every owner's methods
     /// (in-process tests).
     owner: Option<Component>,
-    activity: Option<ActivityApi>,
     effects: DesktopEffects,
     notifications: NotificationApi,
 }
@@ -58,15 +53,11 @@ pub(crate) struct ApiService {
 impl ApiService {
     pub(crate) fn new(
         state: StateStore,
-        activity: impl Into<Option<Arc<ActivityService>>>,
         notifications: Arc<NotificationService>,
         media: MediaService,
         brightness: crate::brightness::BrightnessService,
     ) -> Self {
         Self {
-            activity: activity
-                .into()
-                .map(|activity| ActivityApi::new(state.clone(), activity)),
             effects: DesktopEffects::new(state.clone(), media, brightness),
             notifications: NotificationApi::new(notifications),
             owner: None,
@@ -76,13 +67,11 @@ impl ApiService {
 
     pub(crate) fn without_audio(
         state: StateStore,
-        activity: Option<Arc<ActivityService>>,
         notifications: Arc<NotificationService>,
         media: MediaService,
         brightness: crate::brightness::BrightnessService,
     ) -> Self {
         Self {
-            activity: activity.map(|activity| ActivityApi::new(state.clone(), activity)),
             effects: DesktopEffects::without_audio(state.clone(), media, brightness),
             notifications: NotificationApi::new(notifications),
             owner: None,
@@ -182,10 +171,6 @@ impl ApiService {
                     .await
             }
             Route::Displays => display::answer(&self.state, method, params).await,
-            Route::Activity => match self.activity.as_ref() {
-                Some(activity) => activity.dispatch(method, params).await,
-                None => unsupported_method(method),
-            },
             Route::Notifications => self.notifications.dispatch(method, params).await,
         }
     }
@@ -201,7 +186,6 @@ pub(crate) enum Route {
     FocusWorkspace,
     Workspace,
     Displays,
-    Activity,
     Notifications,
 }
 
@@ -218,7 +202,6 @@ impl Route {
             Component::Compositor if method == "workspace.focus" => Self::FocusWorkspace,
             Component::Compositor if method.starts_with("workspace.") => Self::Workspace,
             Component::Compositor if is(displays::METHODS) => Self::Displays,
-            Component::Activity if is(bar_api::activity::METHODS) => Self::Activity,
             Component::Notifications if is(bar_api::notifications::METHODS) => Self::Notifications,
             _ => return None,
         })

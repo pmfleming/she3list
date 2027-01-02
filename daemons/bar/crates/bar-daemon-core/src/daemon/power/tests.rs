@@ -28,11 +28,9 @@ use tokio::{
 use super::{PowerDaemon, operations::Operations};
 use crate::{battery::authorization, model::BatteryState, state::StateStore};
 
-#[path = "../../../../../../../framework/crates/shelllist-daemon-tokio/tests/support/peer.rs"]
-mod peer;
-use peer::{PATIENCE, Watching};
+use super::super::peer::{PATIENCE, Watching};
 
-type Peer = peer::Peer<api::PowerDaemon>;
+type Peer = super::super::peer::Peer<api::PowerDaemon>;
 
 const NOT_KNOWN: Refused<NoOperation> = Refused::Said(NoOperation::NotKnown);
 const ANOTHER_RUNS: Refused<NotStarted> = Refused::Said(NotStarted::AnotherRuns);

@@ -1,6 +1,5 @@
 use serde_json::{Value, json};
 
-pub(crate) mod activity_wire;
 pub(crate) mod notification_wire;
 pub(crate) mod read_wire;
 pub(crate) mod session_controls;
@@ -10,14 +9,19 @@ pub use bar_api::{NAME, STREAMS, VERSION};
 
 /// The streams of all five daemons.
 pub mod stream {
-    use bar_api::power::{
-        battery::BatteryChanged,
-        profile::PowerProfileChanged,
-        sleep::{PowerSleepChanged, SleepPolicyChanged},
-    };
     pub use bar_api::stream::*;
+    use bar_api::{
+        activity::{ActivityChanged, location::TimezoneChanged},
+        power::{
+            battery::BatteryChanged,
+            profile::PowerProfileChanged,
+            sleep::{PowerSleepChanged, SleepPolicyChanged},
+        },
+    };
     use shelllist_daemon_core::api::Watch;
 
+    pub const ACTIVITY: &str = ActivityChanged::NAME;
+    pub const TIMEZONE: &str = TimezoneChanged::NAME;
     pub const BATTERY: &str = BatteryChanged::NAME;
     pub const POWER_PROFILE: &str = PowerProfileChanged::NAME;
     pub const POWER_SLEEP: &str = PowerSleepChanged::NAME;
@@ -67,10 +71,8 @@ pub(crate) fn refuse(method: &str, error: CallError) -> Value {
         return unsupported_method(method);
     };
     let code = match method.split('.').next() {
-        Some("location" | "locations") => ErrorCode::LocationError,
         Some("displayLayout" | "displayProfiles") => ErrorCode::DisplayLayoutFailed,
         Some("displayFocus") => ErrorCode::DisplayFocusFailed,
-        Some("agenda") => ErrorCode::AgendaError,
         _ => ErrorCode::ValidationError,
     };
     invalid_params(method, code, &error)
@@ -127,27 +129,6 @@ pub const METHODS: &[&str] = &[
     "theme.configure",
     "theme.resolve",
     "bar.snapshot",
-    "activity.queryRange",
-    "activity.refresh",
-    "agenda.list",
-    "agenda.get",
-    "agenda.create",
-    "agenda.patch",
-    "agenda.delete",
-    "agenda.markers",
-    "agenda.receipt",
-    "agenda.schedule",
-    "locations.search",
-    "locations.add",
-    "locations.remove",
-    "location.status",
-    "location.setManual",
-    "location.returnToAutomatic",
-    "location.detect",
-    "location.resume",
-    "todos.create",
-    "todos.complete",
-    "todos.delete",
     "workspace.focus",
     "workspace.context",
     "workspace.command",
@@ -235,27 +216,6 @@ pub fn registry() -> Value {
             method_entry("theme.configure"),
             method_entry("theme.resolve"),
             method_entry("bar.snapshot"),
-            method_entry("activity.queryRange"),
-            method_entry("activity.refresh"),
-            method_entry("agenda.list"),
-            method_entry("agenda.get"),
-            method_entry("agenda.create"),
-            method_entry("agenda.patch"),
-            method_entry("agenda.delete"),
-            method_entry("agenda.markers"),
-            method_entry("agenda.receipt"),
-            method_entry("agenda.schedule"),
-            method_entry("locations.search"),
-            method_entry("locations.add"),
-            method_entry("locations.remove"),
-            method_entry("location.status"),
-            method_entry("location.setManual"),
-            method_entry("location.returnToAutomatic"),
-            method_entry("location.detect"),
-            method_entry("location.resume"),
-            method_entry("todos.create"),
-            method_entry("todos.complete"),
-            method_entry("todos.delete"),
             { "name": "workspace.focus", "params": { "workspace_id": 1, "on_current_monitor": false }, "result": "operation" },
             crate::workspace::contract::<Value>("workspace.context"),
             crate::workspace::contract::<crate::workspace::Command>("workspace.command"),
@@ -316,7 +276,7 @@ fn stream_metadata(name: &str) -> Value {
 
 #[cfg(test)]
 mod tests {
-    use super::{ErrorCode, METHODS, STREAMS, refuse, registry};
+    use super::{METHODS, STREAMS, registry};
     use std::collections::BTreeSet;
 
     /// What has no type yet, see `api/bar/README.md`.
@@ -351,18 +311,5 @@ mod tests {
                 .all(|it| methods.iter().any(|name| name == it))
         );
         assert_eq!(names("streams"), STREAMS);
-    }
-
-    /// The daemon asks the system bus before it refuses these, so no test sends them.
-    #[test]
-    fn wrong_parameters_of_a_location_are_refused_with_its_code() {
-        for method in bar_api::methods().filter(|it| it.starts_with("location.")) {
-            let Err(error) = bar_api::check_params(method, "text".into()) else {
-                assert_eq!(method, "location.status");
-                continue;
-            };
-            let code = ErrorCode::LocationError.as_str();
-            assert_eq!(refuse(method, error)["error"]["code"], code, "{method}");
-        }
     }
 }
