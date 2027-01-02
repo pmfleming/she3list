@@ -6,6 +6,9 @@ All notable changes to bar-daemon are documented here. The project follows Keep 
 
 ### Changed
 
+- Say `NoHelper` when the bus finds no battery helper: nothing was written then, where it was told as
+  unconfirmed.
+
 - Let the token of `notifications.prepareDelete` belong to the connection that asked for it. It goes
   with its connection, each has at most eight, and to cancel one that is not known is refused.
 

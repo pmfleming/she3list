@@ -118,6 +118,28 @@ impl Refuse {
     }
 }
 
+/// The bus says that nobody has the name, so nothing was written and nobody has to look.
+#[tokio::test]
+async fn a_helper_that_is_not_there_is_told_as_that() -> Result<()> {
+    let bus = Bus::new();
+    let (_wish, wanted) = tokio::sync::watch::channel(false);
+    for cancellation in [None, Some(wanted)] {
+        let error = dispatch_write::<_, (u8, u8, bool)>(
+            bus.connection().await,
+            "SetThresholds",
+            &("BAT0", 60u8, 80u8),
+            cancellation,
+        )
+        .await
+        .unwrap_err();
+        assert!(!super::super::authorization::is_unknown(&error), "{error}");
+        let said = shelllist_daemon_tokio::frames::refusal::<NotChanged>(error);
+        let word = NotChanged::NoHelper;
+        assert_eq!(said, shelllist_daemon_core::socket::Refused::Said(word));
+    }
+    Ok(())
+}
+
 #[tokio::test]
 async fn helper_denial_is_definite_and_other_failures_stay_unknown() -> Result<()> {
     for (message, shown) in [

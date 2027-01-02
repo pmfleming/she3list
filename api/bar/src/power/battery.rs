@@ -364,6 +364,8 @@ pub enum NotChanged {
     NoProfile,
     /// The person, or the rules of the system, did not allow it.
     NotAllowed,
+    /// The program that writes to the battery is not there, so nothing was written.
+    NoHelper,
     /// It was cancelled before anything was done to the battery. Only an operation says it.
     Cancelled,
 }

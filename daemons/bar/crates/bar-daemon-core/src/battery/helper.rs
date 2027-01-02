@@ -137,9 +137,27 @@ where
                 .to_owned();
             Err(say(NotChanged::NotAllowed, sentence))
         }
+        Some(Err(error)) if nobody_has_it(&error) => Err(say(
+            NotChanged::NoHelper,
+            format!("the battery helper is not there: {error}"),
+        )),
         // Failed replies can include partial writes; never imply rollback.
         _ => Err(super::authorization::OutcomeUnknown.into()),
     }
+}
+
+/// Whether the bus found nobody for the call, so that nothing was done. It says that before it
+/// gives a call away, also when it could not start the program.
+fn nobody_has_it(error: &zbus::Error) -> bool {
+    let name = match error {
+        zbus::Error::MethodError(name, ..) => name.to_string(),
+        zbus::Error::FDO(error) => zbus::DBusError::name(&**error).to_string(),
+        _ => return false,
+    };
+    let name = name.strip_prefix("org.freedesktop.DBus.Error.");
+    name.is_some_and(|it| {
+        ["ServiceUnknown", "NameHasNoOwner"].contains(&it) || it.starts_with("Spawn.")
+    })
 }
 
 #[cfg(test)]
