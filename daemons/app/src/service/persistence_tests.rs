@@ -1516,6 +1516,40 @@ async fn on_a_bad_disk(beside: &str, rows: usize) {
     unasked.abort();
 }
 
+/// The log of the database that is gone is deleted, and then the disk fails, so the one in its
+/// place cannot be opened at first. That is no question. The daemon says what it has deleted.
+#[tokio::test]
+async fn a_deleted_log_is_told_while_the_history_cannot_be_opened() {
+    let directory = with_its_log_away().await;
+    let other = used(false).await;
+    break_history(directory.path());
+    let [from, to] = [&other, &directory].map(|it| it.path().join("she3list.apphistory.db"));
+    std::fs::copy(from, to).unwrap();
+    std::fs::rename(away(directory.path()), history_log(directory.path())).unwrap();
+    let faults = Faults::default();
+    faults.once(Fault::DeletedLogNotSynced);
+    let mut slow = config(directory.path()).with_faults(&faults);
+    slow.retry = Duration::from_secs(2);
+    let fixture = Fixture::history(slow, directory);
+    let unasked = tokio::spawn(Arc::clone(&fixture.storage).answer_unasked());
+    let state = within(async {
+        loop {
+            let state = fixture.storage.state();
+            if state.detail.contains("injected fault") {
+                break state;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await;
+    assert_eq!((state.state, &state.question), (State::Without, &None));
+    assert!(state.detail.contains("is deleted"), "{state:?}");
+    fixture.ready().await;
+    let state = fixture.storage.state();
+    assert!(state.detail.contains("is deleted"), "{state:?}");
+    unasked.abort();
+}
+
 /// The engine fails on the file until the daemon gives it up, and the store looks at it only
 /// once more before it would delete it. By then the engine works, and only the log is missing.
 /// That is another question, and it has another answer.

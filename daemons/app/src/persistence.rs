@@ -260,19 +260,23 @@ impl Storage {
             } else {
                 State::Without
             },
-            detail: match &broken {
-                // The store's text ends with what can be chosen.
-                Some(broken) if !person => {
-                    let until = kept_until(broken, replaced)
-                        .map(|until| format!("{KEEPS_TRYING} {} (UTC)", day(until)));
-                    let deleted = file.is_some_and(|file| file.deleted_log);
-                    std::iter::once(broken.detail.clone())
-                        .chain(until)
-                        .chain(deleted.then(|| DELETED_LOG.to_owned()))
-                        .collect::<Vec<_>>()
-                        .join("; ")
-                }
-                _ => reason(&error),
+            detail: {
+                let (why, until) = match &broken {
+                    // The store's text ends with what can be chosen.
+                    Some(broken) if !person => {
+                        let until = kept_until(broken, replaced)
+                            .map(|until| format!("{KEEPS_TRYING} {} (UTC)", day(until)));
+                        (broken.detail.clone(), until)
+                    }
+                    _ => (reason(&error), None),
+                };
+                // Whatever the matter is now, and whoever is asked about it.
+                let deleted = file.is_some_and(|file| file.deleted_log);
+                std::iter::once(why)
+                    .chain(until)
+                    .chain(deleted.then(|| DELETED_LOG.to_owned()))
+                    .collect::<Vec<_>>()
+                    .join("; ")
             },
             retrying: match (&broken, error.why) {
                 (Some(broken), _) => {
