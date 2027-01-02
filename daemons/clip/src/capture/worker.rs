@@ -123,6 +123,8 @@ pub(super) struct Job {
 pub(super) struct Control {
     pub gate: Admission,
     stop: AtomicBool,
+    /// Nothing new is taken, and the gate is closed when what is under way is recorded.
+    last: AtomicBool,
     status: Mutex<Result<bool, String>>,
 }
 
@@ -132,6 +134,24 @@ pub(super) struct Session {
     pub budget: Arc<Budget>,
     pub limit: u64,
     ready: Mutex<Option<oneshot::Sender<Result<(), String>>>>,
+}
+
+impl Control {
+    pub fn let_finish(&self) {
+        self.last.store(true, Ordering::SeqCst);
+        self.gate.wake.signal();
+    }
+
+    /// Nothing is recorded after this. If that is not sure, nothing is until a restart.
+    fn close(&self, sink: &dyn CaptureSink, health: &Health) -> Result<(), String> {
+        self.gate.close();
+        let fence = self.gate.fence();
+        let admission = sink.set_admission(false);
+        fence.and(admission).inspect_err(|error| {
+            self.gate.uncertain.store(true, Ordering::SeqCst);
+            health.require_recovery(error);
+        })
+    }
 }
 
 impl Session {
@@ -144,6 +164,7 @@ impl Session {
             control: Arc::new(Control {
                 gate: Admission::default(),
                 stop: AtomicBool::new(false),
+                last: AtomicBool::new(false),
                 status: Mutex::new(Err("Capture is starting".into())),
             }),
             budget: Arc::new(Budget::default()),
@@ -155,6 +176,11 @@ impl Session {
 
     pub fn stopped(&self) -> bool {
         self.control.stop.load(Ordering::SeqCst) || self.control.gate.admit().is_none()
+    }
+
+    /// Whether what is under way is the last that is recorded.
+    pub fn is_finishing(&self) -> bool {
+        self.control.last.load(Ordering::SeqCst)
     }
 
     pub fn report(&self, result: Result<(), String>) {
@@ -176,13 +202,14 @@ impl Session {
         skip_initial: bool,
     ) {
         let control = self.control.clone();
+        let ingest_control = control.clone();
         let ingest = sink.clone();
         let ingest_health = health.clone();
         let sink_thread = std::thread::Builder::new()
             .name("clip-ingest".into())
             .spawn(move || {
                 ingest_jobs(
-                    &control,
+                    &ingest_control,
                     &ingest_health,
                     ingest.as_ref(),
                     &incoming,
@@ -198,6 +225,9 @@ impl Session {
         // queue even while Worker retains control for the final submission fence.
         drop(self);
         let _ = sink_thread.join();
+        // What waited in the queue is recorded if the gate is still open. Also closes SQL
+        // admission when stop raced with initial startup.
+        let _ = control.close(sink.as_ref(), &health);
     }
 
     fn reconnect(
@@ -208,18 +238,16 @@ impl Session {
     ) {
         skip_initial |= sink.skip_initial();
         let mut backoff = Duration::from_millis(250);
-        while !self.control.stop.load(Ordering::SeqCst) {
+        while !self.control.stop.load(Ordering::SeqCst) && !self.is_finishing() {
             let result = sink
                 .ready(self.limit)
                 .and_then(|()| sink.set_admission(true))
                 .and_then(|()| self.control.gate.resume())
                 .and_then(|()| super::wayland::run(self.clone(), skip_initial));
-            self.control.gate.close();
-            let fence = self.control.gate.fence();
-            let admission = sink.set_admission(false);
-            if let Err(error) = fence.and(admission) {
-                self.control.gate.uncertain.store(true, Ordering::SeqCst);
-                health.require_recovery(&error);
+            if self.is_finishing() {
+                break;
+            }
+            if let Err(error) = self.control.close(sink, health) {
                 self.report(Err(error));
                 break;
             }
@@ -227,15 +255,9 @@ impl Session {
                 self.report(result);
             }
             skip_initial = true;
-            // close() unparks this thread, including a stop racing with this wait.
+            // Worker unparks this thread, including a stop racing with this wait.
             std::thread::park_timeout(backoff);
             backoff = (backoff * 2).min(Duration::from_secs(10));
-        }
-        // Also close SQL admission when stop raced with initial startup.
-        if let Err(error) = sink.set_admission(false) {
-            self.control.gate.uncertain.store(true, Ordering::SeqCst);
-            health.require_recovery(&error);
-            self.report(Err(error));
         }
     }
 }
@@ -291,8 +313,12 @@ impl Worker {
         self.thread.thread().unpark();
     }
 
+    fn let_finish(&self) {
+        self.control.let_finish();
+        self.thread.thread().unpark();
+    }
+
     fn finish(self) -> Result<(), String> {
-        self.close();
         self.thread.join().map_err(|_| "Capture worker panicked")?;
         self.control.gate.fence()
     }
@@ -306,12 +332,13 @@ struct Runtime {
 }
 
 impl Runtime {
-    async fn stop(&mut self) -> Result<(), String> {
+    /// At once, or after what is under way.
+    async fn stop(&mut self, tell: fn(&Worker)) -> Result<(), String> {
         if let Some(error) = &self.terminal_error {
             return Err(error.clone());
         }
         if let Some(worker) = self.worker.take() {
-            worker.close();
+            tell(&worker);
             // A cancelled waiter leaves a sticky unverified state, not a false
             // successful pause while the detached fence is still pending.
             self.terminal_error = Some("Capture shutdown is not yet verified".into());
@@ -387,7 +414,7 @@ impl CaptureControl for Controller {
         {
             return worker.state().map(|_| ());
         }
-        runtime.stop().await?;
+        runtime.stop(Worker::close).await?;
         if paused {
             runtime.attached = true; // Explicit pause, including private startup: skip bootstrap on resume.
             return Ok(());
@@ -411,7 +438,7 @@ impl CaptureControl for Controller {
 
     async fn shutdown(&self) -> Result<(), String> {
         let mut runtime = self.runtime.lock().await;
-        let result = runtime.stop().await;
+        let result = runtime.stop(Worker::let_finish).await;
         runtime.terminal_error = Some("Capture owner has shut down".into());
         result
     }
@@ -492,6 +519,7 @@ mod tests {
         let control = Arc::new(Control {
             gate: Admission::default(),
             stop: AtomicBool::new(false),
+            last: AtomicBool::new(false),
             status: Mutex::new(Ok(false)),
         });
         control.gate.resume().unwrap();
@@ -648,6 +676,7 @@ mod tests {
                 control: Arc::new(Control {
                     gate,
                     stop: AtomicBool::new(false),
+                    last: AtomicBool::new(false),
                     status: Mutex::new(Ok(false)),
                 }),
                 limit: 65536,

@@ -4,6 +4,8 @@
 mod commands;
 #[path = "session/declarations.rs"]
 mod declarations;
+#[path = "session/ending.rs"]
+mod ending;
 #[path = "session/files.rs"]
 mod files;
 #[path = "session/in_process.rs"]

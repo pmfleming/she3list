@@ -12,7 +12,7 @@ use rustix::{
     pipe::{PipeFlags, pipe_with},
 };
 use wayland_client::{
-    Connection, Dispatch, Proxy, QueueHandle, delegate_noop, event_created_child,
+    Connection, Dispatch, EventQueue, Proxy, QueueHandle, delegate_noop, event_created_child,
     protocol::{wl_callback, wl_registry, wl_seat},
 };
 use wayland_protocols::ext::data_control::v1::client::{
@@ -171,7 +171,7 @@ impl State {
         let Some(pending) = self.offers.remove(&id) else {
             return;
         };
-        if self.skip_initial && !self.ready {
+        if (self.skip_initial && !self.ready) || self.session.is_finishing() {
             return;
         }
         self.start(pending);
@@ -219,6 +219,9 @@ impl State {
             match receiving.transfer.receive(Instant::now()) {
                 Ok(false) => self.transfers.push(receiving),
                 Ok(true) => self.finish(receiving),
+                Err(_) if self.session.is_finishing() => {
+                    lost("its program did not give it in time, or it is too large");
+                }
                 Err(_) => tracing::debug!(
                     reason = "transfer-limit-timeout-or-io",
                     "capture transfer dropped"
@@ -237,8 +240,13 @@ impl State {
                     generation: receiving.generation,
                     _reservation: reservation,
                 };
-                // Full means drop, not wait: pause/shutdown always stays responsive.
-                if self.session.jobs.try_send(job).is_err() {
+                // Full means drop, not wait: a pause always stays responsive. Nothing comes
+                // after the last ones, so they wait.
+                if self.session.is_finishing() {
+                    if self.session.jobs.send(job).is_err() {
+                        lost("the history takes nothing any more");
+                    }
+                } else if self.session.jobs.try_send(job).is_err() {
                     tracing::debug!(reason = "ingest-backpressure", "capture transfer dropped");
                 }
             }
@@ -263,6 +271,12 @@ impl State {
         }
         connection.display().sync(qh, Barrier::Ready);
     }
+}
+
+/// Said when the daemon ends. Until then whoever copied it sees that it is not there, and can
+/// copy it again.
+fn lost(reason: &str) {
+    tracing::warn!(reason, "What was copied last is not recorded");
 }
 
 const INITIALIZATION_TIMEOUT: Duration = Duration::from_secs(5);
@@ -290,12 +304,24 @@ fn run_on(connection: Connection, session: Arc<Session>, skip_initial: bool) -> 
         error: None,
     };
     connection.display().sync(&qh, Barrier::Registry);
+    let followed = follow(&connection, &mut queue, &mut state);
+    if state.session.is_finishing() && !state.transfers.is_empty() {
+        lost("the compositor is gone, or the history");
+    }
+    followed
+}
+
+fn follow(
+    connection: &Connection,
+    queue: &mut EventQueue<State>,
+    state: &mut State,
+) -> Result<(), String> {
     let initialization = Instant::now() + INITIALIZATION_TIMEOUT;
     let session = state.session.clone();
     let wake = &session.control.gate.wake;
     while !state.session.stopped() {
         queue
-            .dispatch_pending(&mut state)
+            .dispatch_pending(state)
             .map_err(|_| "Wayland event dispatch failed")?;
         if let Some(error) = state.error {
             return Err(error.into());
@@ -304,6 +330,9 @@ fn run_on(connection: Connection, session: Arc<Session>, skip_initial: bool) -> 
             return Err("Wayland capture initialization timed out".into());
         }
         state.receive();
+        if session.is_finishing() && state.transfers.is_empty() {
+            break;
+        }
         // Sleep until protocol traffic, transfer data, a close signal, or the
         // nearest transfer/initialization deadline; an idle clipboard costs nothing.
         let deadline = state
@@ -313,8 +342,8 @@ fn run_on(connection: Connection, session: Arc<Session>, skip_initial: bool) -> 
             .chain((!state.ready).then_some(initialization))
             .min();
         crate::wayland_io::read_events::<_, { MAX_TRANSFERS + 2 }>(
-            &connection,
-            &mut queue,
+            connection,
+            queue,
             state
                 .transfers
                 .iter()

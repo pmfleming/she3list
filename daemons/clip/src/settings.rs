@@ -484,7 +484,10 @@ impl SettingsManager {
         // already accepted by a transport from reopening capture at shutdown.
         let _transaction = self.transaction.lock().await;
         self.stopping.store(true, Ordering::Release);
-        let stopped = self.quiesce_locked().await;
+        let _ = self.record_capture(Err(failed("Capture ends with the daemon")));
+        let stopped = self.capture.shutdown().await.map_err(failed);
+        let closed = self.close_admission().await;
+        let stopped = stopped.and(closed);
         self.tell();
         stopped
     }

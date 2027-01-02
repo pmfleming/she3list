@@ -41,6 +41,7 @@ pub trait CaptureControl: Send + Sync {
     async fn set_paused(&self, paused: bool, max_bytes: u64) -> Result<(), String>;
     async fn is_paused(&self) -> Result<bool, String>;
 
+    /// The daemon ends. What is being copied is still recorded, and nothing after it.
     async fn shutdown(&self) -> Result<(), String> {
         self.set_paused(true, 0).await
     }
