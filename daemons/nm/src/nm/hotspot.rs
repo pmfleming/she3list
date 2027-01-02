@@ -146,15 +146,20 @@ impl Nm {
             .as_deref()
             .and_then(|path| OwnedObjectPath::try_from(path).ok());
         tracing::info!(ssid = %ssid, "stopping NetworkManager Wi-Fi hotspot");
-        self.root_proxy()
-            .call::<_, _, ()>("DeactivateConnection", &(active_path,))
+        let ended = self
+            .deactivate(&active_path)
             .context("DeactivateConnection for hotspot")?;
         if let Some(profile_path) = profile_path {
             self.remove_hotspot_profile(&profile_path);
         }
+        let (done, what) = if ended {
+            (HotspotStopStatus::Stopped, "stopped")
+        } else {
+            (HotspotStopStatus::Noop, "had ended already")
+        };
         Ok(HotspotStopResult {
-            status: HotspotStopStatus::Stopped,
-            message: format!("Hotspot {ssid} stopped"),
+            status: done,
+            message: format!("Hotspot {ssid} {what}"),
             ssid: Some(ssid),
             device_iface: status.device_iface,
         })

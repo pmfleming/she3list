@@ -346,6 +346,19 @@ impl Nm {
         self.root_proxy.clone()
     }
 
+    /// Ends this active connection. `false`: it had ended by itself in the moment before.
+    pub(super) fn deactivate(&self, active: &OwnedObjectPath) -> zbus::Result<bool> {
+        let root = self.root_proxy();
+        match root.call::<_, _, ()>("DeactivateConnection", &(active,)) {
+            Ok(()) => Ok(true),
+            Err(error) if crate::error::had_ended(&error) => {
+                tracing::debug!(%active, "the connection had ended already");
+                Ok(false)
+            }
+            Err(error) => Err(error),
+        }
+    }
+
     pub(super) fn settings_proxy(&self) -> Proxy<'static> {
         self.settings_proxy.clone()
     }

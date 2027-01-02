@@ -125,7 +125,10 @@ pub enum RequestStatus {
         revision: Revision,
         /// What a connect told last. Other operations have none here; watch them.
         last: Option<Box<ConnectProgress>>,
+        /// Somebody cancelled it, or it has had its time, and it lets go. `false` for a connect
+        /// that ends because NetworkManager went away before that.
         cancellation_requested: bool,
+        /// Its time was over before anybody cancelled it.
         timed_out: bool,
     },
     /// Only a connect is remembered when it ended, for five minutes.

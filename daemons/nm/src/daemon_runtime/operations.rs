@@ -210,7 +210,8 @@ impl Operations {
             elapsed_ms: crate::deadline::duration_ms(entry.began.elapsed()),
             revision,
             last,
-            cancellation_requested: entry.cancellation.load(Ordering::Acquire),
+            // One that is lost has the same flag, and nobody asked for that.
+            cancellation_requested: entry.cancellation.load(Ordering::Acquire) && !entry.lost,
             timed_out: entry.timed_out,
         }
     }
@@ -241,14 +242,15 @@ impl Operations {
             .collect()
     }
 
-    /// A connect has had its time. That asks it to end, and does not say that it has.
+    /// A connect has had its time. That asks it to end, and does not say that it has. When it
+    /// was asked to end before, or has lost its NetworkManager, that was first and is told.
     pub(super) fn expire(&self, id: &str) -> Option<Cancelled> {
         let mut table = self.table();
         let entry = table.get_mut(id)?;
         if entry.ended.is_some() || entry.told.is_over() {
             return None;
         }
-        entry.timed_out = true;
+        entry.timed_out |= !entry.cancellation.swap(true, Ordering::AcqRel);
         Some(entry.cancel())
     }
 
@@ -428,7 +430,22 @@ impl Operation<ConnectProgress> {
     /// failed, and is ended: it is never counted from the beginning again, and it never
     /// succeeds without having told so.
     pub(crate) fn step(&self, step: ConnectStep) -> Option<ConnectProgress> {
-        let over = step.is_over();
+        let is_cancelled = matches!(step, ConnectStep::Cancelled { .. });
+        self.tell_step(step.is_over(), is_cancelled, || step)
+    }
+
+    /// The same for one that has failed. `failed` is asked only if that is what is told: it can
+    /// write a ticket into the log, and somebody has to have it.
+    pub(crate) fn fail(&self, failed: impl FnOnce() -> ConnectFailed) -> Option<ConnectProgress> {
+        self.tell_step(true, false, || ConnectStep::Failed(Box::new(failed())))
+    }
+
+    fn tell_step(
+        &self,
+        over: bool,
+        is_cancelled: bool,
+        step: impl FnOnce() -> ConnectStep,
+    ) -> Option<ConnectProgress> {
         // Asks the bus, so not while the table is locked: a cancellation must not wait for it.
         let nm = over.then(|| Some(Arc::clone(&self.operations.table().get(&self.id)?.nm)));
         let lost = nm
@@ -437,13 +454,15 @@ impl Operation<ConnectProgress> {
         let table = self.operations.table();
         let entry = table.get(&self.id)?;
         let cancelled = self.cancellation.load(Ordering::Acquire) && !entry.lost;
-        let step = match step {
-            step if !over => step,
-            _ if lost && !cancelled || entry.lost => ConnectStep::Lost,
-            step if !cancelled && !matches!(step, ConnectStep::Cancelled { .. }) => step,
-            _ => ConnectStep::Cancelled {
-                timed_out: entry.timed_out,
-            },
+        let was_first = if !over {
+            None
+        } else if lost && !cancelled || entry.lost {
+            Some(ConnectStep::Lost)
+        } else if cancelled || is_cancelled {
+            let timed_out = entry.timed_out;
+            Some(ConnectStep::Cancelled { timed_out })
+        } else {
+            None
         };
         let mut told = None;
         self.tell.send_if_modified(|now| {
@@ -455,7 +474,7 @@ impl Operation<ConnectProgress> {
                 self.cancellation.store(true, Ordering::Release);
                 told_too_much()
             } else {
-                step
+                was_first.unwrap_or_else(step)
             };
             told = Some(now.clone());
             true

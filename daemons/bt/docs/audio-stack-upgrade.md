@@ -6,7 +6,7 @@ PipeWire 1.6.9 and 1.6.10 lose the HFP microphone after the first headset sessio
 with WirePlumber 0.5.17 or later (pipewire issue 5467, fixed in 1.6.11).
 The stable channel still provided BlueZ 5.86 and PipeWire 1.6.6 at review time.
 Only these three packages are overlaid into the build/development package set;
-the framework's required Rust/Cargo 1.95.0 toolchain stays on the existing pin.
+the framework's required Rust/Cargo 1.101.0 toolchain stays on the existing pin.
 `checks.runtime-versions` rejects a dependency override below these versions.
 The `v1_2_0` Rust feature remains an API floor, not a runtime version pin.
 
