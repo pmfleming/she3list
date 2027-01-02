@@ -17,6 +17,7 @@ use crate::{
     model::{EntrySummary, HistoryPage, HistoryQuery, kind_from_label},
 };
 use std::{
+    borrow::Cow,
     collections::{HashSet, VecDeque},
     fs::{self, File},
     panic::{AssertUnwindSafe, catch_unwind},
@@ -780,14 +781,10 @@ impl Database {
     /// A URI echo is hidden only after checking registered file ownership and
     /// exact image identity; arbitrary user paths never become echo aliases.
     fn echo_source(&self, id: &str, new: &Prepared) -> BackendResult<Option<String>> {
-        let Some((source, path)) = new
-            .local_image
-            .as_ref()
-            .and_then(|source| Some((source, source.path.to_str()?)))
-        else {
+        let Some(source) = &new.local_image else {
             return Ok(None);
         };
-        let Some(record) = self.artifact_get(path)? else {
+        let Some(record) = self.artifact_get(&path_text(&source.path)?)? else {
             return Ok(None);
         };
         let echoes = record.source_entry_id != id
@@ -1056,8 +1053,9 @@ impl Database {
         self.artifact_rows("WHERE a.created_at<=?1 AND NOT EXISTS (SELECT 1 FROM entries e WHERE e.id=a.source_entry_id) AND NOT EXISTS (SELECT 1 FROM entry_artifacts ea WHERE ea.path=a.path) ORDER BY a.created_at,a.path LIMIT ?2",params![sql_int(before),sql_int(limit.min(4096))])
     }
     pub(super) fn register_artifact(&mut self, record: ArtifactRecord) -> BackendResult<()> {
-        let path = utf8_path(&record.path)?;
-        if !Path::new(path).is_absolute()
+        let path = path_text(&record.path)?;
+        let path = path.as_ref();
+        if !record.path.is_absolute()
             || path.len() > 32768
             || !valid_echo_metadata(
                 &record.image_identity,
@@ -1077,10 +1075,13 @@ impl Database {
         })
     }
     pub(super) fn forget_artifact(&mut self, path: &Path) -> BackendResult<()> {
-        self.write("DELETE FROM artifacts WHERE path=?1", [utf8_path(path)?])
+        self.write(
+            "DELETE FROM artifacts WHERE path=?1",
+            [path_text(path)?.as_ref()],
+        )
     }
     pub(super) fn artifact_references(&self) -> BackendResult<HashSet<PathBuf>> {
-        self.rows("SELECT a.path FROM artifacts a WHERE EXISTS (SELECT 1 FROM entries e WHERE e.id=a.source_entry_id) OR EXISTS (SELECT 1 FROM entry_artifacts ea WHERE ea.path=a.path)",())?.iter().map(|r|text(r,0).map(PathBuf::from)).collect()
+        self.rows("SELECT a.path FROM artifacts a WHERE EXISTS (SELECT 1 FROM entries e WHERE e.id=a.source_entry_id) OR EXISTS (SELECT 1 FROM entry_artifacts ea WHERE ea.path=a.path)",())?.iter().map(|r|text(r,0).map(path_of)).collect()
     }
     pub(super) fn inline_echoes(&self) -> BackendResult<Vec<InlineEchoRecord>> {
         self.rows("SELECT source_entry_id,image_identity,created_at FROM inline_echoes ORDER BY image_identity",())?.iter().map(|r|Ok(InlineEchoRecord {source_entry_id:text(r,0)?,image_identity:text(r,1)?,created_at:unsigned(r,2)?})).collect()
@@ -1119,7 +1120,7 @@ impl Engine {
         self.exec("UPDATE effective_policy SET admission=?1,max_entries=?2,max_favorites=?3,max_entry_bytes=?4,max_total_bytes=?5,collapse_self_echoes=?6 WHERE id=1",params![i64::from(policy.admission),i64::from(policy.max_entries),i64::from(policy.max_favorites),sql_int(policy.max_entry_bytes),sql_int(policy.max_total_bytes),i64::from(policy.collapse_self_echoes)]).map(drop)
     }
     pub(super) fn put_artifact(&self, record: &ArtifactRecord) -> BackendResult<()> {
-        self.exec("INSERT INTO artifacts(path,source_entry_id,image_identity,created_at,device,inode,owner) VALUES(?1,?2,?3,?4,?5,?6,?7) ON CONFLICT(path) DO UPDATE SET source_entry_id=excluded.source_entry_id,image_identity=excluded.image_identity,created_at=excluded.created_at,device=excluded.device,inode=excluded.inode,owner=excluded.owner",params![utf8_path(&record.path)?,record.source_entry_id.as_str(),record.image_identity.as_str(),sql_int(record.created_at),record.device.cast_signed(),record.inode.cast_signed(),i64::from(record.owner)]).map(drop)
+        self.exec("INSERT INTO artifacts(path,source_entry_id,image_identity,created_at,device,inode,owner) VALUES(?1,?2,?3,?4,?5,?6,?7) ON CONFLICT(path) DO UPDATE SET source_entry_id=excluded.source_entry_id,image_identity=excluded.image_identity,created_at=excluded.created_at,device=excluded.device,inode=excluded.inode,owner=excluded.owner",params![path_text(&record.path)?.as_ref(),record.source_entry_id.as_str(),record.image_identity.as_str(),sql_int(record.created_at),record.device.cast_signed(),record.inode.cast_signed(),i64::from(record.owner)]).map(drop)
     }
     pub(super) fn put_inline_echo(&self, record: &InlineEchoRecord) -> BackendResult<()> {
         self.exec("INSERT INTO inline_echoes(image_identity,source_entry_id,created_at) VALUES(?1,?2,?3) ON CONFLICT(image_identity) DO UPDATE SET source_entry_id=excluded.source_entry_id,created_at=excluded.created_at",params![record.image_identity.as_str(),record.source_entry_id.as_str(),sql_int(record.created_at)]).map(drop)
@@ -1139,9 +1140,23 @@ fn allowed_size(policy: &StorePolicy, size: usize) -> BackendResult<()> {
 fn no_capacity() -> BackendError {
     invalid_data("Clipboard history has no capacity for this entry")
 }
-fn utf8_path(path: &Path) -> BackendResult<&str> {
-    path.to_str()
-        .ok_or_else(|| invalid_data("Artifact path must be UTF-8"))
+/// A path as it is stored. One that is no text is stored as its address. That begins with
+/// `file:`, and a path with `/`, so neither is taken for the other.
+pub(super) fn path_text(path: &Path) -> BackendResult<Cow<'_, str>> {
+    if let Some(text) = path.to_str() {
+        return Ok(text.into());
+    }
+    let address = url::Url::from_file_path(path);
+    let address = address.map_err(|()| invalid_data("Artifact path must be absolute"))?;
+    Ok(String::from(address).into())
+}
+/// Inverse of [`path_text`].
+fn path_of(text: String) -> PathBuf {
+    let address = text
+        .starts_with("file:")
+        .then(|| url::Url::parse(&text).ok());
+    let path = address.flatten().and_then(|it| it.to_file_path().ok());
+    path.unwrap_or_else(|| text.into())
 }
 fn valid_echo_metadata(image_identity: &str, source_entry_id: &str, created_at: u64) -> bool {
     image_identity.len() <= 256 && source_entry_id.len() <= 128 && i64::try_from(created_at).is_ok()
@@ -1255,7 +1270,7 @@ fn optional(row: &Row, index: usize) -> BackendResult<Option<String>> {
 }
 fn decode_artifact(row: &Row) -> BackendResult<ArtifactRecord> {
     Ok(ArtifactRecord {
-        path: PathBuf::from(text(row, 0)?),
+        path: path_of(text(row, 0)?),
         source_entry_id: text(row, 1)?,
         image_identity: text(row, 2)?,
         created_at: unsigned(row, 3)?,

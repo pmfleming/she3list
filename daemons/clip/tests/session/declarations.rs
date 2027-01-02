@@ -75,7 +75,7 @@ async fn every_declared_method_and_stream_reaches_its_handler() -> Result<()> {
         edge: Some(64),
     };
     let thumbnail = ask!(Thumbnail, thumbnail);
-    assert!(std::path::Path::new(&thumbnail.path).is_file());
+    assert!(thumbnail.path.reveal_secret().is_file());
 
     let edit = ask!(EditBegin, of(&text.id));
     assert_eq!(edit.value.reveal_secret(), "made-up text");

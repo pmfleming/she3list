@@ -70,7 +70,7 @@ pub fn thumbnail() -> EntryThumbnail {
     EntryThumbnail {
         entry_id: "entry-example".into(),
         revision: 1,
-        path: "/home/a/.cache/clip-daemon/thumbnails/entry-example-1-512.png".into(),
+        path: FilePath::new("/home/a/.cache/clip-daemon/thumbnails/entry-example-1-512.png"),
         width: 512,
         height: 384,
     }

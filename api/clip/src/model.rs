@@ -96,7 +96,7 @@ pub struct EntryDetails {
 pub struct EntryThumbnail {
     pub entry_id: String,
     pub revision: u64,
-    pub path: String,
+    pub path: FilePath,
     pub width: u32,
     pub height: u32,
 }

@@ -21,7 +21,7 @@ use crate::{
 };
 use clip_api::params;
 use contents::{Contents, same};
-use database::Content;
+use database::{Content, path_text};
 use prepared::{Body, Prepared};
 use shelllist_daemon_core::socket::Secret;
 use std::{
@@ -569,11 +569,7 @@ impl HistoryStore {
     }
     pub fn artifact_get(&self, path: impl AsRef<Path>) -> BackendResult<Option<ArtifactRecord>> {
         validate_path(path.as_ref())?;
-        let path = path
-            .as_ref()
-            .to_str()
-            .ok_or_else(|| crate::backend::invalid_data("Artifact path must be UTF-8"))?
-            .to_owned();
+        let path = path_text(path.as_ref())?.into_owned();
         self.call(move |db| db.artifact_get(&path))
     }
     pub fn artifact_candidates(

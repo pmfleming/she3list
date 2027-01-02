@@ -612,7 +612,10 @@ mod tests {
         let revision = Some(entry.revision);
 
         let thumbnail = backend.thumbnail_sync(&entry.id, revision, 64).unwrap();
-        assert!(std::path::Path::new(&thumbnail.path).starts_with(folder("cache").unwrap()));
+        assert!(
+            std::path::Path::new(thumbnail.path.reveal_secret())
+                .starts_with(folder("cache").unwrap())
+        );
         let edit = backend.stage_annotation(&entry.id, revision, 1024).unwrap();
         assert!(edit.input.starts_with(folder("run").unwrap()));
         assert_eq!(std::fs::read(&edit.input).unwrap(), png);
@@ -657,7 +660,10 @@ mod tests {
                 .unwrap();
             let entry = store.insert("image/png", &png.into_inner()).unwrap();
             let thumbnail = backend.thumbnail_sync(&entry.id, None, 64).unwrap();
-            entries.push((entry, std::path::PathBuf::from(thumbnail.path)));
+            entries.push((
+                entry,
+                std::path::PathBuf::from(thumbnail.path.reveal_secret()),
+            ));
         }
         let there = || entries.iter().map(|it| it.1.exists()).collect::<Vec<_>>();
         let deleted = backend.remove_entry(&entries[0].0.id, None).unwrap();
@@ -793,7 +799,7 @@ mod tests {
             for broken in ["content", "thumbnail"] {
                 let entry = store.insert("image/png", &picture(400)).unwrap();
                 let thumbnail = backend.thumbnail_sync(&entry.id, None, 64).unwrap().path;
-                let thumbnail = std::path::PathBuf::from(thumbnail);
+                let thumbnail = std::path::PathBuf::from(thumbnail.reveal_secret());
                 let contents = directory.path().join("store/history.db-contents");
                 let content = files_in(contents).remove(0);
                 let (stuck, other) = if broken == "content" {
@@ -872,7 +878,7 @@ mod tests {
                 image.into_owned()
             };
             let places = [
-                ("cache", std::path::PathBuf::from(thumbnail)),
+                ("cache", std::path::PathBuf::from(thumbnail.reveal_secret())),
                 ("run/clip-daemon", staged),
                 ("images", image),
             ];
@@ -1147,7 +1153,7 @@ mod tests {
         assert!(!error.is_uncertain(), "{error}");
         assert!(folder.join("history.db.reset-1").exists());
         assert!(!folder.join("history.db-new").exists());
-        assert!(std::path::Path::new(&thumbnail).exists() && staged.input.exists());
+        assert!(std::path::Path::new(thumbnail.reveal_secret()).exists() && staged.input.exists());
         // The history goes on, and can be wiped once nothing is in the way.
         assert_eq!(store.get(&entry.id, None).unwrap().bytes(), picture(400));
         store.insert("text/plain", b"later").unwrap();
@@ -1156,7 +1162,9 @@ mod tests {
         }
         assert_eq!(backend.wipe_entries().unwrap().warning, None);
         assert!(!folder.join("history.db.reset-1").exists());
-        assert!(!std::path::Path::new(&thumbnail).exists() && !staged.input.exists());
+        assert!(
+            !std::path::Path::new(thumbnail.reveal_secret()).exists() && !staged.input.exists()
+        );
         assert!(store.summary(&entry.id, None).is_err());
         store.shutdown().unwrap();
     }

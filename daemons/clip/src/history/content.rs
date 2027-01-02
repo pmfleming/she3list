@@ -17,6 +17,7 @@ use crate::{
     },
     selection::{file_word, read_path},
 };
+use clip_api::params::FilePath;
 use image::{DynamicImage, ImageReader, Limits};
 use sha2::{Digest, Sha256};
 use shelllist_daemon_core::socket::Secret;
@@ -54,7 +55,7 @@ impl HistoryBackend {
         Ok(EntryThumbnail {
             entry_id: summary.id,
             revision: summary.revision,
-            path: path.to_string_lossy().into_owned(),
+            path: FilePath::new(path),
             width,
             height,
         })
