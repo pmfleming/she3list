@@ -15,11 +15,11 @@ use bt_api::{
     model::Snapshot,
     params::StartScan,
     refusals::{NoRequest, NoScan, Trouble},
-    requests::{Scan, ScanState, ScansStopped},
+    requests::{MOST_SEARCHES, MOST_SEARCHES_OF_ONE, Scan, ScanState, ScansStopped},
 };
 use shelllist_daemon_core::{
     RecentResults,
-    socket::{Answer, Refused},
+    socket::{Answer, NotDone, Refused},
 };
 use shelllist_daemon_tokio::frames::refusal;
 use tokio::{sync::watch, task::JoinHandle};
@@ -27,6 +27,7 @@ use tokio::{sync::watch, task::JoinHandle};
 use crate::{
     backend::{BluetoothBackend, fault, said_as},
     board::Board,
+    places::{Place, Places},
 };
 
 /// The daemon searches for at least a second and at most a minute.
@@ -42,6 +43,7 @@ struct Searching {
     scan: Scan,
     /// Its watches end when this is dropped. `None`: it has its end, and BlueZ still searches.
     steps: Option<watch::Sender<Scan>>,
+    _place: Place,
 }
 
 struct State {
@@ -56,6 +58,7 @@ pub(super) struct ScanCoordinator(Arc<Inner>);
 struct Inner {
     backend: Arc<dyn BluetoothBackend>,
     sequence: AtomicU64,
+    places: Places,
     state: Mutex<State>,
     transition: tokio::sync::Mutex<()>,
     /// Of everybody, and without the snapshots.
@@ -67,6 +70,7 @@ impl ScanCoordinator {
         Self(Arc::new(Inner {
             backend,
             sequence: AtomicU64::new(1),
+            places: Places::new(MOST_SEARCHES, MOST_SEARCHES_OF_ONE),
             state: Mutex::new(State {
                 active: HashMap::new(),
                 ended: RecentResults::new(MAX_ENDED_OPERATIONS, Some(RETENTION)),
@@ -115,6 +119,9 @@ impl ScanCoordinator {
         let timeout_ms = timeout_ms.clamp(*TIMEOUT_MS.start(), *TIMEOUT_MS.end());
         let adapter = adapter_key.as_deref();
         tracing::info!(?adapter, timeout_ms, "Bluetooth scan requested");
+        // BlueZ does not count them: an adapter that searches already is not asked again.
+        let place = self.0.places.take(owner);
+        let place = place.ok_or(Refused::NotDone(NotDone::Busy))?;
         let _transition = self.0.transition.lock().await;
         let started = self.0.backend.set_scanning(adapter, true).await;
         let snapshot = started.map_err(|error| {
@@ -155,6 +162,7 @@ impl ScanCoordinator {
             adapter_keys,
             scan: scan.clone(),
             steps: Some(watch::Sender::new(scan.clone())),
+            _place: place,
         };
         state.active.insert(request_id, searching);
         self.0.show(&scan);

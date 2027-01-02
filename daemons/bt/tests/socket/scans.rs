@@ -7,7 +7,7 @@ use bt_api::{
 };
 use shelllist_daemon_core::{
     field_name,
-    socket::{Ended, Refused, Rule},
+    socket::{Ended, NotDone, Refused, Rule},
 };
 
 use super::{ATTIC, STUDY, Story, adapter, answer, ask, bluez};
@@ -120,6 +120,36 @@ async fn a_search_has_its_time_and_ends_with_its_connection() {
     story.caller = story.other().await;
     let end = seen(&second, ScanState::Cancelled);
     everybody.until(|it| it.contains(&end)).await.unwrap();
+}
+
+/// Each connection has its share, and all together have no more than the daemon can tell of.
+#[tokio::test]
+async fn there_are_only_so_many_searches_at_once() {
+    let mut story = Story::begins().await;
+    let long = search(None, 60_000);
+    let mut callers = Vec::new();
+    for of_all in 0..5 {
+        let mut caller = story.other().await;
+        let mut begun = 0;
+        loop {
+            match answer::<StartScan>(&mut caller, &long).await {
+                Ok(_) => begun += 1,
+                Err(refused) => {
+                    assert_eq!(refused, Refused::NotDone(NotDone::Busy));
+                    break;
+                }
+            }
+            assert!(begun <= 16, "there is no end of them");
+        }
+        assert_eq!(begun, if of_all < 4 { 16 } else { 0 });
+        callers.push(caller);
+    }
+    let all = ask::<GetRequests>(&mut story.caller, &()).await.scans;
+    assert_eq!(all.len(), 64);
+    // One that has ended makes room, for everybody.
+    let first = ask::<StopScan>(&mut callers[0], &params::StopScan::default()).await;
+    assert_eq!(first.scans.len(), 16);
+    ask::<StartScan>(&mut callers[4], &long).await;
 }
 
 #[tokio::test]

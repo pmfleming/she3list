@@ -1,7 +1,8 @@
 //! Files that are sent, and files that somebody wants to send here.
 use bt_api::{
     bluetooth::{
-        AnswerFile, CancelFile, FileProgress, Files, GetFileService, OperateDevice, SendFile,
+        AnswerFile, CancelFile, FileProgress, Files, GetFileService, GetRequests, OperateDevice,
+        SendFile,
     },
     params::{self, DeviceOperation, DeviceOperationParams, FileAnswer, RequestParams},
     refusals::{Fault, NoRequest, NotSent, Trouble},
@@ -9,7 +10,7 @@ use bt_api::{
 };
 use shelllist_daemon_core::{
     field_name,
-    socket::{Ended, Refused, Rule},
+    socket::{Ended, NotDone, Refused, Rule},
 };
 use tokio::task::JoinHandle;
 
@@ -193,6 +194,60 @@ async fn a_file_that_cannot_be_sent() {
         let answer = answer::<SendFile>(&mut story.caller, &to(device, &star.path)).await;
         assert_eq!(answer.unwrap_err(), Refused::Said(NotSent::Said(why)));
     }
+}
+
+/// Of one connection, and of one device that offers them. Those that are turned away leave
+/// nothing behind.
+#[tokio::test]
+async fn there_are_only_so_many_files_at_once() {
+    let mut story = Story::begins().await;
+    story.obexd_comes().await;
+    let lantern = story.device(LANTERN).await;
+    let star = story.star(&lantern);
+    let mut sent = 0;
+    let refused = loop {
+        match answer::<SendFile>(&mut story.caller, &star).await {
+            Ok(_) => sent += 1,
+            Err(refused) => break refused,
+        }
+        assert!(sent <= 64, "there is no end of them");
+    };
+    assert_eq!((sent, refused), (64, Refused::NotDone(NotDone::Busy)));
+    let asked = |method| {
+        let asked = story.desk.asked.lock().unwrap();
+        asked.iter().filter(|it| **it == method).count()
+    };
+    assert_eq!(asked("CreateSession"), 64);
+
+    let mut other = story.other().await;
+    let mut offered: Vec<_> = (0..8).map(|_| story.offers(101)).collect();
+    let mut told = other.watch::<Files>(&()).await.unwrap();
+    told.until(|it| it.len() == 64 + 8).await.unwrap();
+    let one_more = tokio::time::timeout(super::peer::PATIENCE, story.offers(102)).await;
+    assert!(one_more.expect("it is asked too").unwrap().is_err());
+    let files = ask::<GetRequests>(&mut other, &()).await.files;
+    assert_eq!(files.len(), 64 + 8);
+    // One that has ended makes room.
+    let file = files.iter().find(|it| it.direction == Direction::Incoming);
+    ask::<CancelFile>(&mut other, &which(file.unwrap())).await;
+    told.until(|it| it.iter().any(|it| it.state.is_over()))
+        .await
+        .unwrap();
+    offered.push(story.offers(103));
+    let asks = |it: &File| matches!(it.state, FileState::Asked { .. });
+    told.until(|it| it.iter().filter(|it| asks(it)).count() == 8)
+        .await
+        .unwrap();
+    let two = files.iter().find(|it| it.direction == Direction::Outgoing);
+    ask::<CancelFile>(&mut story.caller, &which(two.unwrap())).await;
+    told.until(|it| it.iter().filter(|it| it.state.is_over()).count() == 2)
+        .await
+        .unwrap();
+    // obexd still has to forget the session of that one.
+    until("there is room again", async || {
+        answer::<SendFile>(&mut story.caller, &star).await.is_ok()
+    })
+    .await;
 }
 
 #[tokio::test]

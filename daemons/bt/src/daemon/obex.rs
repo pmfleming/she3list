@@ -13,11 +13,11 @@ use bt_api::{
     MAX_ENDED_OPERATIONS, OPERATION_RETENTION_SECONDS,
     params::{FileAnswer, SendFile},
     refusals::{NoRequest, NotSent, Trouble},
-    requests::{File, FileService},
+    requests::{File, FileService, MOST_SENT, MOST_SENT_OF_ONE},
 };
 use shelllist_daemon_core::{
     RecentResults,
-    socket::{Answer, Refused},
+    socket::{Answer, NotDone, Refused},
 };
 use shelllist_daemon_tokio::frames::refusal;
 use tokio::sync::{oneshot, watch};
@@ -27,6 +27,7 @@ use crate::{
     backend::{BluetoothBackend, said_as},
     board::Board,
     obex,
+    places::{Place, Places},
     task::{Finishing, Stopping},
 };
 
@@ -134,6 +135,7 @@ struct Sending {
     cancel: Option<oneshot::Sender<()>>,
     /// Its other end is with the work, and the watches end with that.
     steps: watch::Receiver<File>,
+    _place: Place,
 }
 
 struct Sent {
@@ -154,6 +156,7 @@ impl Sent {
 pub(super) struct OutgoingTransfers {
     backend: Arc<dyn BluetoothBackend>,
     sequence: AtomicU64,
+    places: Places,
     files: Arc<Board<File>>,
     sent: Arc<Mutex<Sent>>,
     tasks: Finishing,
@@ -168,6 +171,7 @@ impl OutgoingTransfers {
         Self {
             backend,
             sequence: AtomicU64::new(1),
+            places: Places::new(MOST_SENT, MOST_SENT_OF_ONE),
             files,
             sent: Arc::new(Mutex::new(Sent {
                 active: HashMap::new(),
@@ -191,6 +195,8 @@ impl OutgoingTransfers {
         owner: &str,
     ) -> Answer<File, NotSent> {
         tracing::info!(%device_key, "outgoing OBEX transfer requested");
+        let place = self.places.take(owner);
+        let place = place.ok_or(Refused::NotDone(NotDone::Busy))?;
         let target = self.backend.obex_target(&device_key).await;
         let target = target.map_err(|error| {
             tracing::warn!(%device_key, error = %format!("{error:#}"), "no address to send a file to");
@@ -212,6 +218,7 @@ impl OutgoingTransfers {
             owner: owner.to_owned(),
             cancel: Some(cancel),
             steps,
+            _place: place,
         };
         locked(&self.sent)
             .active
@@ -287,6 +294,7 @@ mod tests {
                 owner: owner.into(),
                 cancel: Some(cancel),
                 steps,
+                _place: transfers.places.take(owner).unwrap(),
             };
             locked(&transfers.sent).active.insert(id.into(), sending);
             receivers.push((id, owner, receiver, tell));

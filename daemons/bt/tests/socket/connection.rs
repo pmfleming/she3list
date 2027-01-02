@@ -17,7 +17,7 @@ use bt_api::{
         SetProfile,
     },
     refusals::{Fault, NoScan, NoSound, NotSent, Trouble},
-    requests::{Asks, Operation, Prompts, Stage},
+    requests::{Asks, MOST_SEARCHES_OF_ONE, Operation, Prompts, Stage},
 };
 use rustix::process::{Pid, Signal, kill_process};
 use shelllist_daemon_core::{
@@ -290,7 +290,7 @@ async fn the_list_of_all_that_is_under_way_fits() {
         for asked in all {
             let over = |it: &Operation| it.stage.is_over();
             let last = asked.then().until(over).await.unwrap();
-            assert!(last.snapshot.is_some());
+            assert!(last.snapshot.is_some(), "{last:?}");
         }
     }
     let all = ask::<GetRequests>(&mut story.caller, &()).await.operations;
@@ -299,7 +299,7 @@ async fn the_list_of_all_that_is_under_way_fits() {
     assert!(all.recent.iter().all(|it| it.snapshot.is_none()));
 
     // The same for searches.
-    for _ in 0..bt_api::MAX_ENDED_OPERATIONS {
+    for _ in 0..MOST_SEARCHES_OF_ONE {
         let minute = params::StartScan {
             timeout_ms: 60_000,
             ..params::StartScan::default()
@@ -307,7 +307,7 @@ async fn the_list_of_all_that_is_under_way_fits() {
         ask::<StartScan>(&mut story.caller, &minute).await;
     }
     let stopped = ask::<StopScan>(&mut story.caller, &params::StopScan::default()).await;
-    assert_eq!(stopped.scans.len(), bt_api::MAX_ENDED_OPERATIONS);
+    assert_eq!(stopped.scans.len(), MOST_SEARCHES_OF_ONE);
     assert!(stopped.after.devices.len() >= 200);
 }
 

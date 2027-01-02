@@ -11,7 +11,7 @@ use std::{
 use anyhow::{Context, Result, bail};
 use bt_api::{
     refusals::{NoRequest, NotSent, Trouble},
-    requests::{Direction, File, FileState},
+    requests::{Direction, File, FileState, MOST_COMING, MOST_COMING_OF_ONE},
 };
 use futures::StreamExt;
 use shelllist_daemon_core::socket::{Answer, Refused};
@@ -22,6 +22,7 @@ use zbus::{DBusError, ObjectPath, OwnedObjectPath, OwnedVariant, Variant, fdo::P
 use crate::{
     backend::{BluetoothBackend, ObexRemote, fault},
     board::Board,
+    places::{Place, Places},
     task::{Stopping, TaskGroup},
 };
 
@@ -195,6 +196,7 @@ struct IncomingAuthorization {
     details: IncomingDetails,
     file_name: String,
     destination: authorization::Destination,
+    place: Place,
 }
 
 impl IncomingAuthorization {
@@ -218,6 +220,8 @@ pub struct IncomingBroker {
     backend: Arc<dyn BluetoothBackend>,
     files: Arc<Board<File>>,
     sequence: AtomicU64,
+    /// Of each device.
+    places: Places,
     available: AtomicBool,
     /// The connection holds this broker too, by the agent that is exported on it.
     connection: StdMutex<Option<zbus::Connection>>,
@@ -243,6 +247,7 @@ impl IncomingBroker {
             tasks: TaskGroup::default(),
             stopping,
             sequence: AtomicU64::new(1),
+            places: Places::new(MOST_COMING, MOST_COMING_OF_ONE),
             available: AtomicBool::new(false),
             connection: StdMutex::default(),
             pending: StdMutex::new(HashMap::new()),
@@ -348,6 +353,10 @@ impl IncomingBroker {
             .obex_remote(&details.source, &details.destination)
             .await
             .map_err(rejected)?;
+        let place = self
+            .places
+            .take(&remote.device_key)
+            .ok_or_else(|| ObexAgentError::Rejected("too many files come in at once".into()))?;
         let file_name = safe_file_name(&details.name);
         let destination = self
             .download_dir
@@ -370,6 +379,7 @@ impl IncomingBroker {
                 path: destination,
                 accepted: false,
             },
+            place,
         })
     }
 
@@ -439,6 +449,7 @@ impl IncomingBroker {
             .to_string_lossy()
             .into_owned();
         authorization.destination.accepted = true;
+        let place = authorization.place;
         tracing::info!(request_id = %authorization.request_id, device_key = %authorization.remote.device_key, "incoming OBEX transfer queued");
         self.tasks.spawn("incoming-obex-transfer", async move {
             let (request_id, size) = (queued.request_id.clone(), queued.size);
@@ -462,6 +473,7 @@ impl IncomingBroker {
             .await;
             cancellations.lock().await.remove(&request_id);
             progress.finish(result);
+            drop(place);
         });
         destination
     }

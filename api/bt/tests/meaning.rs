@@ -8,7 +8,10 @@ use bt_api::{
     model::{LaunchState, ManagementPolicy, Seen},
     params::{DeviceOperation, PairingAnswer},
     refusals::{Fault, Trouble},
-    requests::{Asks, FileState, MOST_ENDED, Operation, Prompt, Prompts, Scan, ScanState, Stage},
+    requests::{
+        Asks, FileState, MOST_COMING, MOST_ENDED, MOST_SEARCHES, MOST_SEARCHES_OF_ONE, MOST_SENT,
+        Operation, Prompt, Prompts, Scan, ScanState, Stage,
+    },
 };
 use shelllist_daemon_core::{
     ExecutionMode,
@@ -154,12 +157,9 @@ fn an_answer_may_be_as_large_as_its_limit_and_not_a_byte_larger() {
     );
 }
 
-/// Every list as long and every text in it as large as the daemon lets them be. Of searches
-/// and files there is no such number, and so there are far more than BlueZ could begin while
-/// one of them lasts.
+/// Every list as long and every text in it as large as the daemon lets them be.
 #[test]
 fn the_longest_lists_are_far_below_the_limit() {
-    const MANY: usize = 5_000;
     /// As many operations as one caller may have at once.
     const ACTIVE: usize = 64;
     let key = || "k".repeat(MOST_KEY_BYTES);
@@ -175,17 +175,17 @@ fn the_longest_lists_are_far_below_the_limit() {
         adapter_key: Some(key()),
         ..it.clone()
     };
-    all.scans = vec![scan(&stopped.scans[0]); MANY];
+    all.scans = vec![scan(&stopped.scans[0]); MOST_SEARCHES + MOST_ENDED];
     for file in &mut all.files {
         file.device_key = key();
         file.device_name = Some("n".repeat(MOST_NAME_BYTES));
         // As long as a file system has them.
         file.file_name = "f".repeat(255);
     }
-    all.files = vec![all.files[0].clone(); MANY];
+    all.files = vec![all.files[0].clone(); MOST_SENT + MOST_COMING + MOST_ENDED];
     all.pairing.open = vec![all.pairing.open[0].clone(); ACTIVE];
     all.pairing.ended = vec![all.pairing.ended[0].clone(); MOST_ENDED];
-    let scans = all.scans.clone();
+    let scans = all.scans[..MOST_SEARCHES_OF_ONE].to_vec();
     let most = GetRequests::MOST_ANSWER;
     let length = GetRequests::write_answer(&Ok(all)).unwrap().length();
     assert!(length < most / 4, "{length} of {most}");

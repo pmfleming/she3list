@@ -107,6 +107,18 @@ pub struct Prompts {
 /// So many of each kind stay in a list after their end.
 pub const MOST_ENDED: usize = 8;
 
+/// So many searches go on at once at most: of everybody, and of one connection. One more is
+/// refused as `NotDone::Busy`.
+pub const MOST_SEARCHES: usize = 64;
+pub const MOST_SEARCHES_OF_ONE: usize = 16;
+/// The same for files that are sent.
+pub const MOST_SENT: usize = 256;
+pub const MOST_SENT_OF_ONE: usize = 64;
+/// So many files wait for an answer or come in at once at most: from everywhere, and from one
+/// device. One more is refused to the device, and nobody is asked.
+pub const MOST_COMING: usize = 32;
+pub const MOST_COMING_OF_ONE: usize = 8;
+
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Prompt {
     pub request_id: String,

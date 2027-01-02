@@ -27,6 +27,7 @@ mod management;
 mod obex;
 /// Pairing-agent prompts, responses and cancellation.
 pub mod pairing;
+mod places;
 mod presentation;
 /// What the commands for people print.
 pub mod probe;
