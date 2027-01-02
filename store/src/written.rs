@@ -21,7 +21,7 @@ use crate::{
 use std::{
     fmt,
     fs::File,
-    io,
+    io::{self, Write},
     os::unix::fs::FileExt,
     path::Path,
     str::FromStr,
@@ -36,6 +36,8 @@ const BEFORE: u64 = 32;
 const PAGE_SIZE: u64 = 8;
 /// As long as the note always is. Less than the least that a disk writes at once.
 const NOTE: usize = 512;
+
+const DIGITS: &[u8; 16] = b"0123456789abcdef";
 
 /// The last frame of a log, and where it is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -80,9 +82,13 @@ impl fmt::Display for Frame {
     fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
         // This is written after every commit, and to format each byte by itself takes longer
         // than to write the note.
-        let digits = self.head.iter().flat_map(|byte| [byte >> 4, byte & 15]);
-        let digits = digits.map(|digit| char::from(b"0123456789abcdef"[usize::from(digit)]));
-        write!(out, "{} {}", self.at, digits.collect::<String>())
+        let mut digits = [0; 2 * HEAD];
+        for (two, byte) in digits.chunks_exact_mut(2).zip(self.head) {
+            two[0] = DIGITS[usize::from(byte >> 4)];
+            two[1] = DIGITS[usize::from(byte & 15)];
+        }
+        write!(out, "{} ", self.at)?;
+        out.write_str(str::from_utf8(&digits).map_err(|_| fmt::Error)?)
     }
 }
 
@@ -265,15 +271,15 @@ impl LogNote {
             State::Begun => ("begun", None),
             State::Ends(frame) => ("ends", Some(frame)),
         };
-        let mut text = format!("log={state}\n");
+        let mut note = [b'\n'; NOTE];
+        let mut rest = &mut note[..];
+        writeln!(rest, "log={state}")?;
         if let Some(frame) = frame {
-            text += &format!("frame={frame}\n");
+            writeln!(rest, "frame={frame}")?;
         }
         if let Some(main) = known.main {
-            text += &format!("database={main}\n");
+            writeln!(rest, "database={main}")?;
         }
-        let mut note = [b'\n'; NOTE];
-        note[..text.len()].copy_from_slice(text.as_bytes());
         // Until this has worked, nobody knows what is there.
         *locked(&self.known) = None;
         self.file.write_all_at(&note, 0)?;
