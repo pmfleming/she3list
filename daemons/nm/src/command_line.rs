@@ -8,10 +8,11 @@ use nm_api::NmDaemon;
 use nm_api::events::{ConnectProgress, ConnectStep, HotspotProgress, ScanProgress, VpnProgress};
 use nm_api::params::{
     ActivateProfileParams, ConnectTargetParams, DeactivateParams, HotspotStartParams,
-    NetworksParams, ProfileOperationParams, ScanParams, VpnConnectParams, VpnSelectParams,
+    NetworksParams, OperationParams, ProfileOperationParams, ScanParams, VpnConnectParams,
+    VpnSelectParams,
 };
-use nm_api::replies::NetworksReply;
-use nm_api::{network, wifi};
+use nm_api::replies::{NetworksReply, RequestStatus, Started};
+use nm_api::{network, operations, wifi};
 use shelllist_daemon_core::BlockingCaller;
 use shelllist_daemon_core::api::{CallThen, CallTo, Daemon as _, Watch};
 use shelllist_daemon_core::blocking_caller::{CannotConnect, NoAnswer};
@@ -209,6 +210,7 @@ impl Line {
                         VpnProgress::Failed(failure) => Some(Err(failure.why())),
                         VpnProgress::Cancelled => Some(Err(CANCELLED.to_owned())),
                     },
+                    None,
                 )?;
                 print(&connected)
             }
@@ -252,6 +254,7 @@ impl Line {
                         HotspotProgress::Failed(failure) => Some(Err(failure.why())),
                         HotspotProgress::Cancelled => Some(Err(CANCELLED.to_owned())),
                     },
+                    None,
                 )?;
                 print(&started)
             }
@@ -305,6 +308,7 @@ impl Line {
                 ScanProgress::Failed(failure) => Some(Err(failure.why())),
                 ScanProgress::Cancelled => Some(Err(CANCELLED.to_owned())),
             },
+            None,
         )
     }
 
@@ -328,11 +332,12 @@ impl Line {
                     Some(Err("It took too long and was cancelled.".to_owned()))
                 }
                 ConnectStep::Cancelled { timed_out: false } => Some(Err(CANCELLED.to_owned())),
+                ConnectStep::Lost => Some(Err(LOST.to_owned())),
             },
+            Some(std::convert::identity),
         )?;
         print(&connected)
     }
-                ConnectStep::Lost => Some(Err(LOST.to_owned())),
 
     /// Prints what a method answers, or `here` without a daemon.
     fn ask<M, T>(
@@ -353,21 +358,24 @@ impl Line {
         }
     }
 
-    /// Waits for the end of what a method begins. `end` gives it for the last state.
+    /// Waits for the end of what a method begins. `end` gives it for the last state. Of a connect
+    /// the daemon keeps the end, and `kept` makes a state of that: when the end was not heard and
+    /// the connection still stands, the daemon is asked for it, once.
     fn follow<M, T>(
         &mut self,
         params: M::Params,
         here: impl FnOnce(&Application<'_>, M::Params) -> Result<T>,
         mut end: impl FnMut(<M::Then as Watch>::State) -> Option<std::result::Result<T, String>>,
+        kept: Option<fn(ConnectProgress) -> <M::Then as Watch>::State>,
     ) -> Result<T>
     where
-        M: CallTo<NmDaemon, Refused: Why> + CallThen<Then: Watch<Refused: Why>>,
+        M: CallTo<NmDaemon, Result = Started, Refused: Why> + CallThen<Then: Watch<Refused: Why>>,
     {
         let Some(daemon) = &mut self.daemon else {
             return self.here(|nm| here(&application(nm, &Inline(nm)), params));
         };
         let begun = daemon.call_then::<M>(&params, self.patience);
-        let (_, rest) = begun.map_err(|why| unanswered(&why))?;
+        let (Started { request_id }, rest) = begun.map_err(|why| unanswered(&why))?;
         let mut done = None;
         let ended = rest.watch(|event| {
             if let Event::State(state) = event {
@@ -378,6 +386,17 @@ impl Line {
                 None => ControlFlow::Continue(()),
             }
         });
+        if done.is_none()
+            && let Some(kept) = kept
+        {
+            // It only reads what it has, so it answers soon if it does at all.
+            let (which, soon) = (OperationParams { request_id }, self.patience.min(GREETING));
+            if let Ok(RequestStatus::Finished { outcome, .. }) =
+                daemon.call::<operations::Status>(&which, soon)
+            {
+                done = end(kept(*outcome));
+            }
+        }
         match (done, ended) {
             (Some(done), _) => done.map_err(|why| anyhow!(why)),
             (None, Ok(Ended::Refused(why))) => Err(anyhow!(why.why())),
@@ -396,6 +415,7 @@ impl Line {
 }
 
 const CANCELLED: &str = "It was cancelled.";
+const LOST: &str = "NetworkManager went away before it was done. Look at the state of the network.";
 
 /// A wait without an answer does not say that nothing happened, so it is never begun again.
 fn unanswered<E: Why>(why: &NoAnswer<E>) -> anyhow::Error {
@@ -415,7 +435,6 @@ fn print(answer: &impl Text) -> Result<()> {
     let written = output
         .write_all(answer.text().as_bytes())
         .and_then(|()| output.flush());
-const LOST: &str = "NetworkManager went away before it was done. Look at the state of the network.";
     match written {
         // The other end of the pipe, such as `head`, has seen enough.
         Err(error) if error.kind() == io::ErrorKind::BrokenPipe => Ok(()),
