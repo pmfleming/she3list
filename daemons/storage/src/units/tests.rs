@@ -1,16 +1,16 @@
-use super::{
-    CARGO_INCREMENTAL, CARGO_UNITS, Membership, PROFILE_SELECTED, UNITS_COLD, UNITS_OFF,
-    UNITS_STALE, UnitScan,
-};
+use super::{Membership, UnitScan};
 use crate::{
     caches,
     clean::{Cleanup, Owners},
-    model::{Candidate, Config, DAY, GIB, Policy, Run, Snapshot, Trigger, now, plan, replan},
+    model::{
+        Candidate, Category, Config, DAY, GIB, Held, Kind, Policy, Reason, Run, Snapshot, Trigger,
+        now, plan, replan,
+    },
     scan::{self, Observation, Probes},
-    service::Service,
-    state, tree,
+    service::Storage,
+    state::{Kept, made as state},
+    tree,
 };
-use serde_json::json;
 use std::{
     fs::{self, FileTimes},
     os::unix::fs::MetadataExt,
@@ -138,7 +138,7 @@ impl Profile {
         plan(&mut snapshot, policy, at, Trigger::Manual, u64::MAX);
         snapshot
     }
-    pub(super) fn band<'s>(&self, snapshot: &'s Snapshot, kind: &str) -> Option<&'s Candidate> {
+    pub(super) fn band<'s>(&self, snapshot: &'s Snapshot, kind: Kind) -> Option<&'s Candidate> {
         snapshot.candidates.iter().find(|c| c.kind == kind)
     }
 }
@@ -166,17 +166,17 @@ fn a_scan_shows_each_profiles_cold_units_as_two_bands() {
     let parent = snapshot
         .candidates
         .iter()
-        .find(|c| c.kind == "cargo")
+        .find(|c| c.kind == Kind::Cargo)
         .unwrap();
-    let units = profile.band(&snapshot, CARGO_UNITS).unwrap();
-    let incremental = profile.band(&snapshot, CARGO_INCREMENTAL).unwrap();
+    let units = profile.band(&snapshot, Kind::CargoUnits).unwrap();
+    let incremental = profile.band(&snapshot, Kind::CargoIncremental).unwrap();
     assert_eq!(units.path, profile.path.join("build"));
     assert_eq!(incremental.path, profile.path.join("incremental"));
     for band in [units, incremental] {
         // Grouped under the profile's owner; off, so never selected.
         assert_eq!(band.project, parent.project);
         assert!(!band.eligible && !band.protected, "{band:?}");
-        assert_eq!(band.reason, UNITS_OFF);
+        assert_eq!(band.reason, Reason::UnitsOff);
         assert!(band.newest <= profile.at - 7 * DAY);
     }
     assert_eq!((units.units, incremental.units), (Some(3), Some(1)));
@@ -193,7 +193,10 @@ fn a_scan_shows_each_profiles_cold_units_as_two_bands() {
     assert_eq!(incremental.bytes, session);
     // The bands' bytes are the profile's own: usage counts every block
     // once (the binary's two links once), as without bands.
-    let measured = snapshot.usage.iter().filter(|u| !u.remainder);
+    let measured = snapshot
+        .usage
+        .iter()
+        .filter(|u| u.category != Category::NotMeasured);
     let usage: u64 = measured.map(|u| u.bytes).sum();
     let projects = profile.config.workspace_roots[0].clone();
     assert_eq!(usage, freed(&projects) + binary, "{:?}", snapshot.usage);
@@ -203,8 +206,8 @@ fn a_scan_shows_each_profiles_cold_units_as_two_bands() {
 fn a_scans_unit_membership_is_exact_and_kept_beside_the_snapshot() {
     let profile = Profile::modern();
     let snapshot = profile.scan(&Policy::default(), profile.at, true);
-    let units = profile.band(&snapshot, CARGO_UNITS).unwrap();
-    let incremental = profile.band(&snapshot, CARGO_INCREMENTAL).unwrap();
+    let units = profile.band(&snapshot, Kind::CargoUnits).unwrap();
+    let incremental = profile.band(&snapshot, Kind::CargoIncremental).unwrap();
     // Membership: oldest first, never a run unit, a warm unit or
     // anything that is not <pkg>/<16 hex>; each fingerprint is the one a
     // fresh walk of the unit alone finds.
@@ -230,29 +233,28 @@ fn a_scans_unit_membership_is_exact_and_kept_beside_the_snapshot() {
     );
     for unit in &membership.bands[&units.path] {
         let path = units.path.join(&unit.path);
-        let fresh = tree::tree(&path, "cargo", &cancel, deadline).unwrap();
+        let fresh = tree::tree(&path, Kind::Cargo, &cancel, deadline).unwrap();
         assert_eq!(fresh.summary.fingerprint, unit.fingerprint, "{unit:?}");
         assert_eq!(freed(&path), unit.bytes, "{unit:?}");
     }
     // Saved privately beside the snapshot, never with it.
-    state::save_snapshot(&profile.config, &snapshot).unwrap();
-    let saved = state::directory(&profile.config).join("units.json");
-    let private: Membership = state::load(&saved).unwrap().unwrap();
+    state::save_snapshot(&profile.config, &snapshot);
+    let saved = state::file(&profile.config, Kept::Units);
+    let private: Membership = state::load(&profile.config, Kept::Units).unwrap();
     assert_eq!(private.bands.len(), 2);
-    let shown = fs::read_to_string(state::directory(&profile.config).join("snapshot.json"));
+    let shown = fs::read_to_string(state::file(&profile.config, Kept::Snapshot));
     let shown = shown.unwrap();
     assert!(!shown.contains("0000000000000001") && !shown.contains("membership"));
     let parent = snapshot
         .candidates
         .iter()
-        .find(|c| c.kind == "cargo")
+        .find(|c| c.kind == Kind::Cargo)
         .unwrap();
-    let parent_json = serde_json::to_value(parent).unwrap();
-    assert!(parent_json.get("units").is_none());
+    assert_eq!(parent.units, None);
     // A scan without cold units removes the stale membership.
     let fresh = profile.scan(&Policy::default(), now(), true);
-    assert!(profile.band(&fresh, CARGO_UNITS).is_none());
-    state::save_snapshot(&profile.config, &fresh).unwrap();
+    assert!(profile.band(&fresh, Kind::CargoUnits).is_none());
+    state::save_snapshot(&profile.config, &fresh);
     assert!(!saved.exists());
 }
 
@@ -260,12 +262,12 @@ fn a_scans_unit_membership_is_exact_and_kept_beside_the_snapshot() {
 fn a_legacy_profile_has_an_incremental_band_only() {
     let profile = Profile::legacy();
     let snapshot = profile.scan(&Policy::default(), profile.at, true);
-    assert!(snapshot.candidates.iter().any(|c| c.kind == "cargo"));
+    assert!(snapshot.candidates.iter().any(|c| c.kind == Kind::Cargo));
     assert!(
-        profile.band(&snapshot, CARGO_UNITS).is_none(),
+        profile.band(&snapshot, Kind::CargoUnits).is_none(),
         "{snapshot:?}"
     );
-    let incremental = profile.band(&snapshot, CARGO_INCREMENTAL).unwrap();
+    let incremental = profile.band(&snapshot, Kind::CargoIncremental).unwrap();
     assert_eq!(incremental.units, Some(1));
 }
 
@@ -273,7 +275,7 @@ fn a_legacy_profile_has_an_incremental_band_only() {
 fn no_band_is_measured_where_reads_are_not_recorded_or_units_are_recent() {
     let profile = Profile::modern();
     let snapshot = profile.scan(&Policy::default(), profile.at, false);
-    assert!(snapshot.candidates.iter().all(|c| !super::band(&c.kind)));
+    assert!(snapshot.candidates.iter().all(|c| !super::band(c.kind)));
     assert!(snapshot.membership.unwrap().bands.is_empty());
     assert!(
         snapshot
@@ -290,13 +292,13 @@ fn no_band_is_measured_where_reads_are_not_recorded_or_units_are_recent() {
         ..Policy::default()
     };
     let snapshot = profile.scan(&policy, profile.at, true);
-    assert!(snapshot.candidates.iter().all(|c| !super::band(&c.kind)));
+    assert!(snapshot.candidates.iter().all(|c| !super::band(c.kind)));
     let policy = Policy {
         unit_retention_days: 40,
         ..Policy::default()
     };
     let snapshot = profile.scan(&policy, profile.at, true);
-    assert!(snapshot.candidates.iter().all(|c| !super::band(&c.kind)));
+    assert!(snapshot.candidates.iter().all(|c| !super::band(c.kind)));
 }
 
 // A cleanup of `snapshot` as the service or tend runs it, with plenty of
@@ -312,12 +314,12 @@ fn clean_at(
     at: u64,
     owners: Owners,
 ) -> Run {
-    let _operation = state::lock(&profile.config).unwrap();
+    let holder = state::Owner::assumed(&profile.config);
     let cleanup = Cleanup {
         owners,
         activity: &|_| false,
         available: &|_| Ok(u64::MAX),
-        ..Cleanup::live(&profile.config)
+        ..Cleanup::live(&holder)
     };
     let cancel = AtomicBool::new(false);
     let run = cleanup.run(policy, snapshot, trigger, &cancel, 60, at);
@@ -334,8 +336,15 @@ fn armed() -> Policy {
 // Scanned and saved as an inventory is, with its membership.
 fn inventory(profile: &Profile, policy: &Policy) -> Snapshot {
     let snapshot = profile.scan(policy, profile.at, true);
-    state::save_snapshot(&profile.config, &snapshot).unwrap();
+    state::save_snapshot(&profile.config, &snapshot);
     snapshot
+}
+// The units of its build folder in the order in which they go: by their last use in whole
+// seconds, and so by the moment at which this test has written them too.
+fn in_order(profile: &Profile, snapshot: &Snapshot) -> Vec<PathBuf> {
+    let band = profile.path.join("build");
+    let units = &snapshot.membership.as_ref().unwrap().bands[&band];
+    units.iter().map(|unit| band.join(&unit.path)).collect()
 }
 fn noted(run: &Run, text: &str) -> bool {
     run.details.iter().any(|d| d.contains(text))
@@ -373,12 +382,12 @@ fn cold_units_are_removed_while_warm_run_and_other_entries_and_linked_artifacts_
     let profile = Profile::modern();
     let policy = armed();
     let snapshot = inventory(&profile, &policy);
-    let parent = snapshot.candidates.iter().find(|c| c.kind == "cargo");
+    let parent = snapshot.candidates.iter().find(|c| c.kind == Kind::Cargo);
     assert!(!parent.unwrap().eligible);
-    for kind in [CARGO_UNITS, CARGO_INCREMENTAL] {
+    for kind in [Kind::CargoUnits, Kind::CargoIncremental] {
         let band = profile.band(&snapshot, kind).unwrap();
         assert!(band.eligible, "{band:?}");
-        assert_eq!(band.reason, UNITS_COLD);
+        assert_eq!(band.reason, Reason::UnitsCold);
     }
     // Another owner's request leaves the bands alone.
     let elsewhere = [profile.config.home.join("Projects/other")];
@@ -421,10 +430,11 @@ fn cold_units_are_removed_while_warm_run_and_other_entries_and_linked_artifacts_
     assert_eq!(fs::read(&binary).unwrap(), vec![b'x'; 5000]);
     assert_eq!(fs::metadata(&binary).unwrap().nlink(), 1);
     assert!(profile.path.join("build/pkg").is_dir());
-    // Nothing to resume, and the next scan finds no cold unit left.
-    assert!(state::interrupted(&profile.config).unwrap().is_empty());
+    // Nothing is on its way any more, and the next scan finds no cold unit left.
+    let removals = state::removals(&profile.config);
+    assert_eq!(fs::read_dir(removals).unwrap().count(), 0);
     let again = profile.scan(&policy, profile.at, true);
-    assert!(again.candidates.iter().all(|c| !super::band(&c.kind)));
+    assert!(again.candidates.iter().all(|c| !super::band(c.kind)));
     assert!(caches::recognized(&profile.config, &again.candidates[0]));
 }
 
@@ -486,20 +496,20 @@ fn a_band_is_refused_whole_on_a_backward_clock_or_without_its_membership() {
     snapshot.membership = None;
     // Another scan's membership is not this snapshot's.
     let measured = profile.scan(&policy, profile.at, true);
-    state::save_snapshot(&profile.config, &measured).unwrap();
+    state::save_snapshot(&profile.config, &measured);
     let run = clean(&profile, &snapshot, &policy, Trigger::Shutdown);
     untouched(&run, "Unit membership unavailable");
     let other = Snapshot {
         membership: None,
         ..measured.clone()
     };
-    let membership = state::directory(&profile.config).join("units.json");
+    let membership = state::file(&profile.config, Kept::Units);
     fs::write(&membership, "{").unwrap();
     let run = clean(&profile, &other, &policy, Trigger::Shutdown);
     untouched(&run, "Unit membership unavailable");
     assert!(!membership.exists(), "set aside");
     // Missing altogether.
-    state::save_snapshot(&profile.config, &other).unwrap();
+    state::save_snapshot(&profile.config, &other);
     assert!(!membership.exists());
     let run = clean(&profile, &other, &policy, Trigger::Shutdown);
     untouched(&run, "Unit membership unavailable");
@@ -517,9 +527,9 @@ fn a_shared_cargo_lock_holder_on_the_profile_blocks_its_bands() {
     flock(&lock, FlockOperation::NonBlockingLockShared).unwrap();
     // Held at the scan: the profile holds its bands back.
     let snapshot = inventory(&profile, &policy);
-    let band = profile.band(&snapshot, CARGO_UNITS).unwrap();
+    let band = profile.band(&snapshot, Kind::CargoUnits).unwrap();
     assert!(!band.eligible);
-    assert!(band.reason.starts_with("Profile held back"), "{band:?}");
+    assert_eq!(band.reason, Reason::ProfileHeld(Held::Building));
     assert_eq!(
         clean(&profile, &snapshot, &policy, Trigger::Manual).removed,
         0
@@ -530,21 +540,78 @@ fn a_shared_cargo_lock_holder_on_the_profile_blocks_its_bands() {
     for unit in COLD {
         assert!(profile.path.join(unit).exists());
     }
-    drop(lock);
+    crate::caches::let_go(lock);
     let run = clean(&profile, &snapshot, &policy, Trigger::Shutdown);
     assert_eq!((run.removed, run.skipped), (6, 0), "{:?}", run.details);
 }
 
 #[test]
+fn what_is_left_of_a_unit_waits_while_units_are_switched_off() {
+    let removals = |profile: &Profile| {
+        let names = fs::read_dir(state::removals(&profile.config)).unwrap();
+        names.count()
+    };
+    for trigger in [Trigger::Manual, Trigger::Shutdown] {
+        let profile = Profile::modern();
+        let policy = armed();
+        let snapshot = inventory(&profile, &policy);
+        let unit = in_order(&profile, &snapshot).remove(0);
+        // Stopped with one file of the first unit gone.
+        let gone = || {
+            let removals = fs::read_dir(state::removals(&profile.config)).unwrap();
+            let mut units = removals.flatten().map(|it| it.path());
+            let unit = units.find(|it| it.extension().is_some_and(|it| it == "gone"));
+            let empty = |it: PathBuf| fs::read_dir(it).is_ok_and(|mut it| it.next().is_none());
+            unit.is_some_and(|it| empty(it.join("fingerprint")) || !it.join("fingerprint").exists())
+        };
+        let holder = state::Owner::assumed(&profile.config);
+        let stop = |_| gone();
+        let cleanup = Cleanup {
+            activity: &|_| false,
+            available: &|_| Ok(u64::MAX),
+            expired: &stop,
+            ..Cleanup::live(&holder)
+        };
+        let cancel = AtomicBool::new(false);
+        let run = cleanup.run(&policy, &snapshot, trigger, &cancel, 60, profile.at);
+        let run = run.unwrap();
+        assert_eq!(run.removed, 1, "{run:?}");
+        assert!(!unit.exists());
+        let left = removals(&profile);
+        assert!(left > 0);
+        // A person, and what goes by itself: neither takes a unit now.
+        let off = Policy {
+            units_enabled: false,
+            ..policy.clone()
+        };
+        clean(&profile, &snapshot, &off, trigger);
+        assert_eq!(removals(&profile), left, "{trigger:?}");
+        clean(&profile, &snapshot, &policy, trigger);
+        assert_eq!(removals(&profile), 0, "{trigger:?}");
+    }
+}
+
+#[test]
 fn a_band_lets_a_waiting_build_in_between_slices_and_stops_there() {
+    a_band_lets_a_build_in(|_| ());
+    // The same when a busy machine has written one of them in the next second.
+    a_band_lets_a_build_in(|profile| {
+        let later = crate::model::now() + 5;
+        profile.read_at("build/app/0000000000000002/out/app-0b", later);
+    });
+}
+fn a_band_lets_a_build_in(used: impl Fn(&Profile)) {
     use std::sync::mpsc;
     let profile = Profile::modern();
+    used(&profile);
     let policy = armed();
     let snapshot = inventory(&profile, &policy);
     // Once the first unit is gone a build starts and waits for the
     // profile's first lock, as Cargo does when it finds it taken.
-    let first = profile.path.join("build/app/0000000000000002");
+    let mut order = in_order(&profile, &snapshot);
+    let first = order.remove(0);
     let lock = profile.path.join(".cargo-build-lock");
+    let inode = fs::metadata(&lock).unwrap().ino();
     let (got, locked) = mpsc::channel();
     let (release, held) = mpsc::channel::<()>();
     let held = std::sync::Mutex::new(Some(held));
@@ -560,19 +627,30 @@ fn a_band_lets_a_waiting_build_in_between_slices_and_stops_there() {
                 got.send(()).unwrap();
                 held.recv().unwrap();
             })));
-            std::thread::sleep(Duration::from_millis(200));
+            // The kernel lists who waits for which lock.
+            let waits = |line: &str| line.contains("->") && line.contains(&format!(":{inode} "));
+            while !fs::read_to_string("/proc/locks")
+                .unwrap()
+                .lines()
+                .any(waits)
+            {
+                std::thread::sleep(Duration::from_millis(1));
+            }
         }
         false
     };
+    // The band lets go, and the build gets in. How long that takes is the machine's affair.
+    let pause = || locked.recv_timeout(Duration::from_secs(60)).unwrap();
     // Every unit is a slice of its own here.
     let run = {
-        let _operation = state::lock(&profile.config).unwrap();
+        let holder = state::Owner::assumed(&profile.config);
         let cleanup = Cleanup {
             activity: &|_| false,
             available: &|_| Ok(u64::MAX),
             expired: &expired,
             slice: Duration::ZERO,
-            ..Cleanup::live(&profile.config)
+            pause: &pause,
+            ..Cleanup::live(&holder)
         };
         let cancel = AtomicBool::new(false);
         let run = cleanup.run(
@@ -585,10 +663,10 @@ fn a_band_lets_a_waiting_build_in_between_slices_and_stops_there() {
         );
         run.unwrap()
     };
-    locked.recv_timeout(Duration::from_secs(5)).unwrap();
     assert!(!first.exists());
-    for unit in [COLD[0], COLD[2]] {
-        assert!(profile.path.join(unit).exists(), "{unit}");
+    assert_eq!(order.len(), 2);
+    for unit in order {
+        assert!(unit.exists(), "{}", unit.display());
     }
     assert!(
         noted(
@@ -611,13 +689,14 @@ fn a_pressure_run_stops_inside_a_band_once_the_target_is_reached() {
     profile.read_at("libp.rlib", profile.at - 3600);
     let policy = armed();
     let snapshot = inventory(&profile, &policy);
-    let first = profile.path.join("build/app/0000000000000002");
+    let mut order = in_order(&profile, &snapshot);
+    let first = order.remove(0);
     let available = |_: &Path| Ok(if first.exists() { GIB } else { 1000 * GIB });
-    let _operation = state::lock(&profile.config).unwrap();
+    let holder = state::Owner::assumed(&profile.config);
     let cleanup = Cleanup {
         activity: &|_| false,
         available: &available,
-        ..Cleanup::live(&profile.config)
+        ..Cleanup::live(&holder)
     };
     let cancel = AtomicBool::new(false);
     let run = cleanup.run(
@@ -631,8 +710,8 @@ fn a_pressure_run_stops_inside_a_band_once_the_target_is_reached() {
     let run = run.unwrap();
     assert_eq!(run.skipped, 0, "{:?}", run.details);
     assert!(!first.exists());
-    for unit in [COLD[0], COLD[2]] {
-        assert!(profile.path.join(unit).exists(), "{unit}");
+    for unit in order {
+        assert!(unit.exists(), "{}", unit.display());
     }
 }
 
@@ -662,34 +741,59 @@ fn with_unit_pruning_off_bands_are_shown_and_never_selected() {
         ..armed()
     };
     let planned = replan(&snapshot, &pinned, profile.at, Trigger::Manual, u64::MAX);
-    let band = profile.band(&planned, CARGO_UNITS).unwrap();
+    let band = profile.band(&planned, Kind::CargoUnits).unwrap();
     assert_eq!(
-        (band.eligible, band.reason.as_str()),
-        (false, "Pinned project")
+        (band.eligible, band.reason.clone()),
+        (false, Reason::Pinned)
     );
     profile.write("libp.rlib");
     let snapshot = profile.scan(&armed(), now() + 3600, true);
-    assert!(snapshot.candidates.iter().all(|c| !super::band(&c.kind)));
+    assert!(snapshot.candidates.iter().all(|c| !super::band(c.kind)));
     profile.read_at("libp.rlib", profile.at - 3600);
     let snapshot = profile.scan(&armed(), profile.at, true);
-    let band = profile.band(&snapshot, CARGO_UNITS).unwrap();
-    assert_eq!((band.eligible, band.reason.as_str()), (true, UNITS_COLD));
+    let band = profile.band(&snapshot, Kind::CargoUnits).unwrap();
+    assert_eq!(
+        (band.eligible, band.reason.clone()),
+        (true, Reason::UnitsCold)
+    );
+}
+
+#[test]
+fn a_band_that_holds_something_pinned_is_left_out_whole_and_the_other_one_is_not() {
+    let profile = Profile::modern();
+    let shown = inventory(&profile, &armed());
+    let kept = profile.path.join(COLD[0]).join("out/libpkg.rlib");
+    let policy = Policy {
+        excluded_projects: vec![kept.clone()],
+        ..armed()
+    };
+    let planned = replan(&shown, &policy, profile.at, Trigger::Manual, u64::MAX);
+    for path in [&profile.path, &profile.path.join("build")] {
+        let planned = planned.candidates.iter().find(|c| c.path == *path);
+        assert_eq!(planned.unwrap().reason, Reason::Pinned);
+    }
+    for trigger in [Trigger::Manual, Trigger::Shutdown, Trigger::Pressure] {
+        clean(&profile, &shown, &policy, trigger);
+    }
+    for unit in COLD {
+        assert!(profile.path.join(unit).exists(), "{unit}");
+    }
+    assert!(kept.exists());
+    assert!(!profile.path.join("incremental/app-1abc").exists());
 }
 
 // A profile with a band of cold units inside it, as plans see them.
 fn measured(name: &str, gib: u64, age_days: u64, band_gib: u64, at: u64) -> Vec<Candidate> {
-    let path = PathBuf::from(format!("/home/u/Projects/{name}/target/debug"));
+    let project = format!("/home/u/Projects/{name}");
+    let path = PathBuf::from(format!("{project}/target/debug"));
     let profile = Candidate {
-        path: path.clone(),
-        project: format!("/home/u/Projects/{name}").into(),
-        kind: "cargo".into(),
         bytes: gib * GIB,
         newest: at - age_days * DAY,
-        ..Default::default()
+        ..Candidate::of(&path, project, Kind::Cargo)
     };
     let band = Candidate {
         path: path.join("build"),
-        kind: CARGO_UNITS.into(),
+        kind: Kind::CargoUnits,
         bytes: band_gib * GIB,
         newest: at - 30 * DAY,
         units: Some(1),
@@ -741,7 +845,7 @@ fn a_profile_selected_whole_supersedes_its_bands_and_no_bytes_count_twice() {
     };
     assert_eq!(
         reason(&plan, "expired/target/debug/build"),
-        PROFILE_SELECTED
+        Reason::WholeProfile
     );
     // Below the floor: 90 + 30 (expired) + 30 (busy's band) reaches the
     // 150 GiB target already.
@@ -758,7 +862,10 @@ fn a_profile_selected_whole_supersedes_its_bands_and_no_bytes_count_twice() {
             "other/target/debug"
         ]
     );
-    assert_eq!(reason(&plan, "busy/target/debug/build"), PROFILE_SELECTED);
+    assert_eq!(
+        reason(&plan, "busy/target/debug/build"),
+        Reason::WholeProfile
+    );
     let projected: u64 = plan
         .candidates
         .iter()
@@ -773,7 +880,10 @@ fn a_profile_selected_whole_supersedes_its_bands_and_no_bytes_count_twice() {
     };
     let plan = replan(&snapshot, &off, at, Trigger::Manual, u64::MAX);
     assert_eq!(chosen(&plan), ["busy/target/debug", "expired/target/debug"]);
-    assert_eq!(reason(&plan, "busy/target/debug/build"), PROFILE_SELECTED);
+    assert_eq!(
+        reason(&plan, "busy/target/debug/build"),
+        Reason::WholeProfile
+    );
 }
 
 #[test]
@@ -787,11 +897,11 @@ fn changing_unit_retention_or_the_warm_window_invalidates_bands_until_a_scan() {
     };
     let band = |policy: &Policy| {
         let plan = replan(&snapshot, policy, at, Trigger::Manual, u64::MAX);
-        let band = plan.candidates.into_iter().find(|c| super::band(&c.kind));
+        let band = plan.candidates.into_iter().find(|c| super::band(c.kind));
         let band = band.unwrap();
         (band.eligible, band.reason)
     };
-    assert_eq!(band(&policy), (true, UNITS_COLD.into()));
+    assert_eq!(band(&policy), (true, Reason::UnitsCold));
     for changed in [
         Policy {
             unit_retention_days: 10,
@@ -802,14 +912,14 @@ fn changing_unit_retention_or_the_warm_window_invalidates_bands_until_a_scan() {
             ..policy.clone()
         },
     ] {
-        assert_eq!(band(&changed), (false, UNITS_STALE.into()));
+        assert_eq!(band(&changed), (false, Reason::UnitsStale));
     }
     let other = Policy {
         retention_days: 30,
         shutdown_enabled: false,
         ..policy.clone()
     };
-    assert_eq!(band(&other), (true, UNITS_COLD.into()));
+    assert_eq!(band(&other), (true, Reason::UnitsCold));
 }
 
 fn next_month() -> u64 {
@@ -819,18 +929,14 @@ fn next_month() -> u64 {
 fn a_policy_saved_through_the_service_invalidates_bands_or_turns_them_on() {
     let profile = Profile::modern();
     inventory(&profile, &Policy::default());
-    let service = Service::with_clock(profile.config.clone(), next_month).unwrap();
+    let storage = Storage::with_clock(profile.config.clone(), next_month).unwrap();
     let reason = |policy: &Policy| {
-        let request = serde_json::to_value(policy).unwrap();
-        service.dispatch("storage.setPolicy", request).unwrap();
-        let state = service.dispatch("storage.getState", json!({})).unwrap();
-        let bands = state["snapshot"]["candidates"].as_array().unwrap().clone();
-        let band = bands
-            .into_iter()
-            .find(|c| c["kind"] == CARGO_UNITS)
-            .unwrap();
-        assert!(band.get("membership").is_none() && band["units"] == 3);
-        (band["eligible"].clone(), band["reason"].clone())
+        assert_eq!(storage.set_policy(policy.clone()).unwrap(), *policy);
+        let inventory = storage.inventory().unwrap();
+        let mut bands = inventory.candidates.into_iter();
+        let band = bands.find(|c| c.kind == Kind::CargoUnits).unwrap();
+        assert_eq!(band.units, Some(3));
+        (band.eligible, band.reason)
     };
     // A floor of 1 GiB: the service plans against this disk's own free
     // space, which must not be pressure here.
@@ -840,10 +946,10 @@ fn a_policy_saved_through_the_service_invalidates_bands_or_turns_them_on() {
         target_free_gib: 1,
         ..Policy::default()
     };
-    assert_eq!(reason(&on), (json!(true), json!(UNITS_COLD)));
+    assert_eq!(reason(&on), (true, Reason::UnitsCold));
     let longer = Policy {
         unit_retention_days: 8,
         ..on
     };
-    assert_eq!(reason(&longer), (json!(false), json!(UNITS_STALE)));
+    assert_eq!(reason(&longer), (false, Reason::UnitsStale));
 }

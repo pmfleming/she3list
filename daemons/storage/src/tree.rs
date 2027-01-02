@@ -1,11 +1,11 @@
 use crate::{
-    caches::{owned, uid},
-    model::{AGENT_SCRATCH, links_allowed, manifests_refused, stamp, stamp_ns},
+    caches::{COMPLETED, owned, uid},
+    model::{Kind, links_allowed, manifests_refused, stamp},
 };
 use anyhow::{Result, ensure};
 use std::{
     collections::HashSet,
-    fs::{self, Metadata},
+    fs::{self, File, Metadata},
     os::unix::{ffi::OsStrExt, fs::MetadataExt},
     path::{Path, PathBuf},
     sync::atomic::{AtomicBool, Ordering},
@@ -31,16 +31,12 @@ impl Fingerprint {
         self.bytes(&(bytes.len() as u64).to_le_bytes());
         self.bytes(bytes);
         self.bytes(&[u8::from(meta.is_dir())]);
-        for value in [
-            meta.dev().to_le_bytes(),
-            meta.ino().to_le_bytes(),
-            meta.len().to_le_bytes(),
-            meta.mtime().to_le_bytes(),
-            meta.mtime_nsec().to_le_bytes(),
-            meta.ctime().to_le_bytes(),
-            meta.ctime_nsec().to_le_bytes(),
-        ] {
-            self.bytes(&value);
+        for value in [meta.dev(), meta.ino(), meta.len()] {
+            self.bytes(&value.to_le_bytes());
+        }
+        let (mtime, ctime) = (meta.mtime(), meta.ctime());
+        for value in [mtime, meta.mtime_nsec(), ctime, meta.ctime_nsec()] {
+            self.bytes(&value.to_le_bytes());
         }
     }
 }
@@ -55,34 +51,28 @@ pub(crate) struct Summary {
     // per-file identity rechecked before each unlink. Directory atimes are
     // ignored: inventory itself lists directories, which would refresh them.
     // The only file this daemon reads inside a candidate is a log batch's
-    // .storage-completed.json, so its atime is ignored too.
+    // .storage-completed, so its atime is ignored too.
     pub newest: u64,
-    // The newest mtime/ctime in nanoseconds: the last write, never a read.
-    pub written: u64,
+
     // Allocated blocks of every directory and file. A file with other hard
     // links counts only where the caller sees its inode first.
     pub bytes: u64,
 }
 impl Summary {
-    // One measured entry: its last use, its last write and its identity.
+    // One measured entry: its last use and its identity.
     fn observe(&mut self, digest: &mut Fingerprint, path: &Path, meta: &Metadata) {
         let used = read_at(path, meta);
         self.newest = self
             .newest
             .max(stamp(meta.mtime().max(meta.ctime()).max(used)));
-        self.written = self.written.max(
-            stamp_ns(meta.mtime(), meta.mtime_nsec())
-                .max(stamp_ns(meta.ctime(), meta.ctime_nsec())),
-        );
+
         digest.entry(path, meta);
     }
 }
 // The atime that counts as a use: a regular file's, never a directory's (see
 // `newest`) nor a log batch's completion marker, which this daemon reads.
 fn read_at(path: &Path, meta: &Metadata) -> i64 {
-    let marker = path
-        .file_name()
-        .is_some_and(|n| n == ".storage-completed.json");
+    let marker = path.file_name().is_some_and(|n| n == COMPLETED);
     if meta.is_file() && !marker {
         meta.atime()
     } else {
@@ -128,8 +118,8 @@ pub(crate) struct Tree {
 // Names a candidate of this kind may not contain. Agent scratch is not under
 // a workspace: what a session left there, nested repositories and source
 // manifests included, is its own, and is unlinked without being followed.
-fn admissible(name: &str, kind: &str) -> bool {
-    kind == AGENT_SCRATCH
+fn admissible(name: &str, kind: Kind) -> bool {
+    kind == Kind::AgentScratch
         || (name != ".git"
             && !(manifests_refused(kind)
                 && matches!(
@@ -138,15 +128,15 @@ fn admissible(name: &str, kind: &str) -> bool {
                 )))
 }
 // Sockets and FIFOs an agent session left behind. Unlinking one never opens it.
-fn special_allowed(kind: &str, meta: &Metadata) -> bool {
+fn special_allowed(kind: Kind, meta: &Metadata) -> bool {
     use std::os::unix::fs::FileTypeExt;
     let file_type = meta.file_type();
-    kind == AGENT_SCRATCH && (file_type.is_socket() || file_type.is_fifo())
+    kind == Kind::AgentScratch && (file_type.is_socket() || file_type.is_fifo())
 }
 // For cleanup: the tree with every entry, hard links counted once.
 pub(crate) fn tree(
     path: &Path,
-    kind: &str,
+    kind: Kind,
     cancel: &AtomicBool,
     deadline: Instant,
 ) -> Result<Tree> {
@@ -173,7 +163,7 @@ pub(crate) fn tree(
 // whether a file with other hard links is counted here.
 pub(crate) fn measure_visiting(
     path: &Path,
-    kind: &str,
+    kind: Kind,
     (cancel, deadline): (&AtomicBool, Instant),
     first: &mut dyn FnMut(&Metadata) -> bool,
     visit: &mut dyn FnMut(&Path, &Metadata),
@@ -187,7 +177,7 @@ pub(crate) fn measure_visiting(
 // parent.
 fn traverse(
     path: &Path,
-    kind: &str,
+    kind: Kind,
     (cancel, deadline): (&AtomicBool, Instant),
     first: &mut dyn FnMut(&Metadata) -> bool,
     visit: &mut dyn FnMut(PathBuf, Metadata),
@@ -200,6 +190,7 @@ fn traverse(
         kind,
         links: links_allowed(kind),
         device: fs::symlink_metadata(path)?.dev(),
+        mount: mount(path)?,
         result: Summary::default(),
         digest: Fingerprint::new(),
     };
@@ -210,12 +201,12 @@ fn traverse(
             !cancel.load(Ordering::Relaxed) && Instant::now() < deadline,
             "Scan interrupted"
         );
-        let (dm, children) = walk.directory(&directory)?;
+        let (dm, folder, children) = walk.directory(&directory)?;
         visit(directory, dm);
         entries += 1;
         for entry in children {
             ensure!(entries < MAX_FILES, "Artifact entry limit exceeded");
-            let (path, meta) = walk.child(&entry)?;
+            let (path, meta) = walk.child(&folder, &entry)?;
             if meta.is_dir() {
                 todo.push(path);
                 continue;
@@ -228,18 +219,41 @@ fn traverse(
     walk.result.fingerprint = walk.digest.0;
     Ok(walk.result)
 }
+// Which mount a path is on. Two mounts of one file system have the same device.
+pub(crate) fn mount(path: &Path) -> Result<u64> {
+    mount_at(rustix::fs::CWD, path)
+}
+fn mount_at(folder: impl std::os::fd::AsFd, name: impl rustix::path::Arg) -> Result<u64> {
+    use rustix::fs::{AtFlags, StatxFlags, statx};
+    let found = statx(folder, name, AtFlags::SYMLINK_NOFOLLOW, StatxFlags::MNT_ID)?;
+    ensure!(
+        found.stx_mask & StatxFlags::MNT_ID.bits() != 0,
+        "The file system does not say where it is mounted"
+    );
+    Ok(found.stx_mnt_id)
+}
 // One traversal's checks and running totals. Every entry is observed in the
 // order it is met, which is what makes the fingerprint.
-struct Traversal<'k> {
-    kind: &'k str,
+struct Traversal {
+    kind: Kind,
     links: bool,
     device: u64,
+    mount: u64,
     result: Summary,
     digest: Fingerprint,
 }
-impl Traversal<'_> {
-    // A directory once checked and counted, with its children in name order.
-    fn directory(&mut self, directory: &Path) -> Result<(Metadata, Vec<fs::DirEntry>)> {
+impl Traversal {
+    // What is mounted here is somewhere else too, also when it is of the same file system,
+    // and also when it is a file.
+    fn here(&self, folder: impl std::os::fd::AsFd, name: impl rustix::path::Arg) -> Result<()> {
+        ensure!(
+            mount_at(folder, name)? == self.mount,
+            "Something is mounted in the artifact"
+        );
+        Ok(())
+    }
+    // A directory once checked and counted, open, with its children in name order.
+    fn directory(&mut self, directory: &Path) -> Result<(Metadata, File, Vec<fs::DirEntry>)> {
         let dm = fs::symlink_metadata(directory)?;
         ensure!(
             dm.is_dir()
@@ -248,28 +262,34 @@ impl Traversal<'_> {
                 && owned(directory),
             "Unsafe artifact directory"
         );
+        self.here(rustix::fs::CWD, directory)?;
         self.result.observe(&mut self.digest, directory, &dm);
         self.result.bytes += dm.blocks() * 512;
         let mut children: Vec<_> = fs::read_dir(directory)?.collect::<std::io::Result<_>>()?;
         children.sort_by_key(fs::DirEntry::file_name);
-        Ok((dm, children))
+        Ok((dm, File::open(directory)?, children))
     }
     // A directory's entry that may be in this kind of artifact: this user's,
     // on the artifact's device, and a symlink only where the kind has them.
-    fn child(&self, entry: &fs::DirEntry) -> Result<(PathBuf, Metadata)> {
+    fn child(&self, folder: &File, entry: &fs::DirEntry) -> Result<(PathBuf, Metadata)> {
         let name = entry.file_name();
         ensure!(
             admissible(&name.to_string_lossy(), self.kind),
             "Source or nested repository in artifact"
         );
         let path = entry.path();
-        let meta = fs::symlink_metadata(&path)?;
+        // By the open directory, as the mount below: a whole path for each would cost more.
+        let meta = entry.metadata()?;
         ensure!(
             (!meta.file_type().is_symlink() || self.links)
                 && meta.dev() == self.device
                 && meta.uid() == uid(),
             "Foreign, mounted or symlinked artifact"
         );
+        // A directory is looked at when it is its turn.
+        if !meta.is_dir() {
+            self.here(folder, name)?;
+        }
         Ok((path, meta))
     }
     // A checked entry that is not a directory, observed and counted. `first`
@@ -298,13 +318,13 @@ mod tests {
     use super::Fingerprint;
     #[test]
     fn inventory_and_cleanup_traversals_measure_a_tree_identically() {
-        use super::{HashSet, Metadata, MetadataExt, Summary, fs, measure_visiting, tree};
+        use super::{HashSet, Kind, Metadata, MetadataExt, Summary, fs, measure_visiting, tree};
         use std::{
             sync::atomic::AtomicBool,
             time::{Duration, Instant},
         };
         let measure = |root: &std::path::Path,
-                       kind: &str,
+                       kind: Kind,
                        cancel: &AtomicBool,
                        deadline: Instant,
                        first: &mut dyn FnMut(&Metadata) -> bool|
@@ -328,11 +348,11 @@ mod tests {
             AtomicBool::new(false),
             Instant::now() + Duration::from_secs(10),
         );
-        let full = tree(&root, "node-modules", &cancel, deadline).unwrap();
+        let full = tree(&root, Kind::NodeModules, &cancel, deadline).unwrap();
         let mut seen = HashSet::new();
         let mut first = |m: &fs::Metadata| seen.insert((m.dev(), m.ino()));
-        let streamed = measure(&root, "node-modules", &cancel, deadline, &mut first).unwrap();
-        let summary = |s: &super::Summary| (s.fingerprint, s.newest, s.written, s.bytes);
+        let streamed = measure(&root, Kind::NodeModules, &cancel, deadline, &mut first).unwrap();
+        let summary = |s: &super::Summary| (s.fingerprint, s.newest, s.bytes);
         assert_eq!(summary(&full.summary), summary(&streamed));
         assert_eq!((full.files.len(), full.dirs.len()), (5, 4));
         let blocks = |entries: &[(std::path::PathBuf, fs::Metadata)]| -> u64 {
@@ -344,7 +364,8 @@ mod tests {
             blocks(&full.files) + blocks(&full.dirs) - linked
         );
         // A hard link counted elsewhere first is not counted again here.
-        let elsewhere = measure(&root, "node-modules", &cancel, deadline, &mut |_| false).unwrap();
+        let elsewhere =
+            measure(&root, Kind::NodeModules, &cancel, deadline, &mut |_| false).unwrap();
         assert_eq!(elsewhere.fingerprint, streamed.fingerprint);
         assert_eq!(streamed.bytes - elsewhere.bytes, linked);
     }

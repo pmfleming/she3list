@@ -1,12 +1,20 @@
+// What the daemon reckons with. The types that it also answers with are those of the api.
 use crate::{
-    advise::Advisory,
+    caches::RQLENS_HELPERS,
     units::{self, Membership, UnitScan},
 };
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
+use shelllist_daemon_core::socket::{Never, Refused};
 use std::{
+    cell::RefCell,
+    collections::{HashMap, HashSet},
     path::{Component, Path, PathBuf},
     time::{Duration, SystemTime, UNIX_EPOCH},
+};
+pub use storage_api::model::{
+    Advisory, Candidate, Category, Held, Inventory, Kind, Observed, Policy, Reason, Run, Space,
+    Trigger, Usage,
 };
 
 pub const GIB: u64 = 1024 * 1024 * 1024;
@@ -22,9 +30,7 @@ pub fn revision() -> String {
 pub fn now() -> u64 {
     since_epoch().as_secs()
 }
-pub(crate) fn now_ns() -> u64 {
-    u64::try_from(since_epoch().as_nanos()).unwrap_or(u64::MAX)
-}
+
 pub(crate) fn now_ms() -> u128 {
     since_epoch().as_millis()
 }
@@ -32,16 +38,12 @@ pub(crate) fn now_ms() -> u128 {
 pub(crate) fn stamp(seconds: i64) -> u64 {
     u64::try_from(seconds).unwrap_or_default()
 }
-// A file timestamp as nanoseconds since the epoch; pre-epoch times count as 0.
-pub(crate) fn stamp_ns(seconds: i64, nanoseconds: i64) -> u64 {
-    stamp(seconds)
-        .saturating_mul(1_000_000_000)
-        .saturating_add(stamp(nanoseconds))
-}
+
 pub(crate) fn has_parent_dir(path: &Path) -> bool {
     path.components().any(|c| matches!(c, Component::ParentDir))
 }
 
+// Written by Nix, as JSON.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Config {
@@ -57,10 +59,9 @@ pub struct Config {
     // accepted, so that tests can measure a fixture instead.
     #[serde(default = "agent_scratch_root")]
     pub agent_scratch: Option<PathBuf>,
-    // Where state is kept. Absent: `<home>/.local/state/storage-daemon`, the
-    // only directory the units may write. Another one lets an inventory of
-    // the real roots run beside the installed daemon without touching its
-    // state.
+    // Where state is kept. Absent: `<home>/.local/state/she3list-storage`.
+    // Another one lets a second daemon measure the real roots beside the
+    // installed one without touching its state.
     #[serde(default)]
     pub state_directory: Option<PathBuf>,
 }
@@ -104,7 +105,34 @@ impl Config {
                 .is_none_or(|path| path.is_absolute() && !has_parent_dir(path)),
             "Invalid state directory"
         );
-        self.policy.validate()
+        self.apart()?;
+        valid(&self.policy)
+    }
+    // A place has one rule. What only a person may remove is in no place where the daemon
+    // decides, nor the other way round, and the state is in none of them: neither as the
+    // paths are written, nor where they lead to now.
+    fn apart(&self) -> Result<()> {
+        let state = crate::state::directory(self);
+        let caches = crate::caches::SHARED_CACHES.map(|(suffix, _)| suffix);
+        let caches = caches.into_iter().chain([".cargo", RQLENS_HELPERS]);
+        let cleaned: Vec<_> = (self.workspace_roots.iter().cloned())
+            .chain(caches.map(|suffix| self.home.join(suffix)))
+            .collect();
+        let scratch = self.agent_scratch.iter();
+        let pairs = (scratch.clone().chain([&state]))
+            .flat_map(|one| cleaned.iter().map(move |other| (one, other)))
+            .chain(scratch.map(|root| (root, &state)));
+        let within = |a: &Path, b: &Path| a.starts_with(b) || b.starts_with(a);
+        for (one, other) in pairs {
+            let led = |path: &Path| resolved(path).unwrap_or_else(|_| path.into());
+            ensure!(
+                !within(one, other) && !within(&led(one), &led(other)),
+                "{} and {} overlap: one of them has other rules for what may go",
+                one.display(),
+                other.display()
+            );
+        }
+        Ok(())
     }
     // Strictly inside a configured workspace root.
     pub(crate) fn in_workspace(&self, path: &Path) -> bool {
@@ -113,355 +141,213 @@ impl Config {
             .any(|root| path.starts_with(root) && path != root)
     }
 }
-// Persisted policy tolerates fields it does not know (a newer version wrote
-// it, then the system rolled back); D-Bus input does not (`from_request`).
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
-#[serde(default)]
-pub struct Policy {
-    // Each kind of unattended deletion is its own explicit opt-in, taken only
-    // from the owner's saved policy. Absent (no policy saved, or a policy
-    // without the field) means off; the daemon always writes every field.
-    pub shutdown_enabled: bool,
-    // Cleanup while the machine runs: under pressure and as housekeeping.
-    pub auto_enabled: bool,
-    pub project_budget_gib: u64,
-    pub shared_budget_gib: u64,
-    // Available space below the floor is pressure; pressure cleanup stops
-    // once available space reaches the target.
-    pub min_free_gib: u64,
-    pub target_free_gib: u64,
-    pub warm_hours: u64,
-    pub retention_days: u64,
-    pub log_retention_days: u64,
-    pub excluded_projects: Vec<PathBuf>,
-    // Removing cold units from inside Cargo profiles that are still in use,
-    // on every trigger: its own opt-in, off like the unattended ones.
-    pub units_enabled: bool,
-    // A unit is cold once unused for this long. Atime is recorded about once
-    // a day (relatime), so two days is the shortest span that can be proven.
-    pub unit_retention_days: u64,
+// Where a path leads to: what there is of it without symlinks, and then the rest.
+pub(crate) fn resolved(path: &Path) -> std::io::Result<PathBuf> {
+    for existing in path.ancestors() {
+        match std::fs::canonicalize(existing) {
+            Ok(real) => {
+                let rest = path.strip_prefix(existing).unwrap_or(Path::new(""));
+                let whole = real.join(rest);
+                return Ok(whole.components().as_path().into());
+            }
+            // A link that leads nowhere is not a place that does not exist yet.
+            Err(error)
+                if error.kind() == std::io::ErrorKind::NotFound
+                    && std::fs::symlink_metadata(existing).is_err() => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Err(std::io::ErrorKind::NotFound.into())
 }
-impl Default for Policy {
-    fn default() -> Self {
+// What the owner keeps, found where it is now: a pin may be a link, or a place that is
+// mounted somewhere else too.
+pub(crate) struct Pins {
+    paths: Vec<PathBuf>,
+    // The pinned places, and everything that they are in.
+    pinned: HashSet<(u64, u64)>,
+    around: HashSet<(u64, u64)>,
+    // What was found where, for who asks about many paths at one moment.
+    found: Option<RefCell<Found>>,
+}
+type Found = HashMap<PathBuf, Option<(u64, u64)>>;
+// This is the only way in which anything here asks whether something is pinned.
+impl Pins {
+    // For one plan: every place is looked at once.
+    pub(crate) fn at_once(policy: &Policy) -> Self {
         Self {
-            shutdown_enabled: false,
-            auto_enabled: false,
-            project_budget_gib: 64,
-            shared_budget_gib: 8,
-            min_free_gib: 100,
-            target_free_gib: 150,
-            warm_hours: 24,
-            retention_days: 14,
-            log_retention_days: 30,
-            excluded_projects: vec![],
-            units_enabled: false,
-            unit_retention_days: 7,
+            found: Some(RefCell::default()),
+            ..Self::of(policy)
         }
     }
-}
-impl Policy {
-    // A policy from a caller: only known fields, and valid values.
-    pub fn from_request(params: serde_json::Value) -> Result<Self> {
-        let known = serde_json::to_value(Self::default())?;
-        if let (Some(given), Some(known)) = (params.as_object(), known.as_object())
-            && let Some(field) = given.keys().find(|field| !known.contains_key(*field))
-        {
-            anyhow::bail!("unknown policy field `{field}`");
-        }
-        let policy: Self = serde_json::from_value(params)?;
-        policy.validate()?;
-        Ok(policy)
-    }
-    pub fn validate(&self) -> Result<()> {
-        ensure!(
-            (1..=4096).contains(&self.project_budget_gib)
-                && (1..=1024).contains(&self.shared_budget_gib),
-            "Invalid cache budget"
+    // For a cleanup: every place is looked at every time.
+    pub(crate) fn of(policy: &Policy) -> Self {
+        let mut paths = policy.excluded_projects.clone();
+        paths.extend(
+            (policy.excluded_projects.iter()).filter_map(|path| std::fs::canonicalize(path).ok()),
         );
-        ensure!(
-            (1..=65536).contains(&self.min_free_gib)
-                && (self.min_free_gib..=65536).contains(&self.target_free_gib),
-            "Invalid free space floor or target"
-        );
-        ensure!(
-            (1..=720).contains(&self.warm_hours)
-                && (1..=365).contains(&self.retention_days)
-                && (1..=365).contains(&self.log_retention_days)
-                && (2..=365).contains(&self.unit_retention_days),
-            "Invalid retention"
-        );
-        ensure!(
-            self.excluded_projects.len() <= 128
-                && self
-                    .excluded_projects
-                    .iter()
-                    .all(|p| p.is_absolute() && !has_parent_dir(p)),
-            "Invalid exclusions"
-        );
-        Ok(())
-    }
-    // The same limits with every opt-in deletion off.
-    pub(crate) fn attended_only(&self) -> Self {
+        let places = |paths: &mut dyn Iterator<Item = &Path>| paths.filter_map(place).collect();
         Self {
-            shutdown_enabled: false,
-            auto_enabled: false,
-            units_enabled: false,
-            ..self.clone()
+            pinned: places(&mut paths.iter().map(PathBuf::as_path)),
+            around: places(&mut paths.iter().flat_map(|path| path.ancestors())),
+            paths,
+            found: None,
         }
     }
-    // Pinned by the owner: never selected, never resumed.
-    pub(crate) fn pins(&self, path: &Path) -> bool {
-        self.excluded_projects.iter().any(|p| path.starts_with(p))
+    // Whether the owner keeps this path, a folder that it is in, or something in it:
+    // removing it would take what is kept.
+    pub(crate) fn hold(&self, path: &Path) -> bool {
+        if self.paths.is_empty() {
+            return false;
+        }
+        let place = |path: &Path| match &self.found {
+            Some(found) => *(found.borrow_mut().entry(path.into())).or_insert_with(|| place(path)),
+            None => place(path),
+        };
+        (self.paths.iter()).any(|kept| path.starts_with(kept) || kept.starts_with(path))
+            || place(path).is_some_and(|it| self.around.contains(&it))
+            || (path.ancestors().filter_map(place)).any(|it| self.pinned.contains(&it))
     }
 }
+fn place(path: &Path) -> Option<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt as _;
+    let meta = std::fs::metadata(path).ok()?;
+    Some((meta.dev(), meta.ino()))
+}
+// A policy from a file holds to the limits a caller's has to hold to.
+pub(crate) fn valid(policy: &Policy) -> Result<()> {
+    match policy.check::<Never>() {
+        Err(Refused::Invalid { field, rule }) => {
+            anyhow::bail!("Invalid policy: `{}` breaks {rule:?}", field.as_str())
+        }
+        _ => Ok(()),
+    }
+}
+// The same limits with every opt-in deletion off.
+pub(crate) fn attended_only(policy: &Policy) -> Policy {
+    Policy {
+        shutdown_enabled: false,
+        auto_enabled: false,
+        units_enabled: false,
+        ..policy.clone()
+    }
+}
+// What a scan measured and a plan decided, as it is kept in a file. Callers get
+// most of it as an `Inventory`.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Snapshot {
     pub revision: String,
+    // What it was planned under last. A person's cleanup takes no other plan.
+    pub policy: Policy,
+    // The number of that policy. The same policy has another one when it is saved again.
+    pub policy_generation: u64,
     pub scanned_at: u64,
     pub complete: bool,
-    pub filesystem_total: u64,
-    pub filesystem_available: u64,
-    // What the filesystem holding home counted as allocated when the scan
-    // started (blocks − bfree); absent from snapshots of older versions.
-    #[serde(default)]
-    pub filesystem_used: u64,
+    // The filesystem holding home, when the scan started.
+    pub filesystem: Space,
     // How the observation roots' rows were measured.
-    #[serde(default)]
     pub observed: Option<Observed>,
     pub usage: Vec<Usage>,
     pub candidates: Vec<Candidate>,
     pub errors: Vec<String>,
-    #[serde(default)]
     pub observation_notes: Vec<String>,
-    // What cold units inside Cargo profiles were measured against; absent
-    // from snapshots of older versions.
-    #[serde(default)]
+    // What cold units inside Cargo profiles were measured against.
     pub unit_scan: Option<UnitScan>,
-    // Read-only advice measured by this scan; `storage.getState` shows it
-    // beside the snapshot rather than in it.
-    #[serde(default)]
+    // Read-only advice measured by this scan; `storage.state` has it.
     pub advisories: Vec<Advisory>,
-    // Which units each band holds: saved privately beside the snapshot by
-    // the scan that measured them, never returned with it.
+    // Which units each band holds: saved beside the snapshot by the scan that
+    // measured them, never in it.
     #[serde(skip)]
     pub membership: Option<Membership>,
 }
-// When and how observation roots were measured, and which: thoroughly by the
-// scheduled inventory, or quickly by an inventory someone waits for. A
-// thorough observation is carried forward, unchanged, by the quick
-// inventories that reuse its rows.
-#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
-pub struct Observed {
-    pub measured_at: u64,
-    pub thorough: bool,
-    pub roots: Vec<PathBuf>,
+impl Snapshot {
+    // What callers see of it.
+    pub fn inventory(&self) -> Inventory {
+        Inventory {
+            revision: self.revision.clone(),
+            scanned_at: self.scanned_at,
+            complete: self.complete,
+            filesystem: self.filesystem,
+            observed: self.observed.clone(),
+            usage: self.usage.clone(),
+            candidates: self.candidates.clone(),
+            errors: self.errors.clone(),
+            observation_notes: self.observation_notes.clone(),
+        }
+    }
 }
-// The filesystem holding home, read when asked. `used` is what the filesystem
-// counts as allocated (blocks − bfree, reserved blocks included); `available`
-// is what an unprivileged user can still write.
-#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq)]
-pub struct Space {
-    pub total: u64,
-    pub used: u64,
-    pub available: u64,
+// Kinds no plan ever selects. One agent session's temporary files are shown with
+// size and last use, and removed only when a manual request names them.
+pub(crate) fn on_request(kind: Kind) -> bool {
+    kind == Kind::AgentScratch
 }
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct Usage {
-    pub path: PathBuf,
-    pub category: String,
-    pub bytes: u64,
-    #[serde(default)]
-    pub partial: bool,
-    #[serde(default)]
-    pub unreadable: usize,
-    // When the row's bytes were measured: the scan's own time, or the time of
-    // the thorough inventory an observation row was reused from (0 in
-    // snapshots of older versions).
-    #[serde(default)]
-    pub measured_at: u64,
-    // The row of the filesystem holding home that no inventory measured:
-    // its used bytes less every byte measured on it. Never a tree of its own.
-    #[serde(default)]
-    pub remainder: bool,
-}
-// The remainder row's category.
-pub const NOT_MEASURED: &str = "not measured";
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
-pub struct Candidate {
-    pub path: PathBuf,
-    pub project: PathBuf,
-    pub kind: String,
-    pub bytes: u64,
-    pub newest: u64,
-    pub fingerprint: u64,
-    pub eligible: bool,
-    pub protected: bool,
-    #[serde(default)]
-    pub activity_blocked: bool,
-    pub reason: String,
-    // A band's number of cold units; absent on every other candidate.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub units: Option<usize>,
-}
-// One agent session's temporary files, `<root>/<project slug>/<session id>`.
-// Shown with size and last use, never selected by any plan, trigger, budget
-// or free space: removed only when a manual request names it.
-pub const AGENT_SCRATCH: &str = "agent-scratch";
-// The reasons an agent session carries: in use, or waiting for the owner.
-pub const SESSION_IN_USE: &str = "In use by an agent session";
-pub const ON_REQUEST: &str = "Removed only on request";
-// Kinds no plan ever selects.
-pub(crate) fn on_request(kind: &str) -> bool {
-    kind == AGENT_SCRATCH
-}
-pub(crate) fn project_kind(kind: &str) -> bool {
-    matches!(kind, "cargo" | "cargo-aux" | "node-modules" | "logs")
+pub(crate) fn project_kind(kind: Kind) -> bool {
+    matches!(
+        kind,
+        Kind::Cargo | Kind::CargoAux | Kind::NodeModules | Kind::Logs
+    )
 }
 // Build outputs and log batches never hold source manifests.
-pub(crate) fn manifests_refused(kind: &str) -> bool {
-    matches!(kind, "cargo" | "cargo-shared" | "cargo-aux" | "logs")
+pub(crate) fn manifests_refused(kind: Kind) -> bool {
+    matches!(
+        kind,
+        Kind::Cargo | Kind::CargoShared | Kind::CargoAux | Kind::Logs
+    )
 }
 // Dependency and browser downloads, and agent scratch, may contain symlinks,
 // never followed.
-pub(crate) fn links_allowed(kind: &str) -> bool {
-    matches!(kind, "node" | "node-modules" | "playwright" | AGENT_SCRATCH)
+pub(crate) fn links_allowed(kind: Kind) -> bool {
+    matches!(
+        kind,
+        Kind::Node | Kind::NodeModules | Kind::Playwright | Kind::AgentScratch
+    )
 }
 // A pressure run that found nothing it could remove; pressure then waits.
 pub const NOTHING_LEFT: &str = "Nothing left to clean";
 const MAX_DETAILS: usize = 64;
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
-pub struct Run {
-    pub started_at: u64,
-    pub finished_at: u64,
-    pub trigger: String,
-    pub reclaimed: u64,
-    pub removed: usize,
-    pub skipped: usize,
-    pub cancelled: bool,
-    pub details: Vec<String>,
-    // The shutdown budget expired; distinct from an explicit cancellation.
-    #[serde(default)]
-    pub timed_out: bool,
-    // A shutdown attempt that could not run. Nothing was deleted.
-    #[serde(default)]
-    pub error: String,
-    // Identifies the run across its checkpoint and history row, so recovery
-    // never records a run twice.
-    #[serde(default)]
-    pub id: String,
-    // Caches this run left partially deleted (stopped or changed mid-tree).
-    #[serde(default)]
-    pub partial: Vec<PathBuf>,
-    // Caches an earlier run left partially deleted that this run finished.
-    #[serde(default)]
-    pub resumed: Vec<PathBuf>,
-    // Notes left out of `details`, counted while the run is under way.
-    #[serde(skip)]
-    pub dropped: usize,
-}
-impl Run {
+// What a run says about itself besides its numbers.
+pub(crate) trait Report {
     // An unattended run that found nothing to do: only its time is worth
     // keeping. A pressure run says so in its one note.
-    pub(crate) fn idle(&self) -> bool {
-        self.trigger != Trigger::Manual.name()
+    fn idle(&self) -> bool;
+    // Bounded details: the first notes explain a run best, and the rest are
+    // counted, so no skip goes unmentioned.
+    fn note(&mut self, message: String);
+    // What has to be said, in the place of the last note if there is no other.
+    fn insist(&mut self, message: String);
+}
+impl Report for Run {
+    fn idle(&self) -> bool {
+        self.trigger != Trigger::Manual
             && self.reclaimed == 0
             && self.removed == 0
             && self.skipped == 0
             && !self.cancelled
-            && self.error.is_empty()
+            && self.error.is_none()
             && self.partial.is_empty()
-            && self.resumed.is_empty()
             && (self.details.is_empty() || self.details == [NOTHING_LEFT])
     }
-    // Bounded details: the first notes explain a run best. Past the limit the
-    // last line says how many more there were, so no skip goes unmentioned.
-    pub(crate) fn note(&mut self, message: String) {
+    fn note(&mut self, message: String) {
         if self.details.len() < MAX_DETAILS {
             self.details.push(message);
-            return;
+        } else {
+            self.details_left_out += 1;
         }
-        // The note the last line held is one of them.
-        self.dropped = self.dropped.max(1) + 1;
-        self.details[MAX_DETAILS - 1] = format!("{} more notes not shown", self.dropped);
+    }
+    fn insist(&mut self, message: String) {
+        if self.details.len() >= MAX_DETAILS {
+            self.details_left_out += self.details.len() + 1 - MAX_DETAILS;
+            self.details.truncate(MAX_DETAILS - 1);
+        }
+        self.details.push(message);
     }
 }
-// A cache whose removal stopped mid-tree. The next cleanup finishes it before
-// anything else, without age gating, while every other guard still applies.
-// It is only valid for the same root directory, and only while nothing in the
-// remaining tree was written after this daemon's last unlink (`at_ns`).
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
-pub struct Interrupted {
-    pub path: PathBuf,
-    pub project: PathBuf,
-    pub kind: String,
-    pub dev: u64,
-    pub ino: u64,
-    pub at_ns: u64,
-}
-impl Interrupted {
-    pub(crate) fn new(candidate: &Candidate, (dev, ino): (u64, u64)) -> Self {
-        Self {
-            path: candidate.path.clone(),
-            project: candidate.project.clone(),
-            kind: candidate.kind.clone(),
-            dev,
-            ino,
-            at_ns: now_ns(),
-        }
-    }
-    pub(crate) fn candidate(&self) -> Candidate {
-        Candidate {
-            path: self.path.clone(),
-            project: self.project.clone(),
-            kind: self.kind.clone(),
-            eligible: true,
-            ..Default::default()
-        }
-    }
-}
-
-// What started a cleanup. History rows carry its name.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Trigger {
-    // The owner reviewed a preview and asked for it.
-    Manual,
-    // After user sessions stop.
-    Shutdown,
-    // Available space fell below the floor while running.
-    Pressure,
-    // The periodic run while space is fine.
-    Housekeeping,
-}
-impl Trigger {
-    pub fn name(self) -> &'static str {
-        match self {
-            Self::Manual => "manual",
-            Self::Shutdown => "shutdown",
-            Self::Pressure => "pressure",
-            Self::Housekeeping => "housekeeping",
-        }
-    }
-    // Nobody reviewed what it removes: it plans from the measured candidates
-    // itself, never from a manual selection, and rechecks activity at removal.
-    pub fn unattended(self) -> bool {
-        self != Self::Manual
-    }
-    // How long it may spend removing. Shutdown must fit the unit's stop
-    // limit; runs while the machine is up stay well inside their unit's.
-    pub fn seconds(self) -> u64 {
-        match self {
-            Self::Manual => 300,
-            Self::Shutdown => 45,
-            Self::Pressure | Self::Housekeeping => 600,
-        }
-    }
-    // Whether the owner's policy lets it delete anything.
-    pub fn permitted(self, policy: &Policy) -> bool {
-        match self {
-            Self::Manual => true,
-            Self::Shutdown => policy.shutdown_enabled,
-            Self::Pressure | Self::Housekeeping => policy.auto_enabled,
-        }
+// How long a cleanup may spend removing. At shutdown it must fit the unit's stop
+// limit.
+pub(crate) fn seconds(trigger: Trigger) -> u64 {
+    match trigger {
+        Trigger::Manual => 300,
+        Trigger::Shutdown => 45,
+        Trigger::Pressure | Trigger::Housekeeping => 600,
     }
 }
 
@@ -481,33 +367,21 @@ pub fn replan(
         unit_scan: snapshot.unit_scan.clone(),
         ..Default::default()
     };
-    for c in &mut checked.candidates {
-        if trigger.unattended() {
+    if trigger.unattended() {
+        for c in &mut checked.candidates {
             c.activity_blocked = false;
-            // Migrate snapshots written before temporary activity was separate
-            // from structural/source protection. remove() rechecks every lock.
-            if matches!(
-                c.reason.as_str(),
-                "Active build or unavailable Cargo lock" | "Active ecosystem tools"
-            ) {
-                c.protected = false;
-            }
-        }
-        if c.eligible {
-            c.reason.clear();
         }
     }
     plan(&mut checked, policy, at, trigger, available);
     checked
 }
 
-const RETENTION_EXPIRED: &str = "Retention expired";
 // The aggregate budget a kind counts against: 0 shared, 1 project. Completed
 // log batches age out by their own retention, agent sessions wait for the
 // owner, and a band's bytes are already its profile's; they count against
 // neither.
-fn budget(kind: &str) -> Option<usize> {
-    (kind != "logs" && !on_request(kind) && !units::band(kind))
+fn budget(kind: Kind) -> Option<usize> {
+    (kind != Kind::Logs && !on_request(kind) && !units::band(kind))
         .then(|| usize::from(project_kind(kind)))
 }
 // Select by age and budgets, then, under pressure, by free space. `available`
@@ -515,21 +389,23 @@ fn budget(kind: &str) -> Option<usize> {
 // cold units are decided first; the bytes a selected band frees no longer
 // count as its profile's, and a profile selected whole supersedes its bands.
 pub fn plan(snapshot: &mut Snapshot, policy: &Policy, at: u64, trigger: Trigger, available: u64) {
+    snapshot.policy = policy.clone();
     snapshot
         .candidates
         .sort_by(|a, b| a.newest.cmp(&b.newest).then(a.path.cmp(&b.path)));
-    let freed = units::plan(snapshot, policy, at);
+    let pins = Pins::at_once(policy);
+    let freed = units::plan(snapshot, policy, &pins, at);
     let size = |c: &Candidate| {
         c.bytes
             .saturating_sub(freed.get(&c.path).copied().unwrap_or(0))
     };
-    let mut remaining = budgets(&snapshot.candidates, policy, &size);
+    let mut remaining = budgets(&snapshot.candidates, &pins, &size);
     for c in &mut snapshot.candidates {
-        select(c, policy, at, &mut remaining, &size);
+        select(c, (policy, &pins), at, &mut remaining, &size);
     }
     units::supersede(snapshot);
     if under_pressure(policy, trigger, available) {
-        relieve(snapshot, policy, at, available, &size);
+        relieve(snapshot, (policy, &pins), at, available, &size);
         units::supersede(snapshot);
     }
 }
@@ -537,15 +413,12 @@ pub fn plan(snapshot: &mut Snapshot, policy: &Policy, at: u64, trigger: Trigger,
 // candidate is the owner's to keep and a protected one cannot be removed
 // until a fresh scan, so neither may push another over a budget. One in
 // use counts: it is managed, only held back for now.
-fn budgets(
-    candidates: &[Candidate],
-    policy: &Policy,
-    size: &dyn Fn(&Candidate) -> u64,
-) -> [u64; 2] {
+fn budgets(candidates: &[Candidate], pins: &Pins, size: &dyn Fn(&Candidate) -> u64) -> [u64; 2] {
     let mut remaining = [0u64; 2];
     for c in candidates {
-        if let Some(budget) = budget(&c.kind)
-            && managed(c, policy)
+        if let Some(budget) = budget(c.kind)
+            && !c.protected
+            && !pins.hold(&c.path)
         {
             remaining[budget] = remaining[budget].saturating_add(size(c));
         }
@@ -556,34 +429,31 @@ fn budgets(
 // before; what is selected no longer counts against its budget.
 fn select(
     c: &mut Candidate,
-    policy: &Policy,
+    rules: (&Policy, &Pins),
     at: u64,
     remaining: &mut [u64; 2],
     size: &dyn Fn(&Candidate) -> u64,
 ) {
-    if units::band(&c.kind) {
+    if units::band(c.kind) {
         return;
     }
     c.eligible = false;
     if c.protected || c.activity_blocked {
         return;
     }
-    if on_request(&c.kind) {
-        c.reason = ON_REQUEST.into();
+    if on_request(c.kind) {
+        c.reason = Reason::OnRequest;
         return;
     }
-    let left = budget(&c.kind).map_or(0, |budget| remaining[budget]);
-    let (eligible, reason) = decide(c, policy, at, left);
+    let left = budget(c.kind).map_or(0, |budget| remaining[budget]);
+    let (eligible, reason) = decide(c, rules, at, left);
     c.eligible = eligible;
-    c.reason = reason.into();
-    if eligible && let Some(budget) = budget(&c.kind) {
+    c.reason = reason;
+    if eligible && let Some(budget) = budget(c.kind) {
         remaining[budget] = remaining[budget].saturating_sub(size(c));
     }
 }
-// Whether a candidate's bytes count towards its budget.
-fn managed(c: &Candidate, policy: &Policy) -> bool {
-    !c.protected && !policy.pins(&c.path)
-}
+
 // A pressure run always works towards the target. The manual preview does
 // only while space is below the floor; the other triggers never do.
 fn under_pressure(policy: &Policy, trigger: Trigger, available: u64) -> bool {
@@ -593,7 +463,6 @@ fn under_pressure(policy: &Policy, trigger: Trigger, available: u64) -> bool {
         Trigger::Shutdown | Trigger::Housekeeping => false,
     }
 }
-pub const DISK_SPACE_LOW: &str = "Disk space low";
 // After age and budgets, select further cold candidates, oldest last use
 // first, until the space already selected and the space available reach the
 // target. Pins, protection, activity and the warm window still hold, log
@@ -602,7 +471,7 @@ pub const DISK_SPACE_LOW: &str = "Disk space low";
 // actual free space.
 fn relieve(
     snapshot: &mut Snapshot,
-    policy: &Policy,
+    (policy, pins): (&Policy, &Pins),
     at: u64,
     available: u64,
     size: &dyn Fn(&Candidate) -> u64,
@@ -614,11 +483,11 @@ fn relieve(
         if projected >= target {
             break;
         }
-        if c.eligible || !spare(c, policy, at) {
+        if c.eligible || !spare(c, policy, pins, at) {
             continue;
         }
         c.eligible = true;
-        c.reason = DISK_SPACE_LOW.into();
+        c.reason = Reason::DiskSpaceLow;
         projected = projected.saturating_add(size(c));
     }
 }
@@ -626,37 +495,42 @@ fn relieve(
 // unprotected, not in use, and neither a log batch, a band nor a kind removed
 // only on request. A pressure run goes on to these, oldest first, when what
 // it selected falls short at removal.
-pub(crate) fn spare(c: &Candidate, policy: &Policy, at: u64) -> bool {
+pub(crate) fn spare(c: &Candidate, policy: &Policy, pins: &Pins, at: u64) -> bool {
     let warm = at.saturating_sub(c.newest) < policy.warm_hours * 3600;
     !(c.protected
         || c.activity_blocked
-        || c.kind == "logs"
-        || on_request(&c.kind)
-        || units::band(&c.kind)
+        || c.kind == Kind::Logs
+        || on_request(c.kind)
+        || units::band(c.kind)
         || warm
-        || policy.pins(&c.path))
+        || pins.hold(&c.path))
 }
 // Whether an unprotected candidate is selected at `at`, and why.
-fn decide(c: &Candidate, policy: &Policy, at: u64, remaining: u64) -> (bool, &'static str) {
+fn decide(
+    c: &Candidate,
+    (policy, pins): (&Policy, &Pins),
+    at: u64,
+    remaining: u64,
+) -> (bool, Reason) {
     let age = at.saturating_sub(c.newest);
-    if policy.pins(&c.path) {
-        return (false, "Pinned project");
+    if pins.hold(&c.path) {
+        return (false, Reason::Pinned);
     }
     if age < policy.warm_hours * 3600 {
-        return (false, "Recently written; warm cache protection");
+        return (false, Reason::Warm);
     }
-    let logs = c.kind == "logs";
-    let (days, budget) = match (logs, project_kind(&c.kind)) {
+    let logs = c.kind == Kind::Logs;
+    let (days, budget) = match (logs, project_kind(c.kind)) {
         (true, _) => (policy.log_retention_days, 0),
         (false, true) => (policy.retention_days, policy.project_budget_gib * GIB),
         (false, false) => (policy.retention_days, policy.shared_budget_gib * GIB),
     };
     if age >= days * DAY {
-        (true, RETENTION_EXPIRED)
+        (true, Reason::RetentionExpired)
     } else if !logs && remaining > budget {
-        (true, "Aggregate cache budget exceeded")
+        (true, Reason::OverBudget)
     } else {
-        (false, "Within retention and budget")
+        (false, Reason::Within)
     }
 }
 // Whether a selected candidate's last use, measured again at removal, no
@@ -664,27 +538,40 @@ fn decide(c: &Candidate, policy: &Policy, at: u64, remaining: u64) -> (bool, &'s
 // when retention was the reason. A budget selection needs only the former.
 pub(crate) fn used_since(c: &Candidate, policy: &Policy, at: u64, newest: u64) -> bool {
     let age = at.saturating_sub(newest);
-    let days = if c.kind == "logs" {
+    let days = if c.kind == Kind::Logs {
         policy.log_retention_days
     } else {
         policy.retention_days
     };
-    age < policy.warm_hours * 3600 || (c.reason == RETENTION_EXPIRED && age < days * DAY)
+    age < policy.warm_hours * 3600 || (c.reason == Reason::RetentionExpired && age < days * DAY)
 }
 
 #[cfg(test)]
 mod tests {
     use super::{
-        Candidate, DAY, DISK_SPACE_LOW, GIB, Policy, Snapshot, Trigger, plan, replan, used_since,
+        Candidate, DAY, GIB, Kind, Pins, Policy, Reason, Snapshot, Trigger, plan, replan,
+        used_since,
     };
-    fn candidate(name: &str, kind: &str, gib: u64, age_days: u64, at: u64) -> Candidate {
+    #[test]
+    fn a_pin_holds_what_is_in_it_and_what_it_is_in_and_nothing_beside_it() {
+        let policy = Policy {
+            excluded_projects: vec!["/home/u/Projects/kept".into()],
+            ..Default::default()
+        };
+        for pins in [Pins::of(&policy), Pins::at_once(&policy)] {
+            let hold = |path: &str| pins.hold(path.as_ref());
+            assert!(hold("/home/u/Projects/kept") && hold("/home/u/Projects/kept/target"));
+            assert!(hold("/home/u/Projects") && hold("/"));
+            assert!(!hold("/home/u/Projects/kept-not") && !hold("/home/u/Projects/other/kept"));
+        }
+        assert!(!Pins::of(&Policy::default()).hold("/".as_ref()));
+    }
+    fn candidate(name: &str, kind: Kind, gib: u64, age_days: u64, at: u64) -> Candidate {
+        let path = format!("/home/u/Projects/{name}");
         Candidate {
-            path: format!("/home/u/Projects/{name}").into(),
-            project: format!("/home/u/Projects/{name}").into(),
-            kind: kind.into(),
             bytes: gib * GIB,
             newest: at - age_days * DAY,
-            ..Default::default()
+            ..Candidate::of(path.clone(), path, kind)
         }
     }
     fn selected(snapshot: &Snapshot) -> Vec<&str> {
@@ -704,9 +591,9 @@ mod tests {
         // them used to push them over it.
         let mut snapshot = Snapshot {
             candidates: vec![
-                candidate("logs", "logs", 40, 3, at),
-                candidate("old", "cargo", 6, 5, at),
-                candidate("new", "cargo", 3, 2, at),
+                candidate("logs", Kind::Logs, 40, 3, at),
+                candidate("old", Kind::Cargo, 6, 5, at),
+                candidate("new", Kind::Cargo, 3, 2, at),
             ],
             ..Default::default()
         };
@@ -715,7 +602,7 @@ mod tests {
         // Over budget without them, the oldest goes first as before.
         snapshot
             .candidates
-            .push(candidate("more", "node-modules", 2, 4, at));
+            .push(candidate("more", Kind::NodeModules, 2, 4, at));
         plan(&mut snapshot, &policy, at, Trigger::Manual, u64::MAX);
         assert_eq!(selected(&snapshot), ["old"]);
     }
@@ -727,14 +614,14 @@ mod tests {
             excluded_projects: vec!["/home/u/Projects/scratchpad".into()],
             ..Default::default()
         };
-        let mut held = candidate("held", "cargo", 200, 6, at);
+        let mut held = candidate("held", Kind::Cargo, 200, 6, at);
         held.protected = true;
         let mut snapshot = Snapshot {
             candidates: vec![
-                candidate("scratchpad", "cargo", 337, 5, at),
+                candidate("scratchpad", Kind::Cargo, 337, 5, at),
                 held,
-                candidate("a", "cargo", 20, 5, at),
-                candidate("b", "node-modules", 10, 3, at),
+                candidate("a", Kind::Cargo, 20, 5, at),
+                candidate("b", Kind::NodeModules, 10, 3, at),
             ],
             ..Default::default()
         };
@@ -744,7 +631,7 @@ mod tests {
             assert!(selected(&planned).is_empty(), "{trigger:?}: {planned:?}");
         }
         // A cache in use counts: it is managed, only held back for now.
-        let mut busy = candidate("busy", "cargo", 40, 2, at);
+        let mut busy = candidate("busy", Kind::Cargo, 40, 2, at);
         busy.activity_blocked = true;
         snapshot.candidates.push(busy);
         plan(&mut snapshot, &policy, at, Trigger::Manual, u64::MAX);
@@ -760,15 +647,15 @@ mod tests {
             ..Default::default()
         };
         let mut candidates = vec![
-            candidate("expired", "cargo", 30, 20, at),
-            candidate("cold", "node-modules", 30, 10, at),
-            candidate("cooler", "cargo", 30, 12, at),
-            candidate("recent", "cargo", 30, 3, at),
-            candidate("warm", "cargo", 40, 0, at),
-            candidate("logs", "logs", 50, 25, at),
-            candidate("pinned", "cargo", 30, 13, at),
-            candidate("protected", "cargo", 30, 13, at),
-            candidate("in-use", "cargo", 30, 13, at),
+            candidate("expired", Kind::Cargo, 30, 20, at),
+            candidate("cold", Kind::NodeModules, 30, 10, at),
+            candidate("cooler", Kind::Cargo, 30, 12, at),
+            candidate("recent", Kind::Cargo, 30, 3, at),
+            candidate("warm", Kind::Cargo, 40, 0, at),
+            candidate("logs", Kind::Logs, 50, 25, at),
+            candidate("pinned", Kind::Cargo, 30, 13, at),
+            candidate("protected", Kind::Cargo, 30, 13, at),
+            candidate("in-use", Kind::Cargo, 30, 13, at),
         ];
         candidates[7].protected = true;
         candidates[8].activity_blocked = true;
@@ -796,7 +683,7 @@ mod tests {
         // Below it: oldest last use first until 90 + 30 + 30 reaches 150.
         let low = planned(Trigger::Manual, 90);
         assert_eq!(selected(&low), ["expired", "cooler"]);
-        assert_eq!(reason(&low, "cooler"), DISK_SPACE_LOW);
+        assert_eq!(reason(&low, "cooler"), Reason::DiskSpaceLow);
         // Nearly full: every cold, unpinned, unprotected, idle non-log cache,
         // and still never a warm one.
         let full = planned(Trigger::Manual, 5);
@@ -818,7 +705,6 @@ mod tests {
     }
     #[test]
     fn agent_sessions_are_never_selected_and_never_change_what_is() {
-        use super::{AGENT_SCRATCH, ON_REQUEST};
         let at = 100 * DAY;
         let (mut policy, without) = pressured(at);
         policy.project_budget_gib = 64;
@@ -828,7 +714,7 @@ mod tests {
         let mut with = without.clone();
         for (name, gib) in [("session-a", 500), ("session-b", 2)] {
             with.candidates
-                .push(candidate(name, AGENT_SCRATCH, gib, 60, at));
+                .push(candidate(name, Kind::AgentScratch, gib, 60, at));
         }
         for trigger in [
             Trigger::Manual,
@@ -839,7 +725,7 @@ mod tests {
             for available_gib in [5, 120, 1000] {
                 let decide = |snapshot: &Snapshot| {
                     let mut chosen = replan(snapshot, &policy, at, trigger, available_gib * GIB);
-                    chosen.candidates.retain(|c| c.kind != AGENT_SCRATCH);
+                    chosen.candidates.retain(|c| c.kind != Kind::AgentScratch);
                     let mut chosen: Vec<_> =
                         selected(&chosen).into_iter().map(String::from).collect();
                     chosen.sort();
@@ -851,40 +737,68 @@ mod tests {
                 for session in planned
                     .candidates
                     .iter()
-                    .filter(|c| c.kind == AGENT_SCRATCH)
+                    .filter(|c| c.kind == Kind::AgentScratch)
                 {
                     assert!(!session.eligible, "{case}");
-                    assert_eq!(session.reason, ON_REQUEST, "{case}");
+                    assert_eq!(session.reason, Reason::OnRequest, "{case}");
                 }
             }
         }
     }
     #[test]
     fn a_run_past_its_note_limit_says_how_many_more_it_left_out() {
-        use super::Run;
+        use super::{Report, Run};
         let noted = |count: usize| {
-            let mut run = Run::default();
+            let mut run = Run::begun(String::new(), Trigger::Manual, 0);
             for i in 0..count {
                 run.note(format!("note {i}"));
             }
-            run.details
+            (run.details, run.details_left_out)
         };
-        let all = noted(64);
-        assert_eq!((all.len(), all[63].as_str()), (64, "note 63"));
-        let more = noted(70);
-        assert_eq!(more.len(), 64);
-        assert_eq!(more[62], "note 62");
-        assert_eq!(more[63], "7 more notes not shown");
-        assert_eq!(noted(65)[63], "2 more notes not shown");
+        let (all, none) = noted(64);
+        assert_eq!((all.len(), all[63].as_str(), none), (64, "note 63", 0));
+        assert_eq!(noted(65), (all.clone(), 1));
+        assert_eq!(noted(70), (all, 6));
     }
     #[test]
     fn a_cache_chosen_for_space_is_refused_at_removal_only_when_warm_again() {
         let at = 100 * DAY;
         let policy = Policy::default();
-        let mut chosen = candidate("cold", "cargo", 30, 3, at);
-        chosen.reason = DISK_SPACE_LOW.into();
+        let mut chosen = candidate("cold", Kind::Cargo, 30, 3, at);
+        chosen.reason = Reason::DiskSpaceLow;
         // Inside retention is no reason to keep it; inside the warm window is.
         assert!(!used_since(&chosen, &policy, at, at - 2 * DAY));
         assert!(used_since(&chosen, &policy, at, at - 3600));
+    }
+    #[test]
+    fn a_pin_that_leads_to_a_cache_only_later_keeps_its_bytes_out_of_the_budget() {
+        let temp = tempfile::tempdir().unwrap();
+        let projects = temp.path().canonicalize().unwrap();
+        let at = 100 * DAY;
+        let make = |name: &str, gib: u64, days: u64| {
+            let path = projects.join(name);
+            std::fs::create_dir(&path).unwrap();
+            Candidate {
+                bytes: gib * GIB,
+                newest: at - days * DAY,
+                ..Candidate::of(path.clone(), path, Kind::Cargo)
+            }
+        };
+        let mut snapshot = Snapshot {
+            candidates: vec![make("huge", 100, 3), make("other", 10, 6)],
+            ..Default::default()
+        };
+        // It did not exist when the owner wrote it down.
+        let policy = Policy {
+            excluded_projects: vec![projects.join("future_link")],
+            ..Default::default()
+        };
+        std::os::unix::fs::symlink(projects.join("huge"), projects.join("future_link")).unwrap();
+        for trigger in [Trigger::Manual, Trigger::Shutdown, Trigger::Pressure] {
+            plan(&mut snapshot, &policy, at, trigger, u64::MAX);
+            assert!(selected(&snapshot).is_empty(), "{trigger:?}: {snapshot:?}");
+            let huge = (snapshot.candidates.iter()).find(|c| c.path.ends_with("huge"));
+            assert_eq!(huge.unwrap().reason, Reason::Pinned, "{trigger:?}");
+        }
     }
 }
