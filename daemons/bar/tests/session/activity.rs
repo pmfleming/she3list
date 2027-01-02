@@ -3,6 +3,12 @@
 //! It is the one that nobody can keep from asking for a forecast, so whether there is one, or a
 //! city that was looked up, is nothing that a test here expects.
 #[path = "activity/services.rs"]
+#[expect(
+    clippy::disallowed_types,
+    clippy::disallowed_macros,
+    clippy::disallowed_methods,
+    reason = "the made-up location service says what the real one does, as JSON"
+)]
 pub mod services;
 
 use std::{fs, os::unix::fs::PermissionsExt as _, path::Path, process::Stdio};

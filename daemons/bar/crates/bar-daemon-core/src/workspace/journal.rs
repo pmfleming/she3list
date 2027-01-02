@@ -310,6 +310,7 @@ mod tests {
     use shelllist_daemon_core::workspace_wire::{Create, Lease};
 
     use super::*;
+    use crate::workspace::handoff::Handoff;
 
     fn context(workspace_id: i64) -> wire::Context {
         wire::Context {
@@ -401,12 +402,20 @@ mod tests {
             journal.admit(key, 0).unwrap();
             journal.reservations.insert(key.into(), record);
         }
-        journal
-            .handoffs
-            .insert("launch-handoff".into(), serde_json::from_value(serde_json::json!({
-                "window": {"address":"0x1","pid":1,"workspace_id":7},
-                "token": "token", "process_start": 1, "excluded": [], "replacements": 0, "watching": false
-            })).unwrap());
+        let handoff = Handoff {
+            window: wire::WindowIdentity {
+                address: "0x1".into(),
+                pid: 1,
+                workspace_id: 7,
+            },
+            token: "token".into(),
+            process_start: 1,
+            excluded: Vec::new(),
+            replacements: 0,
+            watching: false,
+            missing_since: None,
+        };
+        journal.handoffs.insert("launch-handoff".into(), handoff);
         journal.entries.insert(8, entry(8));
         journal.entries.insert(10, entry(10));
         for (key, id, status) in [

@@ -20,6 +20,12 @@ mod agenda;
 mod calendar;
 mod location;
 #[cfg(test)]
+#[expect(
+    clippy::disallowed_types,
+    clippy::disallowed_macros,
+    clippy::disallowed_methods,
+    reason = "the owner writes the file with the calendars as JSON"
+)]
 mod tests;
 
 /// Longer than a change of the location, which is the longest thing that a method begins.

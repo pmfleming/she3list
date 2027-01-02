@@ -20,6 +20,11 @@ pub(crate) use output::Output;
 use planner::Planner;
 use refusal::{need, no, not_ordered, not_seen, unconfirmed};
 
+#[expect(
+    clippy::disallowed_types,
+    clippy::disallowed_methods,
+    reason = "the answers of Hyprland are JSON, and so are the settings that are given back to it"
+)]
 pub(crate) mod focus;
 pub(crate) mod layout;
 mod output;
@@ -271,6 +276,10 @@ impl Backend for HyprlandClient {
 // When no real output is enabled, Hyprland's JSON `monitors all` includes its
 // headless `FALLBACK` placeholder (id -1; the plain-text listing omits it). No
 // one can see it, so it must never count as a usable replacement for a panel.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the answers of Hyprland are JSON"
+)]
 fn observed_outputs(json: &str) -> Result<Vec<Output>> {
     let mut outputs: Vec<Output> =
         serde_json::from_str(json).context("read Hyprland display topology")?;

@@ -339,6 +339,11 @@ where
 }
 
 #[cfg(test)]
+#[expect(
+    clippy::disallowed_types,
+    clippy::disallowed_methods,
+    reason = "the answers of Hyprland are JSON"
+)]
 mod tests {
     use super::{WorkspaceState, route_events, sleep};
     use super::{monitor_with, parse_snapshot};

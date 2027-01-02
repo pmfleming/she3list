@@ -1,0 +1,31 @@
+# JSON in the daemons of the bar and in their helpers: only the modules with an `expect` that
+# says what dictates it. What is new cannot begin with it. An `expect` that meets nothing any
+# more is a fault, so each goes when its module is clean.
+#
+# Clippy takes the nearest of these files and no other, so this one is for every crate below
+# this folder.
+
+disallowed-types = [
+  { path = "serde_json::Value", reason = "use a type" },
+  { path = "serde_json::Map", reason = "use a type" },
+  { path = "serde_json::value::RawValue", reason = "use a type, and `socket::Body` for what is written once" },
+]
+
+disallowed-macros = [
+  { path = "serde_json::json", reason = "use a type" },
+]
+
+disallowed-methods = [
+  { path = "reqwest::Response::json", allow-invalid = true, reason = "only what answers in JSON" },
+  { path = "serde_json::from_reader", reason = "between our programs there is the socket, and for state the store" },
+  { path = "serde_json::from_slice", reason = "between our programs there is the socket, and for state the store" },
+  { path = "serde_json::from_str", reason = "between our programs there is the socket, and for state the store" },
+  { path = "serde_json::from_value", reason = "between our programs there is the socket, and for state the store" },
+  { path = "serde_json::to_string", reason = "between our programs there is the socket, and for state the store" },
+  { path = "serde_json::to_string_pretty", reason = "between our programs there is the socket, and for state the store" },
+  { path = "serde_json::to_value", reason = "between our programs there is the socket, and for state the store" },
+  { path = "serde_json::to_vec", reason = "between our programs there is the socket, and for state the store" },
+  { path = "serde_json::to_vec_pretty", reason = "between our programs there is the socket, and for state the store" },
+  { path = "serde_json::to_writer", reason = "between our programs there is the socket, and for state the store" },
+  { path = "serde_json::to_writer_pretty", reason = "between our programs there is the socket, and for state the store" },
+]

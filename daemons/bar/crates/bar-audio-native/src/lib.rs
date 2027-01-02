@@ -907,6 +907,11 @@ fn set_route(
     )
 }
 
+#[expect(
+    clippy::disallowed_types,
+    clippy::disallowed_methods,
+    reason = "PipeWire gives the name of a default device as JSON"
+)]
 fn default_node_name(value: &str) -> Option<String> {
     serde_json::from_str::<serde_json::Value>(value).ok()?["name"]
         .as_str()

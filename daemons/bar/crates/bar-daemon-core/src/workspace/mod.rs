@@ -1,10 +1,20 @@
 //! Serialized workspace lifecycle. Callers get the projection, never this policy.
 mod handoff;
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the journal of the workspaces, a file that only this daemon reads is JSON until it is in the store (job 12)"
+)]
 mod journal;
 mod presentation;
 mod refusal;
 mod shortcut;
 #[cfg(test)]
+#[expect(
+    clippy::disallowed_types,
+    clippy::disallowed_macros,
+    clippy::disallowed_methods,
+    reason = "the answers of Hyprland are JSON, and so is the journal until it is in the store (job 12)"
+)]
 mod tests;
 
 use anyhow::{Context as _, Result, ensure};

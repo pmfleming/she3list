@@ -93,7 +93,7 @@ Defer: shared lists, assignment, attachments, email flag integration, natural-la
 
 ```text
 Shelllist QML
-    | existing versioned bar-api (D-Bus / JSONL)
+    | bar-api, over the socket of activity-daemon
 bar-daemon::activity
     |-- query and task/event services
     |-- SQLite cache + durable mutation outbox + reminder jobs

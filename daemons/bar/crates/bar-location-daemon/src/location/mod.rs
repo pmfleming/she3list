@@ -1,14 +1,44 @@
 //! System-service location authority. Independent of the graphical session daemon.
 mod bus;
 #[cfg(test)]
+#[expect(
+    clippy::disallowed_types,
+    clippy::disallowed_macros,
+    clippy::disallowed_methods,
+    reason = "this daemon answers in JSON on the system bus, until the system side has a socket"
+)]
 mod bus_tests;
+#[expect(
+    clippy::disallowed_types,
+    clippy::disallowed_macros,
+    clippy::disallowed_methods,
+    reason = "this daemon answers in JSON on the system bus, until the system side has a socket"
+)]
 mod control;
 mod geoclue;
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the services that say where a network is answer in JSON"
+)]
 mod http;
 mod policy;
+#[expect(
+    clippy::disallowed_types,
+    clippy::disallowed_macros,
+    clippy::disallowed_methods,
+    reason = "this daemon answers in JSON on the system bus, until the system side has a socket"
+)]
 mod reader;
+#[expect(
+    clippy::disallowed_methods,
+    reason = "its own state is a file of JSON until it is in the store (job 12), and the public file is read by others"
+)]
 mod storage;
 #[cfg(test)]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "its own state is a file of JSON until it is in the store (job 12)"
+)]
 mod tests;
 
 use anyhow::{Context, Result};

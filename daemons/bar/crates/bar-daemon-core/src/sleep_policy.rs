@@ -115,6 +115,10 @@ async fn load() -> Result<SleepPolicy> {
 
 /// Recovery is allowed only for an explicit settings write. Monitors/actions
 /// still use strict load() and never silently act on defaults after corruption.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the sleep policy, a file that only this daemon reads is JSON until it is in the store (job 12)"
+)]
 async fn load_for_update(path: &Path) -> Result<SleepPolicy> {
     let bytes = match tokio::fs::read(path).await {
         Ok(bytes) => bytes,
@@ -566,6 +570,10 @@ async fn observe_policy() -> (SleepPolicyState, Option<SleepPolicy>, Option<u32>
 }
 
 #[cfg(test)]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the sleep policy, a file that only this daemon reads is JSON until it is in the store (job 12)"
+)]
 mod tests {
     use super::*;
 

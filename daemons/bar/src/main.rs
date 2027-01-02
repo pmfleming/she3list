@@ -109,6 +109,12 @@ async fn dispatch(command: Command) -> Result<()> {
 }
 
 #[cfg(test)]
+#[expect(
+    clippy::disallowed_types,
+    clippy::disallowed_macros,
+    clippy::disallowed_methods,
+    reason = "the file of an export is JSON"
+)]
 mod tests {
     use super::*;
     use std::{fs, os::unix::fs::PermissionsExt};

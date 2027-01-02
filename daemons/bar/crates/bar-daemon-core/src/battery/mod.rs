@@ -20,6 +20,10 @@ use crate::{
 pub(crate) mod authorization;
 pub(crate) mod config;
 pub(crate) mod derived;
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the history of the battery, a file that only this daemon reads is JSON until it is in the store (job 12)"
+)]
 mod history;
 pub(crate) mod history_chart;
 pub(crate) mod levels;
@@ -759,6 +763,10 @@ async fn publish_error(error: impl std::fmt::Display, store: &StateStore) {
 }
 
 #[cfg(test)]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "what is kept over a restart, a file that only this daemon reads is JSON until it is in the store (job 12)"
+)]
 mod tests {
     use super::{config, reconciliation_target};
 

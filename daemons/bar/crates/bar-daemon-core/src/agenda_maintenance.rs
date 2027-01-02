@@ -168,6 +168,12 @@ async fn finish(store: &Store, operation: Result<()>) -> Result<()> {
 }
 
 #[cfg(test)]
+#[expect(
+    clippy::disallowed_types,
+    clippy::disallowed_macros,
+    clippy::disallowed_methods,
+    reason = "the file of an export is JSON, and so is the one with the to-dos from before the store"
+)]
 mod tests {
     use super::*;
     use bar_api::activity::agenda::{

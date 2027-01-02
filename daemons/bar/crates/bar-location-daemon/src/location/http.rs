@@ -129,6 +129,11 @@ fn retry_after(value: Option<&str>, now: f64) -> Duration {
 }
 
 #[cfg(test)]
+#[expect(
+    clippy::disallowed_types,
+    clippy::disallowed_methods,
+    reason = "the services that say where a network is answer in JSON"
+)]
 mod tests {
     use super::*;
     #[tokio::test]

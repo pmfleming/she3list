@@ -403,7 +403,6 @@ mod tests {
     };
     use crate::model::LocationSource;
     use chrono::{TimeZone, Utc};
-    use serde_json::json;
     #[test]
     fn hourly_window_and_chart_ranges_share_one_observation_instant() {
         let instant = Utc.with_ymd_and_hms(2026, 3, 29, 1, 30, 0).unwrap();
@@ -440,39 +439,60 @@ mod tests {
         let allocation = projected.hourly.as_ptr();
         weather(&mut projected, now);
         assert_eq!(projected.hourly.as_ptr(), allocation);
-        assert_eq!(json!(projected.display)["temperature"], "-1°");
-        assert_eq!(json!(projected.display)["wind"], "N 13 km/h");
-        assert_eq!(json!(projected.display)["daylight"], "12 h 00 min");
-        assert_eq!(json!(projected.display)["sunrise"], "03:30");
+        assert_eq!(projected.display.as_ref().unwrap().temperature, "-1°");
+        assert_eq!(projected.display.as_ref().unwrap().wind, "N 13 km/h");
+        assert_eq!(projected.display.as_ref().unwrap().daylight, "12 h 00 min");
+        assert_eq!(projected.display.as_ref().unwrap().sunrise, "03:30");
         assert_eq!(next_minute(instant), std::time::Duration::from_secs(60));
         assert_eq!(local(now, "invalid", "%H:%M"), "—");
         assert_eq!(
-            json!(projected.display)["hour_indices"],
-            json!([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]),
+            projected.display.as_ref().unwrap().hour_indices,
+            Some(vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]),
             "the next 12 hours, as labelled"
         );
         assert_eq!(
-            json!(projected.hourly[1].display)["temperature_fraction"],
+            projected.hourly[1]
+                .display
+                .as_ref()
+                .unwrap()
+                .temperature_fraction,
             0.0
         );
         assert_eq!(
-            json!(projected.hourly[12].display)["temperature_fraction"],
+            projected.hourly[12]
+                .display
+                .as_ref()
+                .unwrap()
+                .temperature_fraction,
             1.0
         );
-        assert_eq!(json!(projected.hourly[4].display)["temperature"], "0°");
-        assert_eq!(json!(projected.daily[0].display)["span_fraction"], 0.5);
-        assert_eq!(json!(projected.daily[1].display)["low_fraction"], 0.25);
+        assert_eq!(
+            projected.hourly[4].display.as_ref().unwrap().temperature,
+            "0°"
+        );
+        assert_eq!(
+            projected.daily[0].display.as_ref().unwrap().span_fraction,
+            0.5
+        );
+        assert_eq!(
+            projected.daily[1].display.as_ref().unwrap().low_fraction,
+            0.25
+        );
         projected.sunset_unix_ms = 0;
         projected.hourly[0].temperature_c = f64::NAN;
         weather(&mut projected, now + 100_000_000);
-        assert_eq!(json!(projected.display)["daylight"], "—");
+        assert_eq!(projected.display.as_ref().unwrap().daylight, "—");
         assert_eq!(
-            json!(projected.hourly[0].display)["temperature_fraction"],
+            projected.hourly[0]
+                .display
+                .as_ref()
+                .unwrap()
+                .temperature_fraction,
             0.0
         );
         assert_eq!(
-            json!(projected.display)["hour_indices"],
-            json!([]),
+            projected.display.as_ref().unwrap().hour_indices,
+            Some(vec![]),
             "expired hours are never shown as a forecast"
         );
         for (code, day, expected) in [
@@ -488,7 +508,10 @@ mod tests {
         projected.available = false;
         weather(&mut projected, now);
         // No forecast: the sun is still computed, nothing else is invented.
-        assert_eq!(json!(projected.display)["sun_estimated"], true);
+        assert_eq!(
+            projected.display.as_ref().unwrap().sun_estimated,
+            Some(true)
+        );
         assert!(projected.display.as_ref().unwrap().temperature.is_empty());
         projected.timezone = "invalid".into();
         weather(&mut projected, now);
@@ -524,61 +547,59 @@ mod tests {
             ],
             ..Default::default()
         };
-        let field = |state: &WeatherState, key: &str| json!(state.display)[key].clone();
+        let display = |state: &WeatherState| state.display.clone().unwrap();
 
         weather(&mut projected, utc(16, 12, 10));
-        assert_eq!(field(&projected, "sky_phase"), "day");
-        assert_eq!(field(&projected, "sky_start"), "07:58");
-        assert_eq!(field(&projected, "sky_mid"), "12:22");
-        assert_eq!(field(&projected, "sky_end"), "16:47");
-        assert_eq!(field(&projected, "sky_remaining"), "3 h 37 min");
-        assert_eq!(field(&projected, "sky_length"), "8 h 49 min");
-        assert_eq!(field(&projected, "sky_approximate"), false);
-        let progress = field(&projected, "sky_progress").as_f64().unwrap();
+        assert_eq!(display(&projected).sky_phase, "day");
+        assert_eq!(display(&projected).sky_start, "07:58");
+        assert_eq!(display(&projected).sky_mid, "12:22");
+        assert_eq!(display(&projected).sky_end, "16:47");
+        assert_eq!(display(&projected).sky_remaining, "3 h 37 min");
+        assert_eq!(display(&projected).sky_length, "8 h 49 min");
+        assert_eq!(display(&projected).sky_approximate, Some(false));
+        let progress = display(&projected).sky_progress.unwrap();
         assert!((progress - 312.0 / 529.0).abs() < 1e-4);
-        assert_eq!(field(&projected, "sun_altitude"), "18°");
-        assert_eq!(field(&projected, "sun_peak_altitude"), "19°");
-        let start = field(&projected, "sky_start_clock_fraction")
-            .as_f64()
-            .unwrap();
+        assert_eq!(display(&projected).sun_altitude, "18°");
+        assert_eq!(display(&projected).sun_peak_altitude, "19°");
+        let start = display(&projected).sky_start_clock_fraction.unwrap();
         assert!((start - (7.0 + 58.0 / 60.0) / 24.0).abs() < 1e-6);
 
         weather(&mut projected, utc(16, 20, 40));
-        assert_eq!(field(&projected, "sky_phase"), "night");
-        assert_eq!(field(&projected, "sky_start"), "16:47");
-        assert_eq!(field(&projected, "sky_mid"), "00:23");
-        assert_eq!(field(&projected, "sky_end"), "08:00");
-        assert_eq!(field(&projected, "sky_length"), "15 h 13 min");
-        assert_eq!(field(&projected, "sky_remaining"), "10 h 20 min");
+        assert_eq!(display(&projected).sky_phase, "night");
+        assert_eq!(display(&projected).sky_start, "16:47");
+        assert_eq!(display(&projected).sky_mid, "00:23");
+        assert_eq!(display(&projected).sky_end, "08:00");
+        assert_eq!(display(&projected).sky_length, "15 h 13 min");
+        assert_eq!(display(&projected).sky_remaining, "10 h 20 min");
         assert_eq!(
-            field(&projected, "sun_altitude"),
+            display(&projected).sun_altitude,
             "0°",
             "below the horizon is not negative"
         );
-        assert!(field(&projected, "sun_altitude_degrees").as_f64().unwrap() < -30.0);
+        assert!(display(&projected).sun_altitude_degrees.unwrap() < -30.0);
 
         weather(&mut projected, utc(16, 4, 30));
-        assert_eq!(field(&projected, "sky_phase"), "night");
-        assert_eq!(field(&projected, "sky_approximate"), true);
-        assert_eq!(field(&projected, "sky_start"), "16:47");
-        assert_eq!(field(&projected, "sky_remaining"), "2 h 28 min");
+        assert_eq!(display(&projected).sky_phase, "night");
+        assert_eq!(display(&projected).sky_approximate, Some(true));
+        assert_eq!(display(&projected).sky_start, "16:47");
+        assert_eq!(display(&projected).sky_remaining, "2 h 28 min");
 
         weather(&mut projected, utc(17, 15, 30));
-        assert_eq!(field(&projected, "sky_remaining"), "16 min");
+        assert_eq!(display(&projected).sky_remaining, "16 min");
         weather(&mut projected, utc(17, 20, 0));
         assert_eq!(
-            field(&projected, "sky_available"),
-            false,
+            display(&projected).sky_available,
+            Some(false),
             "no sunrise follows the data"
         );
-        assert_eq!(field(&projected, "sky_phase"), "");
+        assert_eq!(display(&projected).sky_phase, "");
 
         projected.daily[1].sunrise_unix_ms = utc(18, 7, 1);
         projected.daily[1].sunset_unix_ms = utc(18, 15, 45);
         weather(&mut projected, utc(17, 12, 0));
         assert_eq!(
-            field(&projected, "sky_available"),
-            false,
+            display(&projected).sky_available,
+            Some(false),
             "a missing day is a gap"
         );
 
@@ -586,11 +607,11 @@ mod tests {
         projected.sunrise_unix_ms = 0;
         weather(&mut projected, utc(16, 12, 10));
         assert_eq!(
-            field(&projected, "sky_available"),
-            false,
+            display(&projected).sky_available,
+            Some(false),
             "polar day has no span"
         );
-        assert_eq!(field(&projected, "sun_altitude"), "18°");
+        assert_eq!(display(&projected).sun_altitude, "18°");
     }
     #[test]
     fn clock_projection_preserves_named_places_and_handles_dst_and_unknown_zones() {
@@ -610,17 +631,32 @@ mod tests {
         };
         update(&mut state, before);
         assert_eq!(
-            json!(state.locations[0].clock.clock_display)["time"],
+            state.locations[0]
+                .clock
+                .clock_display
+                .as_ref()
+                .unwrap()
+                .time,
             "01:59"
         );
         assert_eq!(next_minute(before), std::time::Duration::from_secs(1));
         update(&mut state, before + chrono::Duration::seconds(1));
         assert_eq!(
-            json!(state.locations[0].clock.clock_display)["time"],
+            state.locations[0]
+                .clock
+                .clock_display
+                .as_ref()
+                .unwrap()
+                .time,
             "03:00"
         );
         assert_eq!(
-            json!(state.locations[0].clock.clock_display)["offset"],
+            state.locations[0]
+                .clock
+                .clock_display
+                .as_ref()
+                .unwrap()
+                .offset,
             "UTC+2"
         );
         assert_eq!(state.locations[0].clock.city, "Haarlem");
@@ -648,30 +684,33 @@ mod tests {
             ..Default::default()
         };
         weather(&mut offline, now);
-        let display = json!(offline.display);
-        assert_eq!(display["sun_estimated"], true);
-        assert_eq!(display["sun_available"], true);
+        let display = offline.display.clone().unwrap();
+        assert_eq!(display.sun_estimated, Some(true));
+        assert_eq!(display.sun_available, Some(true));
         // Published almanac times for that day: 08:01 and 16:46.
-        let minutes = |text: &serde_json::Value| {
-            let (h, m) = text.as_str().unwrap().split_once(':').unwrap();
+        let minutes = |text: &str| {
+            let (h, m) = text.split_once(':').unwrap();
             h.parse::<i64>().unwrap() * 60 + m.parse::<i64>().unwrap()
         };
-        assert!((minutes(&display["sunrise"]) - (8 * 60 + 1)).abs() <= 3);
-        assert!((minutes(&display["sunset"]) - (16 * 60 + 46)).abs() <= 3);
-        assert_eq!(display["sky_phase"], "day");
-        assert_eq!(display["sky_available"], true);
-        assert!(display["daylight"].as_str().unwrap().starts_with("8 h"));
-        assert!(display["sun_altitude_degrees"].as_f64().unwrap() > 15.0);
+        assert!((minutes(&display.sunrise) - (8 * 60 + 1)).abs() <= 3);
+        assert!((minutes(&display.sunset) - (16 * 60 + 46)).abs() <= 3);
+        assert_eq!(display.sky_phase, "day");
+        assert_eq!(display.sky_available, Some(true));
+        assert!(display.daylight.starts_with("8 h"));
+        assert!(display.sun_altitude_degrees.unwrap() > 15.0);
         // Polar night has no sunrise, but the sun's altitude is still known.
         offline.latitude = 78.22;
         offline.longitude = 15.65;
         offline.timezone = "Arctic/Longyearbyen".into();
         weather(&mut offline, now);
-        assert_eq!(json!(offline.display)["sun_available"], false);
-        assert_eq!(json!(offline.display)["sunrise"], "—");
+        assert_eq!(offline.display.as_ref().unwrap().sun_available, Some(false));
+        assert_eq!(offline.display.as_ref().unwrap().sunrise, "—");
         assert!(
-            json!(offline.display)["sun_altitude_degrees"]
-                .as_f64()
+            offline
+                .display
+                .as_ref()
+                .unwrap()
+                .sun_altitude_degrees
                 .unwrap()
                 < 0.0
         );

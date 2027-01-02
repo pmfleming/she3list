@@ -57,6 +57,12 @@ impl State {
         Duration::from_secs_f64((self.wifi_not_before - now).clamp(0.0, 365.0 * 86400.0))
     }
 }
+/// The file that everybody may read.
+#[derive(Serialize)]
+struct PublicStatus<'a> {
+    message: &'a str,
+    accepted_revision: u64,
+}
 /// What readers are told: the last durably saved state and status message.
 #[derive(Clone, Default)]
 pub(super) struct Published {
@@ -130,9 +136,10 @@ impl Storage {
         }
         shelllist_daemon_tokio::write_bytes_atomic_async(
             self.status_path.clone(),
-            serde_json::to_vec(
-                &serde_json::json!({"message": message, "accepted_revision": revision}),
-            )?,
+            serde_json::to_vec(&PublicStatus {
+                message,
+                accepted_revision: revision,
+            })?,
             AtomicFilePolicy {
                 directory_mode: Some(0o755),
                 file_mode: Some(0o644),

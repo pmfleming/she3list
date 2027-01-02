@@ -764,4 +764,10 @@ fn state_for_timezone(timezone: &str, instant: DateTime<Utc>) -> Result<Timezone
 }
 
 #[cfg(test)]
+#[expect(
+    clippy::disallowed_types,
+    clippy::disallowed_macros,
+    clippy::disallowed_methods,
+    reason = "the made-up location service says what the real one does, as JSON"
+)]
 mod tests;

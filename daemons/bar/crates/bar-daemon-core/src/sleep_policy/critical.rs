@@ -530,6 +530,10 @@ impl Engine {
 }
 
 #[cfg(test)]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "what is kept over a restart, a file that only this daemon reads is JSON until it is in the store (job 12)"
+)]
 mod tests {
     use super::{Engine, Policy, Recovery, Sample};
 

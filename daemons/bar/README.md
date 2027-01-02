@@ -180,6 +180,27 @@ the keyboard are only looked for while somebody watches `osd-hardware.changed`. 
 shows colours, and `theme.configure` tells them to everybody. A list for `search.query` belongs to
 the connection that gave it, and goes with it.
 
+### What is still JSON
+
+No message between the daemons and their callers. What they read and write besides that is, and
+`clippy.toml` closes their crates to more of it: every place that is left says what dictates it.
+
+| What | Where | Goes with |
+|---|---|---|
+| The answers of Hyprland, and the settings given back to it | `hyprland.rs`, `display_policy.rs`, `display_policy/focus.rs` | stays: Hyprland wants it so |
+| The name of a default device | `bar-audio-native` | stays: PipeWire gives it so |
+| What the web says: the forecast, places, the title of a video, where a network is | `activity/weather.rs`, `activity/place_search.rs`, `media/youtube.rs`, `bar-location-daemon` | stays: the services answer so |
+| What SwayNC says of itself | `activity/notifications/swaync.rs` | stays: SwayNC prints it so |
+| The request to the clipboard | `activity/notifications/context_actions.rs` | job 6, when `clip` moves |
+| What the location service says on the system bus, and its public file | `timezone.rs`, `bar-location-daemon` | the move of the system side |
+| The fields of an entry, of a receipt, of a place and of its forecast | `activity/agenda_store`, `activity/location_store.rs` | job 12, state into the store |
+| The files of the policies, the displays, the workspaces, the battery and the location service | `paths.rs`, `sleep_policy.rs`, `workspace/journal.rs`, `battery/history.rs`, `bar-location-daemon` | job 12, state into the store |
+| The file of an export of the agenda, and the files from before the store | `activity/agenda_store` | job 12, state into the store |
+
+The file of the calendars, `activity.json`, is written by its owner.
+
+### Where the tests look
+
 The tests start the real programs, on a private bus and in folders of their own. Where hardware is
 looked for, a variable says another place: `BAR_DAEMON_BACKLIGHT_ROOT`,
 `BAR_DAEMON_POWER_SUPPLY_ROOT` and `BAR_DAEMON_LED_ROOT`.

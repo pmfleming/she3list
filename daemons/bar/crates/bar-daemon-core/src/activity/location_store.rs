@@ -1002,4 +1002,8 @@ pub(crate) mod faults;
 #[cfg(test)]
 use faults::Fault;
 #[cfg(test)]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the file with the places from before the store is JSON"
+)]
 mod tests;

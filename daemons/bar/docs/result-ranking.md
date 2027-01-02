@@ -1,23 +1,18 @@
 # Generic result ranking
 
-The `shelllist-search` framework library owns the fuzzy/typo matching algorithm.
-Bar serves ephemeral result catalogs through `search.catalog`, `search.query`
-and `search.release` on both ordinary v2 transports. This replaces the frontend's
-separate JSONL search worker; provider-ranked domain queries keep their own order.
+The `shelllist-search` framework library owns the fuzzy/typo matching algorithm. `bar-daemon`
+keeps lists of its callers and looks in them, with `search.catalog`, `search.query` and
+`search.release`. Domain queries that a provider has ranked keep their own order.
 
-Catalog names are scoped to the physical caller. Revisions increase, identical
-retransmissions are idempotent, conflicting/stale catalogs reject, and queries
-must target the current revision. Connection loss clears every caller catalog.
-Release removes a single catalog without affecting another caller with the same
-name. No catalog/search text is persisted or published on event streams.
+The name of a list belongs to the connection that gave it. Revisions go up, the same list may come
+twice, an older one is refused, and a query is for the revision that is there now. When the
+connection ends, all its lists go. A release takes one list away, and nobody else's of the same
+name. Nothing of a list or of a query is kept on disk or told by a stream.
 
-Per client: 128 catalogs and a 4 MiB logical catalog budget (including item and
-keyword storage overhead). Each catalog has at most 20,000 items. At most 64
-clients and two blocking ranking jobs are admitted. Native service admission
-bounds encoded requests and replies separately. Busy ranking may be retried as a
-read; malformed or over-capacity catalogs must be corrected rather than replayed.
+A caller has at most 128 lists and 4 MiB in all of them, with what the daemon needs to keep an
+entry. A list has at most 20,000 entries. At most 64 callers have lists, and two rankings run at
+once. `Busy` is for asking again; `Full` and a list that is not in order are for the caller to
+mend.
 
-The private socket tests in `src/daemon/search/tests.rs` cover ranking, fractional
-scores, Unicode, catalog revisions/retransmissions, caller isolation, release,
-bounds and cleanup. The existing production socket/D-Bus parity fixture exercises
-all three methods without starting monitors or touching host services.
+`src/daemon/status/catalogs/tests.rs` covers the lists, their revisions, whose they are, the limits
+and the release. `tests/session/bar.rs` asks the finished daemon.

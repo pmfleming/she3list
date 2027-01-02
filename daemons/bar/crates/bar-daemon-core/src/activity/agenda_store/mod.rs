@@ -1,10 +1,32 @@
 //! Private embedded Turso owner. No connection escapes the bounded worker.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "an entry, its receipts and the file of an export are JSON in the store (job 12)"
+)]
 mod database;
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the file with the to-dos from before the store is JSON"
+)]
 mod migration;
+#[expect(
+    clippy::disallowed_methods,
+    reason = "how much an entry takes is measured by its JSON in the store (job 12)"
+)]
 pub(crate) mod model;
 mod mutation;
+#[expect(
+    clippy::disallowed_methods,
+    reason = "a receipt is JSON in the store (job 12)"
+)]
 mod receipt;
 #[cfg(test)]
+#[expect(
+    clippy::disallowed_types,
+    clippy::disallowed_macros,
+    clippy::disallowed_methods,
+    reason = "an entry, its receipts and the file of an export are JSON in the store (job 12)"
+)]
 mod tests;
 
 use super::refusal::Cause;

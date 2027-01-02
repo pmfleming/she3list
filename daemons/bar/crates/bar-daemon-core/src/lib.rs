@@ -27,6 +27,10 @@ use bar_location_api as location_place;
 mod media;
 mod model;
 mod osd_hardware;
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the files of the policies and settings, which only these daemons read, are JSON until they are in the store (job 12)"
+)]
 mod paths;
 mod power;
 mod presentation;
@@ -38,6 +42,10 @@ mod state;
 mod stream;
 mod theme;
 mod time;
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the location service on the system bus and its public file say everything as JSON"
+)]
 mod timezone;
 mod timezone_regions;
 mod updates;

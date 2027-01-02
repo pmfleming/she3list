@@ -87,7 +87,6 @@ pub(crate) fn battery(state: &mut crate::model::BatteryState) {
 #[cfg(test)]
 mod tests {
     use super::{battery, estimate, measurement, number, utc_offset};
-    use serde_json::json;
     #[test]
     fn battery_units_keep_unknown_and_valid_zero_distinct() {
         use crate::model::{BatteryDeviceState, BatteryState};
@@ -104,11 +103,20 @@ mod tests {
             ..Default::default()
         };
         battery(&mut state);
-        assert_eq!(json!(state.display)["percentage"], "42%");
-        assert_eq!(json!(state.display)["power"], "0.0 W");
-        assert_eq!(json!(state.devices[0].display)["energy_now"], "0.0 Wh");
-        assert_eq!(json!(state.devices[0].display)["energy_full"], "50.3 Wh");
-        assert_eq!(json!(state.devices[0].display)["energy_design"], "Unknown");
+        assert_eq!(state.display.as_ref().unwrap().percentage, "42%");
+        assert_eq!(state.display.as_ref().unwrap().power, "0.0 W");
+        assert_eq!(
+            state.devices[0].display.as_ref().unwrap().energy_now,
+            "0.0 Wh"
+        );
+        assert_eq!(
+            state.devices[0].display.as_ref().unwrap().energy_full,
+            "50.3 Wh"
+        );
+        assert_eq!(
+            state.devices[0].display.as_ref().unwrap().energy_design,
+            "Unknown"
+        );
         for (available, power_available, watts) in [
             (false, true, 0.0),
             (true, false, 0.0),
@@ -120,9 +128,9 @@ mod tests {
             state.power_available = power_available;
             state.power_watts = watts;
             battery(&mut state);
-            assert_eq!(json!(state.display)["power"], "— W");
+            assert_eq!(state.display.as_ref().unwrap().power, "— W");
             assert_eq!(
-                json!(state.display)["percentage"],
+                state.display.as_ref().unwrap().percentage,
                 if available { "42%" } else { "Unavailable" }
             );
         }
@@ -144,9 +152,12 @@ mod tests {
             ..Default::default()
         };
         battery(&mut state);
-        assert_eq!(json!(state.display)["estimate"], "1h 1m");
-        assert_eq!(json!(state.display)["health"], "0%");
-        assert_eq!(json!(state.display)["cycles"], "0 cycles");
+        assert_eq!(
+            state.display.as_ref().unwrap().estimate.as_deref(),
+            Some("1h 1m")
+        );
+        assert_eq!(state.display.as_ref().unwrap().health, "0%");
+        assert_eq!(state.display.as_ref().unwrap().cycles, "0 cycles");
         for name in [
             "charging",
             "charge-paused",
@@ -161,19 +172,15 @@ mod tests {
             assert_eq!(state.state, name);
             assert!(state.warning && state.critical);
             assert_eq!(
-                json!(state.display)["estimate"],
-                if state.charging {
-                    json!("2m")
-                } else {
-                    serde_json::Value::Null
-                }
+                state.display.as_ref().unwrap().estimate.as_deref(),
+                state.charging.then_some("2m")
             );
         }
         state.available = false;
         battery(&mut state);
-        assert_eq!(json!(state.display)["estimate"], serde_json::Value::Null);
-        assert_eq!(json!(state.display)["health"], "—%");
-        assert_eq!(json!(state.display)["cycles"], "— cycles");
+        assert_eq!(state.display.as_ref().unwrap().estimate, None);
+        assert_eq!(state.display.as_ref().unwrap().health, "—%");
+        assert_eq!(state.display.as_ref().unwrap().cycles, "— cycles");
     }
     #[test]
     fn labels_preserve_estimate_rounding_and_fractional_offsets() {

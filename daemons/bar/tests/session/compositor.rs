@@ -2,6 +2,12 @@
 //! the refusals, and what becomes of a change when somebody goes away. The compositor and its
 //! screen are made up.
 #[path = "compositor/desktop.rs"]
+#[expect(
+    clippy::disallowed_types,
+    clippy::disallowed_macros,
+    clippy::disallowed_methods,
+    reason = "the answers of Hyprland are JSON"
+)]
 mod desktop;
 
 use std::{path::Path, process::Stdio, sync::atomic::Ordering};

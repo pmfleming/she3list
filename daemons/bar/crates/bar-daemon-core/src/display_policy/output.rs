@@ -81,6 +81,12 @@ pub(crate) struct Hardware {
 }
 
 #[cfg(test)]
+#[expect(
+    clippy::disallowed_types,
+    clippy::disallowed_macros,
+    clippy::disallowed_methods,
+    reason = "the answers of Hyprland are JSON"
+)]
 mod tests {
     use serde_json::json;
 

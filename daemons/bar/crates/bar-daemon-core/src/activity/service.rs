@@ -14,6 +14,10 @@ use tokio::sync::{Mutex, RwLock};
 use crate::{state::StateStore, time::unix_ms_i64 as unix_ms};
 
 #[path = "agenda_service.rs"]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "how much an entry takes is measured by its JSON in the store (job 12)"
+)]
 mod agenda_service;
 
 use super::{
@@ -944,6 +948,12 @@ fn clock_shifted(
 }
 
 #[cfg(test)]
+#[expect(
+    clippy::disallowed_types,
+    clippy::disallowed_macros,
+    clippy::disallowed_methods,
+    reason = "the file with the to-dos from before the store is JSON"
+)]
 mod tests {
     use tempfile::tempdir;
 
@@ -2110,8 +2120,8 @@ mod store_recovery_tests {
         assert_eq!(published(&service).await, unavailable(1));
         let activity = service.state.read(|s| s.activity.clone()).await;
         assert_eq!(
-            serde_json::to_value(&activity).unwrap()["location_catalog"]["status"],
-            CITIES_UNAVAILABLE
+            activity.location_catalog.unwrap().status.as_deref(),
+            Some(CITIES_UNAVAILABLE)
         );
         assert_eq!(activity.error, None, "the cause is not shown");
         // A reopen would succeed now: these show that none is tried within

@@ -32,6 +32,7 @@ use crate::{
 mod browser_identity;
 mod enrichment;
 mod source;
+#[expect(clippy::disallowed_methods, reason = "YouTube answers in JSON")]
 mod youtube;
 
 #[cfg(test)]

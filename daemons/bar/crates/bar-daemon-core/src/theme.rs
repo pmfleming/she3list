@@ -60,6 +60,10 @@ pub(crate) fn resolve(ThemeRequest { seed, dark }: ThemeRequest) -> ThemeRoles {
 }
 
 #[cfg(test)]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the library that the colours come from wrote its roles down as JSON"
+)]
 mod tests {
     use super::*;
     use serde::Deserialize;
