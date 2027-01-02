@@ -907,10 +907,14 @@ log is emptied.
   changes each, in turns, 1 January 2027). That differs by less than the rounds among themselves, half
   of which lie between 3,500 and 5,500 in a file for one namespace. On an SSD under load there
   were 40 to 260 changes a second, and no difference can be seen (`measure_small_changes` in `tests/writer.rs`).
-- The note of how the log ends ("An old log is known by what is in it") costs more than these looks: with it
-  there were 1,222 small changes a second in a file for one namespace, and 1,551 without it (RAM disk, busy
-  machine, tests without optimisation, medians of 20 rounds of 1,000 changes each, in turns, 2 January 2027).
-  That is about 0.17 ms for a change. On an SSD, where a change waits for the disk, no difference can be seen.
+- The note of how the log ends ("An old log is known by what is in it") takes about 25 µs of processor time for
+  a small change, which takes 290 µs without it (a file for one namespace, RAM disk, busy machine, tests without
+  optimisation, medians of 40 runs of 2,000 changes each, in turns, 2 January 2027). It was 40 µs while the store
+  asked the engine for the size of a page after every commit, which is a statement of its own; that is asked
+  once for each opening. So 2,754 changes a second were stored, and 2,363 before that. The version without the
+  note stored 2,708, which is no difference: half of the runs lie between 1,700 and 3,300. An earlier measurement
+  (1,222 with the note and 1,551 without) compared only such rates. On an SSD, where a change waits for the
+  disk, no difference can be seen: about 350 changes a second in each case, with 40 to 500 in single rounds.
 - Uncommitted pages stay in memory (`cache_spill=OFF`), so a transaction has a byte
   limit, 32 MiB by default.
 
