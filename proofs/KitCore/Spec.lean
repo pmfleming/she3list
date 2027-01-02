@@ -117,7 +117,7 @@ theorem contract_kit_draft_owner :
                 core.memory.Memory.value m' o' f' = core.memory.Memory.value m o' f' :=
   sorry
 
-/-- kit.draft.refused: When the panel was told to save an open edit of a field that does something, and opens the field again before it has answered, the edit goes on as it was: the value stays in the field and counts as typed if it did, and Esc gives the same as before. -/
+/-- kit.draft.refused: When the panel was told to save an open edit of a field that does something, and the next thing it does is to open the field again, the edit goes on as it was: the value stays in the field and counts as typed if it did, and Esc gives the same as before. -/
 theorem contract_kit_draft_refused :
     ∀ (e e1 e2 : core.engine.Engine) (d : core.engine.Edit) (k : Std.Usize) (f : core.field.Field)
           (v : core.field.Value), e.edit = some d → e.field = some k → e.view.fields.val[k.val]? = some f →
