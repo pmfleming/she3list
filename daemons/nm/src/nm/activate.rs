@@ -1,4 +1,5 @@
-use crate::model::{WepKeyType, WifiConnectTarget, WifiConnectTargetExt};
+use crate::auth::Credentials;
+use crate::model::{WifiConnectTarget, WifiConnectTargetExt};
 use anyhow::{Context, Result};
 use zbus::OwnedObjectPath;
 
@@ -21,8 +22,7 @@ impl Nm {
     pub(crate) fn activate_saved_wifi_connection_for(
         &self,
         target: &WifiConnectTarget,
-        password: Option<&str>,
-        wep_key_type: Option<WepKeyType>,
+        credentials: &Credentials,
     ) -> Result<Option<WifiActivation>> {
         if target.profile.remember == Some(false) {
             return Ok(None); // Never update a saved profile for a temporary join.
@@ -32,7 +32,7 @@ impl Nm {
         else {
             return Ok(None);
         };
-        self.prepare_saved_activation(&connection_path, target, password, wep_key_type)?;
+        self.prepare_saved_activation(&connection_path, target, credentials)?;
         let scope = self.activation_scope(
             &self.connection_settings(&connection_path)?,
             connection_path.as_str(),
@@ -63,10 +63,9 @@ impl Nm {
         &self,
         connection_path: &OwnedObjectPath,
         target: &WifiConnectTarget,
-        password: Option<&str>,
-        wep_key_type: Option<WepKeyType>,
+        credentials: &Credentials,
     ) -> Result<()> {
-        if password.is_some() || target.enterprise.is_some() {
+        if credentials.password.is_some() || target.enterprise.is_some() {
             let _transaction = self.begin_profile_transaction();
             let visible_ap = self
                 .visible_access_point_for(target)?
@@ -76,8 +75,7 @@ impl Nm {
                 &mut edit.settings,
                 target,
                 visible_ap.as_ref(),
-                password,
-                wep_key_type,
+                credentials,
             )?;
             apply_target_connection_metadata(&mut edit.settings, target, self.user())?;
             tracing::info!(ssid = %target.ssid, connection = %connection_path, "updating compatible saved profile before activation");
@@ -100,11 +98,10 @@ impl Nm {
     pub(crate) fn add_and_activate_wifi_connection_for(
         &self,
         target: &WifiConnectTarget,
-        password: Option<&str>,
-        wep_key_type: Option<WepKeyType>,
+        credentials: &Credentials,
     ) -> Result<Option<WifiActivation>> {
         if target.hidden {
-            return self.add_and_activate_hidden_wifi_connection(target, password, wep_key_type);
+            return self.add_and_activate_hidden_wifi_connection(target, credentials);
         }
 
         let Some((device, ap_path, ap)) = self.visible_access_point_for(target)? else {
@@ -122,7 +119,7 @@ impl Nm {
             "preparing D-Bus add-and-activate for visible Wi-Fi network"
         );
         let Some(mut settings) =
-            self.visible_activation_settings(&device, target, &ap, password, wep_key_type)?
+            self.visible_activation_settings(&device, target, &ap, credentials)?
         else {
             return Ok(None);
         };
@@ -136,20 +133,17 @@ impl Nm {
         device: &crate::model::WifiDevice,
         target: &WifiConnectTarget,
         ap: &crate::model::AccessPoint,
-        password: Option<&str>,
-        wep_key_type: Option<WepKeyType>,
+        credentials: &Credentials,
     ) -> Result<Option<ConnectionSettings>> {
         if (target.profile.remember == Some(false)
-            || password.is_some()
+            || credentials.password.is_some()
             || target.enterprise.is_some())
             && let Some(saved) = self.saved_wifi_connection_settings_for_ap_on_device(ap, device)?
         {
             tracing::info!(ssid = %target.ssid, "cloning compatible saved profile settings for password/credential-supplied activation");
-            return cloned_wifi_connection_settings(saved, target, ap, password, wep_key_type)
-                .map(Some);
+            return cloned_wifi_connection_settings(saved, target, ap, credentials).map(Some);
         }
-        let Some(mut settings) = visible_connection_settings(target, ap, password, wep_key_type)?
-        else {
+        let Some(mut settings) = visible_connection_settings(target, ap, credentials)? else {
             return Ok(None);
         };
         apply_target_profile_settings(&mut settings, target)?;
@@ -159,14 +153,13 @@ impl Nm {
     fn add_and_activate_hidden_wifi_connection(
         &self,
         target: &WifiConnectTarget,
-        password: Option<&str>,
-        wep_key_type: Option<WepKeyType>,
+        credentials: &Credentials,
     ) -> Result<Option<WifiActivation>> {
         let Some(device) = self.wifi_devices_for_target(target)?.into_iter().next() else {
             return Ok(None);
         };
         self.request_hidden_scan(&device, target.ssid_bytes().as_ref())?;
-        let mut settings = hidden_wifi_connection_settings(target, password, wep_key_type)?;
+        let mut settings = hidden_wifi_connection_settings(target, credentials)?;
         apply_target_connection_metadata(&mut settings, target, self.user())?;
         self.add_and_activate(target, settings, device.path, root_object_path()?)
             .map(Some)

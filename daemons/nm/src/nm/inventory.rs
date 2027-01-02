@@ -493,16 +493,18 @@ pub(super) fn active_connection_state_name(value: u32) -> ActiveState {
 #[test]
 fn the_words_for_the_numbers_of_networkmanager_are_the_frozen_ones() {
     use crate::test_support::same_codes;
-    same_codes("codes NetworkManagerState", network_state_name);
-    same_codes("codes DeviceState", device_state_name);
-    same_codes("codes ActiveState", active_connection_state_name);
-    same_codes("codes DeviceKind", device_type_name);
-    let kinds = nm_api::fixtures::FROZEN_WORDS
-        .lines()
-        .find_map(|line| line.strip_prefix("codes ConnectionKind\t"))
-        .unwrap();
-    let kinds: Vec<(String, ConnectionKind)> = serde_json::from_str(kinds).unwrap();
-    for (name, kind) in kinds {
-        assert_eq!(connection_type_name(&name), kind, "{name}");
+    same_codes("codes NetworkManagerState", |it| {
+        network_state_name(it).to_string()
+    });
+    same_codes("codes DeviceState", |it| device_state_name(it).to_string());
+    same_codes("codes ActiveState", |it| {
+        active_connection_state_name(it).to_string()
+    });
+    same_codes("codes DeviceKind", |it| device_type_name(it).to_string());
+    let mut kinds = 0;
+    for (name, kind) in crate::test_support::known_words("codes ConnectionKind") {
+        assert_eq!(connection_type_name(name).as_str(), kind, "{name}");
+        kinds += 1;
     }
+    assert!(kinds > 10);
 }

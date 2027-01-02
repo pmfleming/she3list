@@ -23,7 +23,7 @@ fn verifier_enforces_credential_budget_even_when_lookup_worker_is_blocked() {
     );
     let _request = guard.state.track_credentials();
     let report = ErrorReport::from_error(&guard.state.error().unwrap(), ErrorOperation::Connect);
-    assert_eq!(report.details["credential_outcome"], "expired");
+    assert_eq!(report.detail("credential_outcome"), Some("expired"));
     assert!(Instant::now() < guard.state.deadline);
 }
 
@@ -55,7 +55,8 @@ fn replacement_cancels_only_same_owner_and_profile_and_old_drop_cannot_remove_ne
     assert!(find("replace-owner", &settings, "/assigned/profile").is_none());
     // The first credential outcome must survive any later stop signal.
     assert_eq!(
-        ErrorReport::from_error(&old_state.error().unwrap(), ErrorOperation::Connect).details["credential_outcome"],
-        CredentialStop::Cancelled.name()
+        ErrorReport::from_error(&old_state.error().unwrap(), ErrorOperation::Connect)
+            .detail("credential_outcome"),
+        Some(CredentialStop::Cancelled.name())
     );
 }

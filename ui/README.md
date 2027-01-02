@@ -446,8 +446,8 @@ What to know about the engine before you begin:
   low screen; what the hand reports has to be measured against the size it was drawn for.
 - In the narrow list the letter of a command of the page first opens the page and names
   the command. Only the second press does it.
-- Escape and Tab in an open field both end it with `Discarded`. A panel cannot tell them
-  apart. After an edit the marker stays on the field, whichever way it ended.
+- Tab in an open field saves it, as Enter does. A field that `acts` is saved by Tab only if it
+  says so (`Field::tab_keeps`); otherwise it ends with `Discarded`, as after Escape.
 - Settings that are left with an arrow or the pointer say nothing. What they had open has to
   be closed when another drawing is shown (`Effect::IsShown`).
 - An edit that waits behind the settings is dropped without a word when a row or the

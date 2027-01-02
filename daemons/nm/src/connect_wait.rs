@@ -325,9 +325,10 @@ fn activation_error(
         .with_detail("ssid", target.ssid.to_string())
         .with_detail("device_iface", status.iface.clone())
         .with_detail("device_state", status.device_state)
-        .with_detail("reason", typed_reason.name)
-        .with_detail("reason_category", serde_json::json!(typed_reason.category))
-        .with_detail("reason_code", typed_reason.code);
+        .with_detail("reason", &typed_reason.name)
+        .with_detail("reason_category", typed_reason.category.as_str())
+        .with_detail("reason_code", typed_reason.code)
+        .with_reason(typed_reason);
     if let Some(state) = status.active_connection_state {
         error = error.with_detail("active_connection_state", state);
     }
@@ -444,7 +445,7 @@ mod tests {
         }
     }
     fn report(error: &anyhow::Error) -> ErrorReport {
-        ErrorReport::from_error(error, ErrorOperation::Unknown)
+        ErrorReport::from_error(error, ErrorOperation::Initialize)
     }
 
     #[test]
@@ -486,7 +487,7 @@ mod tests {
         assert_eq!(wait.next_wake(deadline, now + GRACE * 2), Duration::ZERO);
         let error = observe(&mut wait, 0, now + GRACE).unwrap_err();
         assert_eq!(report(&error).code, ErrorCode::DhcpFailed);
-        assert_eq!(report(&error).details["reason_code"], 5);
+        assert_eq!(report(&error).detail("reason_code"), Some("5"));
     }
 
     #[test]

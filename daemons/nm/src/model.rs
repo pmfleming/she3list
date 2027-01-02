@@ -8,6 +8,8 @@ use zbus::OwnedObjectPath;
 
 pub(crate) use nm_api::model::*;
 
+use crate::error::{DomainError, ErrorOperation, Rule, field_name};
+
 pub(crate) use crate::qr::wifi_qr_payload;
 
 mod ext;
@@ -89,6 +91,8 @@ pub(crate) fn example_access_point() -> AccessPoint {
         ..Default::default()
     }
 }
+
+pub(crate) const SSID_LENGTH: Rule = Rule::Length { least: 1, most: 32 };
 
 pub(crate) fn validate_ssid_bytes(ssid_bytes: &[u8]) -> Result<()> {
     if ssid_bytes.is_empty() || ssid_bytes.len() > 32 {
@@ -435,9 +439,17 @@ fn security_class_key(class: SecurityClass) -> &'static str {
     }
 }
 
-pub(crate) fn ssid_for_network_key(key: &str) -> Result<Ssid> {
-    // The suffix was added without changing protocol v1. Accept old SSID-only
-    // keys so queued calls and older frontends remain compatible.
+/// The network that `key` names. `operation` is for the refusal of a key that names none.
+pub(crate) fn ssid_for_network_key(operation: ErrorOperation, key: &str) -> Result<Ssid> {
+    ssid_in_key(key).map_err(|error| {
+        DomainError::validation(operation, field_name!("key"), Rule::Form, &error)
+            .with_cause(error)
+            .into()
+    })
+}
+
+fn ssid_in_key(key: &str) -> Result<Ssid> {
+    // What follows the SSID tells apart networks of one name. A key without it is good.
     let encoded = key
         .strip_prefix("ssid-hex:")
         .and_then(|value| value.split('|').next())
@@ -490,10 +502,11 @@ pub(crate) fn connect_target_for_network_access_point(
 }
 
 pub(crate) fn connect_target_for_network_key(
+    operation: ErrorOperation,
     key: &str,
     enterprise_identity: Option<String>,
 ) -> Result<WifiConnectTarget> {
-    let mut target = connect_target_for_ssid(ssid_for_network_key(key)?);
+    let mut target = connect_target_for_ssid(ssid_for_network_key(operation, key)?);
     if let Some(identity) = enterprise_identity {
         target.enterprise = Some(default_enterprise_auth(identity));
     }
@@ -627,7 +640,7 @@ fn enterprise_optional_fields() -> Vec<String> {
         "enterprise.domain_suffix_match",
         "enterprise.client_cert",
         "enterprise.private_key",
-        "enterprise.private_key_password",
+        "private_key_password",
     ]
     .map(str::to_string)
     .to_vec()

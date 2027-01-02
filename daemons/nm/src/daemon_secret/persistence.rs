@@ -1,5 +1,5 @@
 //! Dispatch the D-Bus response before starting bounded, serialized durable writes.
-use super::{DaemonRuntime, SECRET_TIMEOUT, SecretPersistenceOutcome};
+use super::{PendingSecretRequest, SECRET_TIMEOUT, SecretPersistenceOutcome};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
@@ -63,34 +63,29 @@ pub(super) async fn writer_guard_for_test() -> tokio::sync::MutexGuard<'static, 
 
 pub(super) fn after_reply<T>(
     response: T,
-    runtime: Weak<DaemonRuntime>,
-    request_id: String,
-    profile_path: String,
-    owner: Option<String>,
-    delivered: bool,
+    request: Arc<PendingSecretRequest>,
     save: Option<Save>,
 ) -> ResponseDispatchNotifier<T> {
     // Register before reply dispatch so deletion can invalidate even a save
     // whose response has not been sent yet. A save always carries its ticket.
-    let save = save.map(|save| (ticket(&profile_path), save));
+    let save = save.map(|save| (ticket(&request.connection_path), save));
     let (response, dispatched) = ResponseDispatchNotifier::new(response);
     tokio::spawn(async move {
         dispatched.await;
+        let owner = request.nm_owner.clone();
         if super::ensure_secret_owner(owner.as_deref()).is_err() {
+            request.close();
             return;
         }
-        if delivered {
-            super::emit_secret_event(
-                &runtime,
-                &request_id,
-                nm_api::events::SecretEvent::Delivered {},
-            );
-        }
+        request.open.store(false, Ordering::Release);
+        super::emit_secret_event(nm_api::events::SecretEvent::Delivered {
+            request_id: request.id.clone(),
+        });
         let Some((cancelled, save)) = save else {
             return;
         };
         let outcome = persist(owner, cancelled, save).await;
-        super::emit_secret_persistence(&runtime, &request_id, &profile_path, outcome);
+        super::emit_secret_persistence(&request.id, &request.connection_path, outcome);
     });
     response
 }
@@ -106,13 +101,10 @@ fn queued_saves_cannot_resurrect_deleted_secrets_and_capacity_is_bounded() -> an
         || {
             tokio::runtime::Handle::current().block_on(async {
                 let (ran, finished) = tokio::sync::oneshot::channel();
+                let path = "/undispatched".try_into().unwrap();
                 let response = after_reply(
                     (),
-                    Weak::new(),
-                    "undispatched".into(),
-                    "/undispatched".into(),
-                    None,
-                    false,
+                    Arc::new(PendingSecretRequest::new(path, "vpn", Vec::new(), 0)),
                     Some(Box::new(move |_| {
                         let _ = ran.send(());
                         SecretPersistenceOutcome::Stored

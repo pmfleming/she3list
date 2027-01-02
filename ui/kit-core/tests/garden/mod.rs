@@ -179,12 +179,13 @@ impl Garden {
             why: None,
             wait: None,
             acts: false,
+            tab_keeps: false,
             view_only: false,
             secret: false,
             first: false,
             tells: false,
             looks: false,
-            marked_wrong: false,
+            invalid: false,
             mixed: false,
             saving: false,
             waits: false,
@@ -285,7 +286,7 @@ impl Garden {
             min: 0,
             max: 100,
             gap: 5,
-            held: Mark::Upper,
+            editing: End::Upper,
             stops: stops(&[(0, 0), (100, 100)]),
         };
         let mut span = self.field("span", two, pair);
@@ -293,7 +294,7 @@ impl Garden {
         all.push(span);
         let address = Control::Address {
             parts: [Some(192), Some(0), Some(2), Some(7), Some(24)],
-            held: 0,
+            editing: 0,
             moved_on: false,
         };
         all.push(self.field("addr", two, address));
@@ -348,7 +349,7 @@ impl Garden {
                 name,
                 words: words.iter().map(|w| letters(w)).collect(),
                 kinds: vec![KindId(kind)],
-                quiet: false,
+                away: false,
                 helper: false,
                 allowed: !(self.hide && ROWS[i] == "soil"),
                 leads_to: Some(self.home()),
@@ -464,7 +465,7 @@ impl Garden {
             if name == "solo" {
                 let own = Control::Own {
                     value: letters(&self.curve.to_string()),
-                    held: 0,
+                    editing: 0,
                     up_down: true,
                     left_right: true,
                     said: Some(self.label("The curve")),
@@ -631,7 +632,7 @@ impl Garden {
             name: self.label(&said),
             key,
             asleep: why.map(|w| self.label(w)),
-            marked: false,
+            tells: false,
             leads_to: None,
         }
     }
@@ -707,7 +708,7 @@ impl Host for Garden {
             Effect::OwnKey { field, key, .. } => {
                 let step = match key {
                     Key::Up => 1,
-                    Key::Left => return vec![Act::KeyUsed, Act::Hold(*field, 3)],
+                    Key::Left => return vec![Act::KeyUsed, Act::EditPart(*field, 3)],
                     _ => return vec![],
                 };
                 self.curve += step;

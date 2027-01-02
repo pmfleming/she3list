@@ -4,7 +4,8 @@ use crate::test_support::{bus::TestBus, workflows::isolated};
 use crate::variant::value_map;
 use crate::variant::{ConnectionSettings, owned_value};
 use anyhow::Result;
-use std::collections::HashMap;
+use shelllist_daemon_core::socket::Secret;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Mutex;
 use std::sync::{
     Arc,
@@ -222,9 +223,9 @@ fn confirmation_fences_lifecycle_permissions_concurrency_and_multisecret_policy(
                         let save = prepare(
                             &request,
                             &public,
-                            HashMap::from([
-                                ("password".into(), "synthetic-password".into()),
-                                ("pin".into(), "synthetic-otp".into()),
+                            BTreeMap::from([
+                                ("password".into(), Secret::new("synthetic-password".into())),
+                                ("pin".into(), Secret::new("synthetic-otp".into())),
                             ]),
                         );
                         {

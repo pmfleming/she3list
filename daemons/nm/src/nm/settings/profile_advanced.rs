@@ -12,7 +12,7 @@ use std::collections::{BTreeMap, HashMap};
 use anyhow::Result;
 use zbus::{DynamicType, OwnedVariant, Variant};
 
-use crate::error::{DomainError, ErrorOperation};
+use crate::error::{DomainError, ErrorOperation, Rule, field_name};
 use crate::variant::{
     ConnectionSettings, insert_optional_value, insert_optional_values, owned_value, setting,
     setting_strings as strings, setting_text,
@@ -178,9 +178,12 @@ fn validate_wireless_update(update: &WifiProfileAdvancedUpdate) -> Result<()> {
     }
     Err(DomainError::validation(
         ErrorOperation::ProfileOperation,
+        field_name!("settings.advanced.channel"),
+        Rule::Against {
+            other: field_name!("settings.advanced.band"),
+        },
         "channel does not belong to the selected band",
     )
-    .with_detail("field", "advanced.channel")
     .into())
 }
 
@@ -244,9 +247,10 @@ fn apply_ip_fields(
         if !(-1..=2).contains(&privacy) {
             return Err(DomainError::validation(
                 ErrorOperation::ProfileOperation,
+                field_name!("settings.advanced.ipv6_privacy"),
+                Rule::Range { least: -1, most: 2 },
                 "ipv6_privacy must be -1, 0, 1, or 2",
             )
-            .with_detail("field", "advanced.ipv6_privacy")
             .into());
         }
         insert_optional_value(ipv6, "ip6-privacy", Some(privacy))?;
@@ -343,9 +347,10 @@ fn validate_mode(mode: &str) -> Result<()> {
     // Ad-hoc is deliberately excluded: it has no modern secure ciphersuite.
     Err(DomainError::validation(
         ErrorOperation::ProfileOperation,
+        field_name!("settings.advanced.mode"),
+        Rule::Form,
         "Wi-Fi mode must be infrastructure, ap, or mesh",
     )
-    .with_detail("field", "advanced.mode")
     .with_detail("value", mode)
     .into())
 }
@@ -361,9 +366,10 @@ fn validate_eap_methods(eap: Option<&[String]>) -> Result<()> {
     {
         return Err(DomainError::validation(
             ErrorOperation::ProfileOperation,
+            field_name!("settings.advanced.enterprise.eap"),
+            Rule::Form,
             "unsupported 802.1X EAP method",
         )
-        .with_detail("field", "advanced.enterprise.eap")
         .with_detail("value", unsupported.as_str())
         .into());
     }
@@ -420,7 +426,6 @@ mod tests {
     use crate::error::{ErrorCode, ErrorOperation, ErrorReport};
     use crate::model::{ProfileEnterpriseUpdate, WifiBand, WifiBandExt, WifiProfileAdvancedUpdate};
     use crate::variant::{ConnectionSettings, owned_value, setting, value_map};
-    use serde_json::json;
 
     fn settings() -> ConnectionSettings {
         ConnectionSettings::from([(
@@ -432,23 +437,41 @@ mod tests {
             .unwrap(),
         )])
     }
+    fn login(change: impl FnOnce(&mut ProfileEnterpriseUpdate)) -> WifiProfileAdvancedUpdate {
+        let mut enterprise = ProfileEnterpriseUpdate::default();
+        change(&mut enterprise);
+        WifiProfileAdvancedUpdate {
+            enterprise: Some(enterprise),
+            ..Default::default()
+        }
+    }
+
     #[test]
     fn security_policy_rejects_unsafe_modes_eap_and_ca_settings_and_allows_explicit_repair() {
         assert!(validate_mode("infrastructure").is_ok());
         assert!(validate_mode("ap").is_ok());
         assert!(validate_mode("adhoc").is_err());
         for update in [
-            json!({"enterprise": {"eap": ["tls", "not-a-method"]}}),
-            json!({"enterprise": {"ca_cert": "/etc/ssl/ca.pem"}}),
-            json!({"enterprise": {"phase1_peaplabel": "2"}}),
-            json!({"mode": "adhoc"}),
-            json!({"ipv6_privacy": 3}),
-            json!({"band": "2.4", "channel": 36}),
+            login(|it| it.eap = Some(vec!["tls".into(), "not-a-method".into()])),
+            login(|it| it.ca_cert = Some("/etc/ssl/ca.pem".into())),
+            login(|it| it.phase1_peaplabel = Some("2".into())),
+            WifiProfileAdvancedUpdate {
+                mode: Some("adhoc".into()),
+                ..Default::default()
+            },
+            WifiProfileAdvancedUpdate {
+                ipv6_privacy: Some(3),
+                ..Default::default()
+            },
+            WifiProfileAdvancedUpdate {
+                band: Some(WifiBand::Ghz2_4),
+                channel: Some(36),
+                ..Default::default()
+            },
         ] {
-            let update = serde_json::from_value(update).unwrap();
             let error = apply_advanced(&mut settings(), &update).unwrap_err();
             assert_eq!(
-                ErrorReport::from_error(&error, ErrorOperation::Unknown).code,
+                ErrorReport::from_error(&error, ErrorOperation::Initialize).code,
                 ErrorCode::ValidationError
             );
         }
@@ -456,19 +479,20 @@ mod tests {
         for (label, expected) in [(Some("0"), Some("0")), (None, Some("0")), (Some(""), None)] {
             apply_advanced(
                 &mut peap,
-                &WifiProfileAdvancedUpdate {
-                    enterprise: Some(ProfileEnterpriseUpdate {
-                        phase1_peaplabel: label.map(str::to_owned),
-                        ..Default::default()
-                    }),
-                    ..Default::default()
-                },
+                &login(|it| it.phase1_peaplabel = label.map(str::to_owned)),
             )
             .unwrap();
             let enterprise = super::read_enterprise(&peap).unwrap();
             assert_eq!(enterprise.phase1_peaplabel.as_deref(), expected);
         }
-        for (nm_key, api_key) in [("ca-path", "ca_path"), ("phase2-ca-path", "phase2_ca_path")] {
+        type Clear = fn(&mut ProfileEnterpriseUpdate);
+        let keys: [(_, Clear); 2] = [
+            ("ca-path", |it| it.ca_path = Some(String::new())),
+            ("phase2-ca-path", |it| {
+                it.phase2_ca_path = Some(String::new())
+            }),
+        ];
+        for (nm_key, clear) in keys {
             let mut original = settings();
             original.insert(
                 "802-1x".into(),
@@ -482,9 +506,11 @@ mod tests {
             };
             let mut changed = original.clone();
             let error = apply_advanced(&mut changed, &private).unwrap_err();
-            let report = ErrorReport::from_error(&error, ErrorOperation::Unknown);
+            let report = ErrorReport::from_error(&error, ErrorOperation::Initialize);
             assert_eq!(report.code, ErrorCode::ValidationError);
-            assert_eq!(report.details["field"], format!("802-1x.{nm_key}"));
+            let field = nm_key.replace('-', "_");
+            let field = format!("settings.advanced.enterprise.{field}");
+            assert_eq!(report.field(), Some(field.as_str()));
 
             // Turning on system CA trust alone is not a portable directory
             // override: NM can be built with a CA bundle instead of a directory.
@@ -503,11 +529,13 @@ mod tests {
                 "activation validates effective saved privacy too"
             );
 
-            let update: WifiProfileAdvancedUpdate = serde_json::from_value(serde_json::json!({
-                "permissions": permissions,
-                "enterprise": { (api_key): "", "system_ca_certs": true }
-            }))
-            .unwrap();
+            let update = WifiProfileAdvancedUpdate {
+                permissions: Some(permissions),
+                ..login(|it| {
+                    clear(it);
+                    it.system_ca_certs = Some(true);
+                })
+            };
             apply_advanced(&mut original, &update).unwrap();
             let enterprise = super::read_enterprise(&original).unwrap();
             assert!(enterprise.ca_path.is_none() && enterprise.phase2_ca_path.is_none());
@@ -520,21 +548,25 @@ mod tests {
         let mut settings = settings();
         let version = profile_version(&settings);
         assert!(check_expected_version(&settings, Some(&version)).is_ok());
-        let update = serde_json::from_value(json!({
-            "autoconnect_priority": 30, "casting_enabled": true,
-            "permissions": ["user:alice:"], "firewall_zone": "home",
-            "bssid": "00:11:22:33:44:55", "mtu": 1400,
-            "band": "5", "channel": 36, "ipv6_privacy": 2, "ipv4_may_fail": false
-        }))
-        .unwrap();
+        let update = WifiProfileAdvancedUpdate {
+            autoconnect_priority: Some(30),
+            casting_enabled: Some(true),
+            permissions: Some(vec!["user:alice:".into()]),
+            firewall_zone: Some("home".into()),
+            bssid: Some("00:11:22:33:44:55".into()),
+            mtu: Some(1400),
+            band: Some(WifiBand::Ghz5),
+            channel: Some(36),
+            ipv6_privacy: Some(2),
+            ipv4_may_fail: Some(false),
+            ..Default::default()
+        };
         apply_advanced(&mut settings, &update).expect("advanced update");
         let conflict = check_expected_version(&settings, Some(&version)).unwrap_err();
-        let report = ErrorReport::from_error(&conflict, ErrorOperation::Unknown);
+        let report = ErrorReport::from_error(&conflict, ErrorOperation::Initialize);
         assert_eq!(report.code, ErrorCode::Conflict);
-        assert_eq!(
-            report.details["current_version"],
-            profile_version(&settings)
-        );
+        let current = profile_version(&settings);
+        assert_eq!(report.detail("current_version"), Some(current.as_str()));
 
         let connection = &settings["connection"];
         assert_eq!(setting::<i32>(connection, "autoconnect-priority"), Some(30));
@@ -565,11 +597,15 @@ mod tests {
         );
         for (band, channel) in [(WifiBand::Ghz5, Some(0)), (WifiBand::Auto, None)] {
             apply_advanced(&mut settings, &update).unwrap();
-            let update = serde_json::from_value(json!({
-                "bssid": "", "firewall_zone": "", "permissions": [], "band": band, "channel": channel
-            }))
-            .unwrap();
-            apply_advanced(&mut settings, &update).expect("clearing update");
+            let clearing = WifiProfileAdvancedUpdate {
+                bssid: Some(String::new()),
+                firewall_zone: Some(String::new()),
+                permissions: Some(Vec::new()),
+                band: Some(band),
+                channel,
+                ..Default::default()
+            };
+            apply_advanced(&mut settings, &clearing).expect("clearing update");
             let wireless = &settings["802-11-wireless"];
             assert_eq!(super::text(wireless, "band").as_deref(), band.nm_value());
             assert!(!wireless.contains_key("bssid"));

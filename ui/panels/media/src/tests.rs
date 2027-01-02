@@ -19,9 +19,10 @@ use gpui::{
 };
 use kit::picture::Picture;
 use kit_core::core::engine::Focus;
-use kit_core::core::ids::TabId;
+use kit_core::core::field::Value;
+use kit_core::core::ids::{FieldId, TabId};
 use kit_core::desk::words::{sentence, string};
-use media_core::seam::{Ask, Buttons, News, Want};
+use media_core::seam::{Ask, Buttons, News, Rules, Want};
 use media_core::show::OnBar;
 
 #[path = "../../../kit/tests/tree/mod.rs"]
@@ -361,7 +362,7 @@ fn a_place_is_chosen_with_keys_from_the_narrow_list() {
     desk.keys("escape");
     assert_eq!(desk.aim(), None);
     assert_eq!((desk.is_folded(), desk.focus()), (true, Focus::List));
-    assert_eq!(desk.asked(), [], "only Enter goes there");
+    assert_eq!(desk.asked(), [], "Escape goes nowhere");
 
     desk.keys("alt-t 2 0 0 enter");
     let (to, by) = (120_000, Some(49));
@@ -517,6 +518,137 @@ fn hidden_short_sounds_are_still_found() {
     desk.keys("z z");
     assert_eq!(desk.look(|it| it.engine().state()), NOTHING);
     assert_eq!(desk.says(), "Nothing found");
+}
+
+/// The field with the marker, and whether it is open.
+fn marked(desk: &Desk) -> (Option<FieldId>, bool) {
+    desk.look(|it| (it.engine().field_id(), it.engine().edit().is_some()))
+}
+
+/// `media.jump.enter`: Tab and Shift Tab go to the chosen place, as Enter does. The line of time
+/// is the only field of its tab, so the marker comes round to it.
+#[test]
+fn tab_goes_to_the_chosen_place() {
+    for key in ["enter", "tab", "shift-tab"] {
+        let mut desk = Desk::open(&[]);
+        desk.keys("right tab enter 2 0 0").keys(key);
+        let (to, by) = (120_000, Some(49));
+        assert_eq!(desk.asked(), [Want::Go { to, by }], "{key}");
+        assert_eq!(desk.says(), "Going to 2:00", "{key}");
+        assert_eq!((desk.aim(), marked(&desk)), (None, (Some(PLACE), false)));
+        desk.wait(1000);
+        assert_eq!(desk.says(), format!("{REED} at 2:00"), "{key}");
+        // After Alt T all of them lead back to what was seen before.
+        let mut desk = Desk::open(&[]);
+        desk.keys("alt-t 2 0 0").keys(key);
+        assert_eq!(desk.asked(), [Want::Go { to, by }], "{key}");
+        assert_eq!((desk.is_folded(), desk.focus()), (true, Focus::List));
+    }
+}
+
+/// Tab past what nobody has changed asks for nothing.
+#[test]
+fn tab_past_what_nobody_has_changed_asks_for_nothing() {
+    for (way, field) in [
+        ("right tab", PLACE),
+        ("right f7 tab tab", BUTTONS),
+        ("alt-enter tab tab tab", SHORT),
+    ] {
+        for key in ["tab", "shift-tab"] {
+            let mut desk = Desk::open(&[]);
+            desk.keys(way).keys("enter");
+            assert_eq!(marked(&desk), (Some(field), true), "{way}");
+            desk.keys(key);
+            assert_eq!(desk.asked(), [], "{field:?}, {key}");
+            assert_ne!(marked(&desk), (Some(field), true), "{field:?}, {key}");
+        }
+    }
+}
+
+/// Tab and Shift Tab keep what was set, as Enter does, and go on. Only Escape puts the old
+/// value back.
+#[test]
+fn tab_keeps_what_was_set_and_goes_on() {
+    let rules = crate::pretend::RULES;
+    let short = Want::Rules(Rules {
+        short_s: 25,
+        ..rules
+    });
+    let buttons = Want::Buttons(Buttons::Tracks);
+    for (way, set, field, want) in [
+        ("right f7 tab tab", "right", BUTTONS, buttons),
+        ("alt-enter tab tab tab", "2 5", SHORT, short),
+    ] {
+        let left = |key: &str| {
+            let mut desk = Desk::open(&[]);
+            desk.keys(way).keys("enter").keys(set).keys(key);
+            (desk.asked(), marked(&desk))
+        };
+        assert_eq!(left("enter"), (vec![want], (Some(field), false)));
+        for key in ["tab", "shift-tab"] {
+            let (asked, (at, _)) = left(key);
+            assert_eq!(asked, [want], "{field:?}, {key}");
+            assert_ne!(at, Some(field), "{field:?}, {key}");
+        }
+        assert_eq!(left("escape"), (vec![], (Some(field), false)));
+    }
+}
+
+/// What a field shows.
+fn shown(desk: &Desk, field: FieldId) -> Value {
+    desk.look(|it| {
+        let view = it.engine().view();
+        view.fields[view.any_field(field).unwrap()].control.value()
+    })
+}
+
+/// What may not be asked for now stays in the hand, after Tab as after Enter, and can be asked
+/// for when that is over. Escape gives what held before.
+#[test]
+fn what_cannot_be_asked_for_now_stays_in_the_hand() {
+    for (way, set, field) in [
+        ("right f7 tab tab", "right", BUTTONS),
+        ("alt-enter tab tab tab", "2 5", SHORT),
+    ] {
+        for key in ["enter", "tab", "shift-tab"] {
+            let mut desk = Desk::open(&[]);
+            desk.keys(way);
+            let held = shown(&desk, field);
+            desk.keys("enter").keys(set).keys("alt-a");
+            assert_eq!(desk.asked().len(), 1, "something is under way");
+            let wanted = shown(&desk, field);
+            assert_ne!(wanted, held);
+            desk.keys(key);
+            assert_eq!((desk.asked(), marked(&desk)), (vec![], (Some(field), true)));
+            assert_eq!(shown(&desk, field), wanted, "{field:?}, {key}");
+            desk.keys(key).keys("escape");
+            assert_eq!(shown(&desk, field), held, "{field:?}, {key}");
+            desk.keys("enter").keys(set).wait(1000).keys(key);
+            assert_eq!(desk.asked().len(), 1, "{field:?}, {key}");
+        }
+    }
+}
+
+/// A place is asked for after what is under way. Only a pause that waits already is more
+/// important: then the place stays in the hand, and can be asked for later.
+#[test]
+fn a_place_that_cannot_be_asked_for_now_stays_in_the_hand() {
+    for key in ["enter", "tab", "shift-tab"] {
+        let mut desk = Desk::open(&[]);
+        desk.keys("right tab enter 2 0 0 alt-p alt-x");
+        assert_eq!(desk.asked(), [Want::Play]);
+        desk.keys(key);
+        assert_eq!(desk.says(), format!("Wait: starting {REED}"), "{key}");
+        assert_eq!(
+            (desk.aim(), marked(&desk)),
+            (Some(120), (Some(PLACE), true))
+        );
+        desk.wait(2000);
+        assert_eq!(desk.asked(), [Want::Pause]);
+        desk.keys(key);
+        assert!(matches!(desk.asked()[..], [Want::Go { to: 120_000, .. }]));
+        assert_eq!(desk.aim(), None);
+    }
 }
 
 #[test]

@@ -10,7 +10,9 @@ use zbus::OwnedObjectPath;
 
 use super::{ACTIVE_CONNECTION_IFACE, ConnectionSettings, DEVICE_IFACE, Nm};
 use crate::connect_wait::wait_for_active_target;
-use crate::error::{DomainError, ErrorOperation, cancellation_requested, check_cancellation};
+use crate::error::{
+    DomainError, ErrorOperation, Problem, cancellation_requested, check_cancellation,
+};
 use crate::variant::value_string;
 
 struct BandChange {
@@ -175,7 +177,7 @@ impl Nm {
             .with_context(|| format!("reactivate {} after Wi-Fi band selection", before.ssid))?;
 
         let key = format!("ssid-hex:{}", ssid_hex(ssid_bytes));
-        let mut target = connect_target_for_network_key(&key, None)?;
+        let mut target = connect_target_for_network_key(ErrorOperation::BandOperation, &key, None)?;
         target.ifname = Some(InterfaceName::parse(device.iface.clone())?);
         target.device_path = Some(NmObjectPath::parse(device.path.to_string())?);
         wait_for_active_target(self, &target, cancellation)?;
@@ -191,14 +193,8 @@ impl Nm {
                     status.ssid
                 ),
             )
-            .with_detail(
-                "requested",
-                serde_json::to_value(requested).unwrap_or_default(),
-            )
-            .with_detail(
-                "current",
-                serde_json::to_value(status.current).unwrap_or_default(),
-            )
+            .with_detail("requested", format!("{requested:?}"))
+            .with_detail("current", format!("{:?}", status.current))
             .into());
         }
         Ok(())
@@ -329,19 +325,15 @@ fn validate_requested_band(before: &WifiBandStatus, requested: WifiBand) -> Resu
     if requested == WifiBand::Auto || before.available.contains(&requested) {
         return Ok(());
     }
-    Err(DomainError::validation(
+    Err(DomainError::impossible(
         ErrorOperation::BandOperation,
+        Problem::NoSuchBand {
+            requested,
+            available: before.available.clone(),
+        },
         format!("requested Wi-Fi band is not available for {}", before.ssid),
     )
-    .with_detail("path", before.path.clone())
-    .with_detail(
-        "requested",
-        serde_json::to_value(requested).unwrap_or_default(),
-    )
-    .with_detail(
-        "available",
-        serde_json::to_value(&before.available).unwrap_or_default(),
-    )
+    .with_detail("path", &before.path)
     .into())
 }
 

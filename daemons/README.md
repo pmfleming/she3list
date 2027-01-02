@@ -106,9 +106,10 @@ RestartMaxDelaySec=30
 ```
 
 The last two need systemd 254. A service that is stopped, or that ends without an error, stays
-down until it is started, or called over D-Bus if it has a file for that. `app-daemon` has none: only
-the session starts it. Somebody who calls or starts a service while it waits does
-not wait with it: systemd starts it at once.
+down until it is started, or called over D-Bus if it has a file for that. `app-daemon`,
+`nm-daemon` and the daemons of the bar have none, apart from `notification-daemon`: only the session
+starts them. Somebody who calls or starts a service while it waits does not wait with it: systemd
+starts it at once.
 
 systemd counts the restarts until the service is stopped, started by hand after a stop, or
 `systemctl --user reset-failed` is used. A long healthy run does not set the count back: after

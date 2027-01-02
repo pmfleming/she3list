@@ -504,6 +504,8 @@ struct Words {
     elsewhere: BTreeSet<String>,
     /// Fields that are a `bool` with a word of their own: `RowData::live`.
     bare: BTreeSet<String>,
+    /// Fields of the engine that have a word that the kit does not use: `Bar::told`.
+    engine: BTreeSet<String>,
 }
 
 impl Words {
@@ -548,6 +550,7 @@ impl Words {
                     words.elsewhere.extend(first);
                 }
                 "Where a `bool` has a word of its own" => words.bare.extend(first),
+                "Where the engine has a word that is not used" => words.engine.extend(first),
                 _ => {}
             }
         }
@@ -700,6 +703,82 @@ fn fields_keep_to_the_words() {
     assert_eq!(words.no_variant["Running"], "`Busy`");
     assert_eq!(words.other["Strip::buttons"], "Vec<(Sign, bool)>");
     nothing(other_words(&kit(), &words));
+}
+
+/// The public fields and the variants of the engine that have a word that was put aside.
+/// Its types are its own, so only the names are asked of.
+fn engine_words(engine: &[Source], words: &Words) -> Vec<String> {
+    let mut wrong = Vec::new();
+    let mut gone = words.engine.clone();
+    for source in engine {
+        let file = &source.file;
+        for Field { whole, name, .. } in &source.fields {
+            let Some(instead) = words.instead.get(name) else {
+                continue;
+            };
+            if !gone.remove(whole) && !words.engine.contains(whole) {
+                wrong.push(format!(
+                    "ui/kit-core/src/core/{file}: the field `{whole}` has a word that the kit \
+                     does not use. Call it {instead}. If it says something else, say what in \
+                     ui/kit/WORDS.md, under \"Where the engine has a word that is not used\"."
+                ));
+            }
+        }
+        for (of, name) in &source.variants {
+            if let Some(instead) = words.no_variant.get(name) {
+                wrong.push(format!(
+                    "ui/kit-core/src/core/{file}: `{of}::{name}` has a name that the kit does \
+                     not use. Say {instead}, see ui/kit/WORDS.md."
+                ));
+            }
+        }
+    }
+    wrong.extend(gone.iter().map(|whole| {
+        format!(
+            "ui/kit/WORDS.md: the engine has no public field `{whole}` with a word that is not \
+             used. Take away its line."
+        )
+    }));
+    wrong
+}
+
+#[test]
+fn the_engine_keeps_to_the_words() {
+    let core = sources::kit().join("../kit-core/src/core");
+    let core = sources::files(&core, ".rs").into_iter();
+    let engine: Vec<Source> = (core.map(|(file, code)| Source::of(&file, &code))).collect();
+    // It is found, and so is its largest file.
+    assert!(engine.iter().any(|it| it.file == "engine/mod.rs"));
+    nothing(engine_words(&engine, &Words::read()));
+}
+
+#[test]
+fn a_word_of_the_engine_that_was_put_aside_is_found() {
+    let code = "pub enum Control { Pair { held: u8 }, Own { said: u8 } }
+         pub struct Row { pub quiet: bool } pub struct Bar { pub told: bool }
+         struct Inner { held: u8 } pub enum Work { Running }
+         pub enum Act { Wrong(u8), Hold(u8) } pub enum Source { Held }
+         pub enum Say { HeldMark { end: u8 } }";
+    let words = Words {
+        engine: ["Bar::told".into(), "Bar::dead".into()].into(),
+        ..Words::read()
+    };
+    let wrong = engine_words(&[Source::of("field.rs", code)], &words);
+    says(
+        &wrong,
+        &[
+            "ui/kit-core/src/core/field.rs: the field `Control::Pair::held` has a word that the \
+             kit does not use. Call it `editing`",
+            "`Row::quiet` has a word that the kit does not use. Call it `away`",
+            "`Work::Running` has a name that the kit does not use. Say `Busy`",
+            "`Act::Wrong` has a name that the kit does not use. Say `Invalid`",
+            "`Act::Hold` has a name that the kit does not use. Say `EditPart`",
+            "`Source::Held` has a name that the kit does not use. Say `Editing`",
+            "`Say::HeldMark` has a name that the kit does not use. Say `EditingEnd`",
+            "the engine has no public field `Bar::dead`",
+        ],
+    );
+    assert_eq!(wrong.len(), 8);
 }
 
 #[test]

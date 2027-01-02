@@ -6,7 +6,8 @@ use std::time::{Duration, Instant};
 
 use crate::sync_dbus::{Connection, Proxy};
 use anyhow::Result;
-use nm_api::events::Event;
+use nm_api::events::{ConnectProgress, ConnectStep};
+use nm_api::replies::RequestStatus;
 use zbus::OwnedObjectPath;
 
 use super::super::{PendingSecretRequest, REGISTERED, with_pending_registry};
@@ -14,11 +15,11 @@ use super::super::{PendingSecretRequest, REGISTERED, with_pending_registry};
 // Independent NM ABI expectation: do not reuse the production constant here.
 const SECRET_AGENT_OBJECT_PATH: &str = "/org/freedesktop/NetworkManager/SecretAgent";
 const WIFI_SECURITY: &str = "802-11-wireless-security";
-use crate::daemon_runtime::{DaemonRuntime, TaskKind};
+use crate::daemon_runtime::DaemonRuntime;
 use crate::error::ErrorOperation;
 use crate::nm::{ConnectionSettings, NM_DEST, Nm};
 use crate::test_support::bus::TestBus;
-use crate::test_support::messages::as_json;
+use crate::test_support::messages::{connect_begun, connect_succeeded};
 use crate::test_support::workflows::{PROFILE, isolated};
 
 /// How the fake AgentManager answers `RegisterWithCapabilities`.
@@ -143,13 +144,8 @@ fn spawn_agent_call(
 fn rejected_with<T>(result: &zbus::Result<T>, expected: fn(&zbus::fdo::Error) -> bool) -> bool {
     matches!(result, Err(zbus::Error::FDO(error)) if expected(error))
 }
-fn portal_success(request_id: &str) -> Event {
-    crate::test_support::messages::connect_succeeded(request_id)
-}
-fn assert_fenced(event: &Event) {
-    let event = event.clone().into_value();
-    assert_eq!(event["event"], "cancelled");
-    assert!(event["data"].get("result").is_none());
+fn cancelled_step() -> ConnectStep {
+    ConnectStep::Cancelled { timed_out: false }
 }
 fn secret_request(nm_owner: &Connection) -> Result<Arc<PendingSecretRequest>> {
     let mut request = PendingSecretRequest::new(PROFILE.try_into()?, WIFI_SECURITY, Vec::new(), 3);
@@ -170,28 +166,32 @@ fn terminal_owner_fence_does_not_depend_on_watcher_delivery() -> Result<()> {
             let (executor, runtime) = start_runtime(bus.connect()?)?;
             let (release, wait) = channel();
             let (started, ready) = channel();
-            let id = runtime.start_cancellable(
+            let (tell, told) = channel();
+            let id = runtime.begin(
                 "fenced",
-                TaskKind::Connect,
-                None,
-                None,
-                move |_, _, _| {
+                "its owner",
+                connect_begun(),
+                move |_, operation| {
                     started.send(()).unwrap();
                     let _ = wait.recv_timeout(Duration::from_secs(10));
+                    tell.send(operation.step(connect_succeeded())).unwrap();
                 },
             )?;
             ready.recv_timeout(Duration::from_secs(5))?;
             old.release_name(NM_DEST)?;
             let _new = serve(&bus, ACCEPT)?;
-            assert_eq!(
-                as_json(&runtime.request_status(&id, None))["cancellation_requested"],
-                false
-            );
-            let event = runtime
-                .store_terminal_result(&id, None, portal_success(&id))
-                .unwrap();
-            assert_fenced(&event);
+            let status = runtime.operations().status(&id, "its owner");
+            let RequestStatus::Running {
+                cancellation_requested,
+                ..
+            } = status
+            else {
+                panic!("{status:?}")
+            };
+            assert!(!cancellation_requested, "nobody has noticed yet");
             release.send(())?;
+            let told = told.recv_timeout(Duration::from_secs(5))?.unwrap();
+            assert_eq!(told.step, cancelled_step());
             executor.block_on(runtime.shutdown());
             Ok(())
         },
@@ -201,8 +201,8 @@ fn terminal_owner_fence_does_not_depend_on_watcher_delivery() -> Result<()> {
 struct StaleCleanup {
     id: String,
     release: Sender<()>,
-    /// (cancellation observed, stale delete rejected, terminal event)
-    completed: Receiver<(bool, bool, Event)>,
+    /// (cancellation observed, stale delete rejected, the end that was told)
+    completed: Receiver<(bool, bool, ConnectProgress)>,
 }
 
 /// Start a connect task that, once released, deliberately attempts stale
@@ -210,22 +210,16 @@ struct StaleCleanup {
 fn start_stale_cleanup(runtime: &Arc<DaemonRuntime>) -> Result<StaleCleanup> {
     let (release, wait) = channel::<()>();
     let (done, completed) = channel();
-    let weak = Arc::downgrade(runtime);
-    let id = runtime.start_cancellable(
+    let id = runtime.begin(
         "owner-test",
-        TaskKind::Connect,
-        Some("frontend".into()),
-        None,
-        move |nm, cancelled, id| {
+        "frontend",
+        connect_begun(),
+        move |nm, operation| {
             wait.recv_timeout(Duration::from_secs(10)).unwrap();
             let deleted = nm.delete_connection(&OwnedObjectPath::try_from(PROFILE).unwrap());
-            let event = weak
-                .upgrade()
-                .unwrap()
-                .store_terminal_result(id, Some("frontend".into()), portal_success(id))
-                .unwrap();
-            done.send((cancelled.load(Ordering::Acquire), deleted.is_err(), event))
-                .unwrap();
+            let told = operation.step(connect_succeeded()).unwrap();
+            let cancelled = operation.cancellation().load(Ordering::Acquire);
+            done.send((cancelled, deleted.is_err(), told)).unwrap();
         },
     )?;
     Ok(StaleCleanup {
@@ -244,12 +238,9 @@ fn restart_recovers_registration_and_fences_pending_work_and_secrets() -> Result
         ),
         || {
             let bus = TestBus::new()?;
-            let connection = bus.connect()?;
+            let connection = bus.connect_daemon()?;
             let (executor, runtime) = start_runtime(connection.clone())?;
-            connection.block_on(super::super::export_secret_agent(
-                connection.inner(),
-                &runtime,
-            ))?;
+            connection.block_on(super::super::export(&runtime))?;
             let watch = executor.spawn(super::watch_network_manager(Arc::clone(&runtime)));
 
             // Starting without NM is supported and must not register/auto-activate it.
@@ -261,14 +252,7 @@ fn restart_recovers_registration_and_fences_pending_work_and_secrets() -> Result
             let stale_cleanup = start_stale_cleanup(&runtime)?;
 
             // A prompt needs an eligible frontend; without one GetSecrets returns NoSecrets.
-            runtime.subscribe(
-                "secret-frontend".into(),
-                Some(name(&connection)),
-                vec![crate::protocol::Stream::WifiSecret],
-                zbus::object_server::SignalEmitter::new(connection.inner(), "/test")?
-                    .into_owned()
-                    .into(),
-            )?;
+            let _asked = super::super::watch("frontend");
             // Exercise the exported interface with a genuine sender and pending reply.
             let (prompt_failed, prompt) = spawn_agent_call(&old, &connection, |proxy| {
                 let settings = ConnectionSettings::from([(
@@ -301,21 +285,23 @@ fn restart_recovers_registration_and_fences_pending_work_and_secrets() -> Result
                 .completed
                 .recv_timeout(Duration::from_secs(5))?;
             assert!(cancelled && rejected);
-            assert_fenced(&event);
-            assert_eq!(
-                as_json(&runtime.request_status(&stale_cleanup.id, Some("frontend")))["event"]["event"],
-                "cancelled"
-            );
+            assert_eq!(event.step, cancelled_step());
+            let status = runtime.operations().status(&stale_cleanup.id, "frontend");
+            let RequestStatus::Finished { outcome, .. } = status else {
+                panic!("{status:?}")
+            };
+            assert_eq!(*outcome, event);
             assert_eq!((old_calls.deletes(), new_calls.deletes()), (0, 0));
             runtime.call(ErrorOperation::ProfileOperation, |nm| {
                 nm.delete_connection(&PROFILE.try_into()?)
             })?;
             assert_eq!(new_calls.deletes(), 1);
             let stale = secret_request(&old)?;
-            assert!(super::super::register_pending(&stale, vec!["frontend".into()]).is_err());
+            let asked = vec!["frontend".into()];
+            assert!(super::super::register_pending(&stale, asked, Vec::new()).is_err());
             assert!(super::super::ensure_request_owner(&stale).is_err());
 
-            assert_delete_secrets_cancels_profile(&executor, &runtime, &connection, &new)?;
+            assert_delete_secrets_cancels_profile(&executor, &connection, &new)?;
 
             // An old owner still connected to the bus cannot cancel/save/delete secrets.
             let result = agent_proxy(&old, name(&connection))?.call::<_, _, ()>(
@@ -341,19 +327,44 @@ fn restart_recovers_registration_and_fences_pending_work_and_secrets() -> Result
     )
 }
 
+/// NetworkManager may ask in the moment in which it has registered the agent, so whoever calls
+/// the agent's path has an answer from the first moment of the connection on. One whose calls
+/// are taken only some time after it is there can lose the first, and NetworkManager then waits
+/// for two minutes.
+#[test]
+fn the_daemons_connection_answers_before_the_agent_is_registered() -> Result<()> {
+    crate::test_support::workflows::isolated_on_bus(
+        concat!(
+            module_path!(),
+            "::the_daemons_connection_answers_before_the_agent_is_registered"
+        ),
+        |bus| {
+            let nm = Nm::of_daemon(crate::Config::from_environment())?;
+            let (agent, caller) = (nm.connection(), bus.connect()?);
+            let (answered, worker) = spawn_agent_call(&caller, &agent, |proxy| {
+                let profile = OwnedObjectPath::try_from(PROFILE).unwrap();
+                let which = (profile, WIFI_SECURITY);
+                proxy.call::<_, _, ()>("CancelGetSecrets", &which).is_err()
+            });
+            assert!(answered.recv_timeout(Duration::from_secs(5))?);
+            worker.join().unwrap();
+            Ok(())
+        },
+    )
+}
+
 /// DeleteSecrets must cancel the entire profile without waiting on a
 /// confirmation that could itself await NM's callback completion. Opaque
 /// SaveSecrets values must not become false durable acknowledgements.
 fn assert_delete_secrets_cancels_profile(
     executor: &tokio::runtime::Runtime,
-    runtime: &Arc<DaemonRuntime>,
     agent: &Connection,
     nm_owner: &Connection,
 ) -> Result<()> {
     let writer = executor.block_on(super::super::persistence::writer_guard_for_test());
     let request = secret_request(nm_owner)?;
-    let _inflight = super::super::InflightRegistration::new(&request, &Arc::downgrade(runtime))?;
-    let (pending, _) = super::super::register_pending(&request, vec!["frontend".into()])?;
+    let _inflight = super::super::InflightRegistration::new(&request)?;
+    let pending = super::super::register_pending(&request, vec!["frontend".into()], Vec::new())?;
     let save_proxy = agent_proxy(nm_owner, name(agent))?;
     for flags in [0u32, 1u32] {
         let opaque = ConnectionSettings::from([(

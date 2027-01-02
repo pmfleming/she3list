@@ -27,14 +27,14 @@ and failure. Existing NM-owner fencing also cancels requests on service replacem
 The 90-second activation budget starts before ActivateConnection, not afterward.
 Credential lookup/entry receives the smaller of SECRET_TIMEOUT and the activation
 budget minus a 15-second authentication reserve (normally at most 75 seconds).
-The advertised `wifi.secret.requested.data.timeout_ms` is the remaining budget.
+The advertised `timeout_ms` of a `SecretPrompt` is the remaining budget.
 Registrations, frontend receipt and final reply preparation reject expired/retired
 requests. Pending waits observe retirement at most 100 ms after it occurs.
 Activations initiated elsewhere still use the ordinary secret timeout: the agent
 cannot infer another client's activation deadline.
 
-Cancellation, credential expiry and unavailable frontends remain distinct outcomes
-(`credential_outcome`: `cancelled`, `expired`, `agent-unavailable`). They wake the
+Cancellation, credential expiry and unavailable frontends remain distinct outcomes:
+the connect ends with `Cancelled`, or fails with `TimedOut` or `SecretUnavailable`. They wake the
 activation verifier and abort its exact requested active-connection path, with the
 existing NM-owner fence. Credential expiry does not trigger alternative-AP retries.
 Our agent having no frontend is advisory until NM itself reports a credential
@@ -59,7 +59,9 @@ reveal credentials or mutate settings merely by opening. This does not add a gen
 enterprise/WEP editor: those authentication types retain their existing native
 SecretAgent fields and validation, rather than guessing replacements from defaults.
 Remember defaults on; explicit opt-out still creates only a volatile profile and
-never updates/deletes an earlier saved profile. Forget and Qrca remain separate.
+never updates/deletes an earlier saved profile. Forget remains separate. Nothing outside
+the shell connects from a Wi-Fi code through the daemon; a Qrca that a person installs
+writes to NetworkManager by itself, and none of this holds for what it writes.
 
 ## Boundary regressions and deployment
 

@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::Result;
 
-use crate::error::{DomainError, recover_lock};
+use crate::error::{DomainError, Problem, recover_lock};
 use crate::model::ConnectFailureReason;
 
 const WRONG_PASSWORD_RETRY_DELAY: Duration = Duration::from_secs(10);
@@ -54,7 +54,8 @@ impl From<ConnectAdmission> for DomainError {
             ConnectAdmission::Active => Self::connect(
                 ConnectFailureReason::ActivationFailed,
                 "A connection attempt for this network is already running",
-            ),
+            )
+            .said(Problem::AlreadyConnecting),
             ConnectAdmission::CredentialsRequired => Self::connect(
                 ConnectFailureReason::SecretRequired,
                 "The saved Wi-Fi credentials failed; provide replacement credentials",
@@ -63,7 +64,9 @@ impl From<ConnectAdmission> for DomainError {
                 ConnectFailureReason::WrongPassword,
                 "NetworkManager is temporarily ignoring this access point after a failed password",
             )
-            .with_detail("retry_after_ms", crate::deadline::duration_ms(delay)),
+            .said(Problem::RetryLater {
+                after_ms: crate::deadline::duration_ms(delay),
+            }),
         }
     }
 }

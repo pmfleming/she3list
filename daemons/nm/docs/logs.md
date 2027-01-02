@@ -9,7 +9,6 @@ nm-daemon debug logs --since 30              # the last 30 minutes
 nm-daemon debug logs --level warn
 nm-daemon debug logs --grep "portal launch"
 nm-daemon debug logs --follow
-nm-daemon debug logs --json                  # one object per line, for jq
 ```
 
 The command asks the running daemon, over its socket. **With the daemon stopped there are no
@@ -21,21 +20,13 @@ to run when the command starts. When it stops later, the command says
 `nm-daemon has stopped. Waiting for it to start again.` on stderr, connects again by itself and
 carries on after the last record it has seen: nothing twice, and also what the old daemon
 logged while it ended. It gives up, with a message and status 1, when the daemon that comes
-back cannot give its log: one from before `daemon.logs` (`Restart it.`), or one that logs into
-a text file.
+back cannot give its log: one of another build (`Restart it.`), or one that logs into a text
+file.
 
 ## Reading as a program
 
-The method `daemon.logs` gives one page, oldest record first:
-
-```json
-{"op":"call","id":"1","method":"daemon.logs","params":{"level":"warn","limit":100}}
-```
-
-```json
-{"logs":{"more":true,"newest":812,"records":[{"id":812,"timestamp_ms":1762000000300,"run_ms":1762000000000,
-  "level":"warn","target":"nm_daemon::connect","message":"…","fields":{"ssid":"Example"},"cut":false}]}}
-```
+The method `daemon.logs` (`nm_api::operations::Logs`) gives one page, a `LogPage`, oldest
+record first:
 
 - Without a cursor it has the newest records. `before` with the first `id` of a page gives the
   one before it. `after` with `newest` gives what came since, which is how to follow.
@@ -46,7 +37,7 @@ The method `daemon.logs` gives one page, oldest record first:
 - A record of more than 64 KiB comes without its `fields` and with the first 8 KiB of its
   `message`, and `cut` is true.
 - `since_ms`, `level` and `contains` choose, as the options of the command do.
-- A daemon that logs into a text file refuses with `not-found` and names the file.
+- A daemon that logs into a text file refuses with `NoLogs::InFile` and names the file.
 
 ## Data
 

@@ -4,7 +4,9 @@ use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 use std::time::Instant;
 
-use super::{ConnectionSettings, PendingSecretRequest, SECRET_TIMEOUT, connection_secret_values};
+use super::{
+    ConnectionSettings, PendingSecretRequest, SECRET_TIMEOUT, Secret, connection_secret_values,
+};
 use crate::network_credentials::SecretValue;
 
 #[derive(Default)]
@@ -13,7 +15,7 @@ struct Handoff {
 }
 struct Entry {
     deadline: Instant,
-    values: HashMap<String, Vec<(String, String)>>,
+    values: HashMap<String, Vec<(String, Secret<String>)>>,
 }
 static HANDOFF: OnceLock<Mutex<Handoff>> = OnceLock::new();
 fn access<T>(f: impl FnOnce(&mut Handoff) -> T) -> T {
