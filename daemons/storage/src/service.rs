@@ -185,6 +185,23 @@ fn no_reserve(holder: &Owner, can_clean: bool) -> Option<String> {
 // How many of them a caller gets.
 const MOST_LEFTOVERS: usize = 64;
 
+// What went wrong after a cleanup that has done what it could: what is known of it or of the
+// disk now could not be saved, or there was no new inventory. On a full disk that is so as a
+// rule, and it says nothing about the cleanup.
+fn after(run: &Run, saved: bool, error: &anyhow::Error) -> String {
+    let ended = match run.timed_out || run.error.is_some() {
+        true => "has ended",
+        false => "went through",
+    };
+    let missing = match (state::no_room(error), saved) {
+        (true, true) => "only the inventory after it could not be saved",
+        (true, false) => "only its record and the inventory after it could not be saved",
+        (false, true) => "there is no new inventory after it",
+        (false, false) => "its record was not saved, and there is no new inventory after it",
+    };
+    format!("The cleanup {ended}, but {missing}: {error:#}")
+}
+
 // The saved inventory with a plan of the policy that holds. What was planned under another
 // one, or under the same one before it was another one for a while, gets
 // a new plan, and a new revision, so that it is looked at before a cleanup takes it. A
@@ -572,12 +589,16 @@ impl Storage {
         // Files that hold a few megabytes are read without the lock: nobody else
         // writes them before the work is over.
         let mut now = View::read(&self.holder, (self.clock)(), self.cannot_clean.is_none());
+        let saved = |run: &Run| now.history.iter().any(|it| it.id == run.id);
         let mut error = match done.error {
             // Who ended it knows why it did not come to its end.
             Some(_) if course.cancelled() => None,
             Some(error) => {
                 tracing::error!("storage work failed: {error:#}");
-                Some(format!("{error:#}"))
+                Some(match &done.run {
+                    Some(run) => after(run, saved(run), &error),
+                    None => format!("{error:#}"),
+                })
             }
             None => None,
         };
@@ -588,7 +609,7 @@ impl Storage {
         {
             now.history.insert(0, run);
             now.history.truncate(state::RUNS);
-            error.get_or_insert("Cleanup finished, but its history was not saved".into());
+            error.get_or_insert("The cleanup went through, but its record was not saved".into());
         }
         let mut view = self.view();
         if course.overdue() {

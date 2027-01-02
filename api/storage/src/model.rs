@@ -17,7 +17,8 @@ use shelllist_daemon_core::{
 pub struct State {
     /// `None`: nothing is under way.
     pub work: Option<Work>,
-    /// Why the last work did not come to its end, or what of it was not saved. A sentence.
+    /// Why the last work did not come to its end, or what of it was not saved. After a cleanup
+    /// that did what it should, it says so first. A sentence.
     pub error: Option<String>,
     pub policy: Policy,
     /// Why the daemon has switched off everything that it does by itself, which `policy`

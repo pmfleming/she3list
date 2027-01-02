@@ -282,7 +282,36 @@ fn a_cleanup_whose_history_could_not_be_saved_is_shown_and_not_lost() {
     publish(&storage, Done::measured(Some(run.clone()), Ok(None)));
     assert_eq!(storage.history(), [run]);
     let error = storage.state().error.unwrap();
-    assert_eq!(error, "Cleanup finished, but its history was not saved");
+    assert_eq!(
+        error,
+        "The cleanup went through, but its record was not saved"
+    );
+}
+
+#[test]
+fn what_could_not_be_saved_after_a_cleanup_does_not_look_like_a_cleanup_that_failed() {
+    let full = || anyhow::Error::from(std::io::Error::from_raw_os_error(28)).context("save");
+    let (_temp, config) = fixture();
+    let storage = Storage::new(config.clone()).unwrap();
+    let mut run = Run::begun("unsaved".into(), Trigger::Manual, 1);
+    let error = |run: &Run, why| {
+        publish(&storage, Done::measured(Some(run.clone()), Err(why)));
+        storage.state().error.unwrap()
+    };
+    let said = error(&run, full());
+    let begins = "The cleanup went through, but only its record and the inventory after it \
+                  could not be saved: save: No space left on device";
+    assert!(said.starts_with(begins), "{said}");
+    let said = error(&run, anyhow::anyhow!("no"));
+    let begins = "The cleanup went through, but its record was not saved, and there is no new \
+                  inventory after it: no";
+    assert_eq!(said, begins);
+    run.timed_out = true;
+    let said = error(&run, full());
+    assert!(
+        said.starts_with("The cleanup has ended, but only"),
+        "{said}"
+    );
 }
 
 #[tokio::test]
