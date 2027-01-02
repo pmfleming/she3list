@@ -350,7 +350,7 @@ module_contract! {
 
 module_contract! {
     id = "kit.draft.enter",
-    promise = "While no question is open, and nothing was typed in an open edit, neither Enter nor Tab nor the panel can save an old text: what they save is what the field holds now. If another value than that is in sight, Enter saves nothing and closes the edit, and the field shows what it holds now. This leaves out the short pause after a question, in which a second Enter does nothing.",
+    promise = "While no question is open, and nothing was typed in an open edit, neither Enter nor Tab nor the panel can save an old text: what they save is what the field holds now. If another value than that is in sight, Enter saves nothing and closes the edit, and the field shows what it holds now. This leaves out the short pause after a question, in which a second Enter does nothing, and what the panel may do before it answers.",
     statement = r#"
         ∀ (e e' : core.engine.Engine) (now : Std.U64) (i : core.input.Input) (es : List core.input.Effect)
           (d : core.engine.Edit) (k : Std.Usize) (f : core.field.Field), Rest e → ¬ Asking e → e.edit = some d →
