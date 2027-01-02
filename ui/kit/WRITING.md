@@ -126,16 +126,22 @@ panel ask after every step. Nothing finds a picture that is no field and comes a
 
 ## Nothing is saved by a button
 
-Nothing is saved by a button: a value is saved when it is confirmed or left. What somebody has
-entered must never be lost.
+Nothing is saved by a button. A value is saved by Enter and Tab, and by every control that acts at
+once. An open field that is left by a press elsewhere is given up, on purpose: the owner decided
+that on 2 January 2027.
 
 | What it is | When it is saved |
 |---|---|
 | a switch, an option that is pressed, the − and + of a number | At once, with the press. |
 | a value that is dragged | When the hand lets go. |
 | a number, a text, an address, and whatever the arrow keys have moved | With Enter, Tab or Shift Tab. |
+| any of them, after Esc or a press elsewhere | Not at all: the field has its old value back. |
 
-Esc gives the value up. So a page has no "Save", no "Apply" and no "Done", and no button that
+After a press elsewhere the status line says so: "Name unchanged" (EDIT-4 in
+[ENGINE.md](../kit-core/ENGINE.md)). Only after a press on a switch it does not. That clears the
+sentence at once, and only the panel is told, by `Effect::DraftLost` (Q1 there).
+
+So a page has no "Save", no "Apply" and no "Done", and no button that
 says it in other words. Some still have one: see below.
 
 - **A button does something**: it locks, connects, plays or removes. It is named after that.
@@ -145,14 +151,9 @@ says it in other words. Some still have one: see below.
   about needs them all, as a code and a name are needed to pair. A question that would only store
   them is a page with fields.
 
-Two things do not keep to this yet:
-
-- **Time & Weather still has a save button.** A city that was looked up goes into the list with
-  "Save Lisbon, Portugal" or "Save" on its row, or Alt A. These buttons are to go.
-- **An open field that is left in another way loses what was entered.** After a press somewhere
-  else it has its old value back, and the status line says "Name unchanged" (EDIT-4 in
-  [ENGINE.md](../kit-core/ENGINE.md)). After a press on a switch the line does not say even that:
-  it goes on to the switch, and only the panel is told, by `Effect::DraftLost` (Q1 there).
+One panel does not keep to this yet: **Time & Weather still has a save button.** A city that was
+looked up goes into the list with "Save Lisbon, Portugal" or "Save" on its row, or Alt A. These
+buttons are to go.
 
 ## The rules, and what holds them
 
@@ -171,7 +172,7 @@ Two things do not keep to this yet:
 | A reason is made with `because!`. | The compiler, and Clippy for what the macro and the frame call. |
 | The reason is the panel's own, and a proper one. | `what_sleeps_in_a_scene_says_why` in `ui/gallery/tests/told.rs`. The tests of each panel ask the same after every step, with `frame::unsaid::nothing_unsaid`. |
 | A field that is on the screen is told of, with its reason, also if the panel draws it. | `nothing_unsaid`, after every step of a panel's tests |
-| Nothing is saved by a button: a value is saved when it is confirmed or left. | That Enter, Tab, a press on the value and the hand that lets go save it: the engine. That no button does: nothing. Read what the buttons are called, and what they do. |
+| Nothing is saved by a button: a value is saved by Enter and Tab, and by every control that acts at once. A press elsewhere gives it up. | That Enter, Tab, a press on the value and the hand that lets go save it, and that a press elsewhere does not: the engine. That no button does: nothing. Read what the buttons are called, and what they do. |
 | A secret gives no letter away. | The compiler: a `Typed::Secret` holds a number. That a secret comes as one, `a_secret_note_gives_no_letter_away` in `ui/frame/tests/asleep.rs` asks of the frame, and nothing asks it of a picture of the panel's own. |
 | A sign on a row says what it is. | The compiler asks for the words, and a debug build stops if they are empty. |
 | What is told is what was put on, and nothing else, one for one and in all its parts. | `what_is_told_is_what_was_put_on` in `ui/gallery/tests/told.rs`, and `tree::apart` after every step of a panel's tests |

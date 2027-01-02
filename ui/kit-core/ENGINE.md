@@ -44,7 +44,7 @@ Each rule has an identifier. The contracts on the code use the same subject name
 | EDIT-1 | Enter on a field opens it; the old value is kept aside. A switch has no editing: Enter or Space flips and saves it at once. | `enter`, `flip` |
 | EDIT-2 | While editing, Enter saves, Esc puts the old value back, Tab saves and opens the next field. At a wrong value both stay. An old text that nobody typed is not saved (section 14). | `press`, `save`, `drop` |
 | EDIT-3 | A field marked as *doing something* (`data-acts`) is dropped by Tab, not saved. Going past it never does it. A panel can say of such a field that Tab keeps its value (section 14). | `press` |
-| EDIT-4 | Leaving an open field any other way puts the old value back and, if it had been changed, says "Name unchanged". | `leave` |
+| EDIT-4 | Leaving an open field any other way puts the old value back and, if it had been changed, says "Name unchanged". The owner decided on 2 January 2027 that this stays: only Enter and Tab save an open field, and one that is left by a press elsewhere is given up, on purpose. After a press on a switch the sentence is cleared at once, and only the panel is told (Q1). | `leave` |
 | EDIT-5 | At most one field is edited at a time. | `S.edit`, `enter` |
 | EDIT-6 | An invalid value is not saved. The field stops being edited, keeps showing the value, and the bar names the rule. The last good value is remembered, so opening the field again and pressing Esc restores it. | `commit`, `data-good` |
 | EDIT-7 | While a field's service is busy (`data-wait`), a changed value cannot be saved: Enter and Tab say why and the edit stays open. An unchanged value may be closed. | `save` |
