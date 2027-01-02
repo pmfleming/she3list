@@ -72,11 +72,8 @@ fn holding(root: &Path, text: &str) -> Vec<PathBuf> {
 async fn with_secret(root: &Path, copies: Copies) {
     let store = start(root, alpha(copies));
     let handle = ready(&store, "alpha").await;
-    let rows = (0..300).map(|index| {
-        let text = format!("{SECRET} {index} {}", "x".repeat(300));
-        sql!("INSERT INTO alpha__notes(body) VALUES (?1)", text)
-    });
-    handle.write(rows.collect()).await.unwrap();
+    let rows = (0..300).map(|index| format!("{SECRET} {index} {}", "x".repeat(300)));
+    add_many(&handle, "alpha", rows).await;
     if copies == Copies::Snapshots {
         store.snapshot().await.result.unwrap();
     }
@@ -1434,11 +1431,8 @@ async fn a_backup(copies: Copies) -> Vec<u8> {
     let root = tempfile::tempdir().unwrap();
     let store = start(root.path(), alpha(copies));
     let handle = ready(&store, "alpha").await;
-    let rows = (0..300).map(|index| {
-        let text = format!("{THEIRS} {index} {}", "x".repeat(300));
-        sql!("INSERT INTO alpha__notes(body) VALUES (?1)", text)
-    });
-    handle.write(rows.collect()).await.unwrap();
+    let rows = (0..300).map(|index| format!("{THEIRS} {index} {}", "x".repeat(300)));
+    add_many(&handle, "alpha", rows).await;
     assert!(store.shutdown(SOON).await);
     let main = main_file(root.path());
     fold(&main);

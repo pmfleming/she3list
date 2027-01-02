@@ -189,6 +189,16 @@ pub async fn add(ready: &Ready, name: &str, body: &str) -> Result<(), store::Wri
     ready.write(vec![statement]).await.map(drop)
 }
 
+/// Store many rows in several transactions. On a busy computer a single one with all of them
+/// may take longer than a transaction is allowed to (1 s).
+pub async fn add_many(ready: &Ready, name: &str, bodies: impl Iterator<Item = String>) {
+    let insert = format!("INSERT INTO {name}__notes(body) VALUES (?1)");
+    let rows: Vec<_> = bodies.map(|body| sql!(insert.clone(), body)).collect();
+    for part in rows.chunks(50) {
+        ready.write(part.to_vec()).await.expect("store rows");
+    }
+}
+
 pub async fn bodies(ready: &Ready, name: &str) -> Vec<String> {
     ready
         .query(sql!(format!("SELECT body FROM {name}__notes ORDER BY id")))
