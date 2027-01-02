@@ -646,7 +646,7 @@ mod tests {
                 .unwrap();
         }
         let search = store.search("made-up", false).unwrap();
-        block_on(search.found(1));
+        block_on(search.found(10));
         let first = store.search_page(&search, 0, 10).unwrap().unwrap();
         assert_eq!(first.entries.len(), 10);
         assert_eq!(

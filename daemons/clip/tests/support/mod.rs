@@ -287,7 +287,9 @@ pub async fn copied(
 ) -> Result<EntrySummary> {
     let before = history(peer).await?.revision;
     session.screen.copy(mime, bytes);
-    until("it is recorded", async || {
+    // 64 MiB take most of the patience on a computer that has much to do.
+    let patience = PATIENCE + Duration::from_secs(bytes.len() as u64 >> 20);
+    until_within(patience, "it is recorded", async || {
         let now = history(peer).await?;
         let new = now.revision != before && now.current.is_some();
         Ok(now.entries.into_iter().next().filter(|_| new))
@@ -296,7 +298,15 @@ pub async fn copied(
 }
 
 /// Ask again until there is an answer.
-pub async fn until<T>(what: &str, mut look: impl AsyncFnMut() -> Result<Option<T>>) -> Result<T> {
+pub async fn until<T>(what: &str, look: impl AsyncFnMut() -> Result<Option<T>>) -> Result<T> {
+    until_within(PATIENCE, what, look).await
+}
+
+async fn until_within<T>(
+    patience: Duration,
+    what: &str,
+    mut look: impl AsyncFnMut() -> Result<Option<T>>,
+) -> Result<T> {
     let wait = async {
         loop {
             if let Some(found) = look().await? {
@@ -305,7 +315,7 @@ pub async fn until<T>(what: &str, mut look: impl AsyncFnMut() -> Result<Option<T
             sleep(Duration::from_millis(5)).await;
         }
     };
-    let waited = timeout(PATIENCE, wait).await;
+    let waited = timeout(patience, wait).await;
     waited.with_context(|| format!("never: {what}"))?
 }
 
