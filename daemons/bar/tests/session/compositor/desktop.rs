@@ -303,6 +303,16 @@ impl Desktop {
         let _ = self.events.send(format!("workspacev2>>{id},{id}\n"));
     }
 
+    /// The window that was there last, on every workspace, has another title.
+    pub fn rename(&self, title: &str) {
+        let mut screen = self.screen.lock().unwrap();
+        for workspace in screen.workspaces.as_array_mut().unwrap() {
+            workspace["lastwindowtitle"] = title.into();
+        }
+        drop(screen);
+        let _ = self.events.send("windowtitle>>0x1\n".into());
+    }
+
     /// Nobody answers there any more, and the daemon is not told.
     pub fn leave(&self) {
         for task in self.tasks.lock().unwrap().drain(..) {

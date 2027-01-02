@@ -22,8 +22,10 @@ pub struct Desktop {
     pub preparing: AtomicBool,
     pub locks: AtomicUsize,
     pub sleeps: AtomicUsize,
-    /// The other end of the inhibitor that keeps the computer awake.
-    awake: Mutex<Option<UnixStream>>,
+    /// The inhibitor that keeps the computer awake, and its other end.
+    awake: Mutex<Option<(Inhibitor, UnixStream)>>,
+    /// Those of other programs.
+    pub inhibitors: Mutex<Vec<Inhibitor>>,
     /// The helper waits with its next writes until it hears this.
     pub hold: AtomicBool,
     pub released: Notify,
@@ -151,7 +153,8 @@ impl Helper {
 
 struct Manager(Arc<Desktop>);
 
-type Inhibitor = (String, String, String, String, u32, u32);
+/// What for, who, why, how, and the numbers of the user and of the process.
+pub type Inhibitor = (String, String, String, String, u32, u32);
 
 #[zbus::interface(name = "org.freedesktop.login1.Manager")]
 impl Manager {
@@ -176,14 +179,33 @@ impl Manager {
         "na"
     }
 
-    fn inhibit(&self, _what: &str, _who: &str, _why: &str, _mode: &str) -> zbus::OwnedFd {
+    async fn inhibit(
+        &self,
+        what: String,
+        who: String,
+        why: String,
+        mode: String,
+        #[zbus(header)] header: zbus::message::Header<'_>,
+        #[zbus(connection)] connection: &zbus::Connection,
+    ) -> zbus::fdo::Result<zbus::OwnedFd> {
+        let bus = zbus::fdo::DBusProxy::new(connection).await?;
+        let caller = header.sender().unwrap().to_owned().into();
+        let pid = bus.get_connection_unix_process_id(caller).await?;
+        let uid = rustix::process::getuid().as_raw();
         let (ours, theirs) = UnixStream::pair().unwrap();
-        *self.0.awake.lock().unwrap() = Some(ours);
-        std::os::fd::OwnedFd::from(theirs).into()
+        ours.set_nonblocking(true).unwrap();
+        *self.0.awake.lock().unwrap() = Some(((what, who, why, mode, uid, pid), ours));
+        Ok(std::os::fd::OwnedFd::from(theirs).into())
     }
 
+    /// An inhibitor is there for as long as somebody holds its other end.
     fn list_inhibitors(&self) -> Vec<Inhibitor> {
-        Vec::new()
+        let mut all = self.0.inhibitors.lock().unwrap().clone();
+        if self.0.is_kept_awake() {
+            let awake = self.0.awake.lock().unwrap();
+            all.extend(awake.iter().map(|(inhibitor, _)| inhibitor.clone()));
+        }
+        all
     }
 
     fn suspend(&self, _interactive: bool) {
@@ -200,8 +222,7 @@ impl Desktop {
     /// Somebody holds the other end of the inhibitor.
     pub fn is_kept_awake(&self) -> bool {
         let awake = self.awake.lock().unwrap();
-        awake.as_ref().is_some_and(|ours| {
-            ours.set_nonblocking(true).unwrap();
+        awake.as_ref().is_some_and(|(_, ours)| {
             let read = std::io::Read::read(&mut &*ours, &mut [0]);
             read.is_err()
         })

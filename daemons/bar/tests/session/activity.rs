@@ -29,7 +29,7 @@ use shelllist_daemon_core::{
 };
 use tokio::{process::Child, time::timeout};
 
-use crate::support::{self, Session, no, peer::PATIENCE, terminate};
+use crate::support::{self, Session, falls_behind, no, peer::PATIENCE, terminate};
 
 type Peer = support::peer::Peer<ActivityDaemon>;
 
@@ -45,6 +45,13 @@ async fn ready(session: &Session) -> Result<Peer> {
     let mut states = peer.watch::<TimezoneChanged>(&()).await?;
     states.until(|it| it.available).await?;
     Ok(peer)
+}
+
+/// The file of the owner with the calendars and the clocks, before the daemon is started.
+fn configure(session: &Session, file: &str) -> Result<()> {
+    let folder = session.root.path().join("config/bar-daemon");
+    fs::create_dir_all(&folder)?;
+    Ok(fs::write(folder.join("activity.json"), file)?)
 }
 
 fn place(name: &str, timezone: &str) -> Place {
@@ -639,6 +646,78 @@ async fn a_second_daemon_ends_before_it_touches_anything() -> Result<()> {
     let status = timeout(PATIENCE, start(&session)?.wait()).await??;
     ensure!(!status.success());
     peer.call::<Snapshot>(&()).await?.map_err(no)?;
+    drop(peer);
+    terminate(&mut daemon).await
+}
+
+/// Every change of the agenda is a state with all clocks of the world that the owner wrote down.
+#[tokio::test]
+async fn whoever_falls_behind_hears_what_it_missed_and_then_the_whole_state() -> Result<()> {
+    let session = Session::new().await?;
+    services::serve_timezone(&session).await?;
+    let clock = format!(
+        r#"{{"timezone": "Europe/Lisbon", "label": "{}"}}"#,
+        "x".repeat(1000)
+    );
+    let clocks = vec![clock; 100].join(",");
+    configure(&session, &format!(r#"{{"world_clocks": [{clocks}]}}"#))?;
+    let mut daemon = start(&session)?;
+    let mut peer = ready(&session).await?;
+    let mut states = peer.watch::<ActivityChanged>(&()).await?;
+    let read = states.until(|it| it.world_clocks.len() == 100 && it.agenda.is_some());
+    read.await?;
+    falls_behind::<_, Snapshot, ActivityChanged, _>(&session, ActivityDaemon, async |number| {
+        let item = NewItem::new(ItemKind::Task, "Plan");
+        let task = create(&number.to_string(), item);
+        peer.call::<CreateItem>(&task).await?.map_err(no)?;
+        Ok(())
+    })
+    .await?;
+    drop(peer);
+    terminate(&mut daemon).await
+}
+
+/// A calendar with more than one answer holds: what does not fit is counted.
+#[tokio::test]
+async fn the_largest_answer_arrives() -> Result<()> {
+    const ALL: usize = 1500;
+    let session = Session::new().await?;
+    services::serve_timezone(&session).await?;
+    let mut calendar = String::from("BEGIN:VCALENDAR\r\nVERSION:2.0\r\n");
+    let (title, place) = ("t".repeat(4000), "p".repeat(8000));
+    for number in 0..ALL {
+        let (month, day) = (number % 12 + 1, number % 28 + 1);
+        calendar += &format!(
+            "BEGIN:VEVENT\r\nUID:{number}\r\nDTSTAMP:20260101T000000Z\r\n\
+             DTSTART;VALUE=DATE:2026{month:02}{day:02}\r\nSUMMARY:{title}\r\n\
+             LOCATION:{place}\r\nEND:VEVENT\r\n"
+        );
+    }
+    calendar += "END:VCALENDAR\r\n";
+    let file = session.root.path().join("calendar.ics");
+    fs::write(&file, calendar)?;
+    let path = file.display();
+    let source = format!(r#"{{"id": "work", "kind": "ics-file", "path": "{path}"}}"#);
+    configure(&session, &format!(r#"{{"calendar_sources": [{source}]}}"#))?;
+    let mut daemon = start(&session)?;
+    let mut peer = ready(&session).await?;
+    let mut states = peer.watch::<ActivityChanged>(&()).await?;
+    let read = states.until(|it| it.event_count > 0 || it.error.is_some());
+    let read = read.await?;
+    assert_eq!(
+        (read.error.as_deref(), &read.sources[0].error),
+        (None, &None)
+    );
+    let year = RangeRequest {
+        from_unix_ms: 1_767_225_600_000,
+        to_unix_ms: 1_798_761_600_000,
+    };
+    let answer = peer.call::<QueryRange>(&year).await?;
+    let length = QueryRange::write_answer(&answer)?.length();
+    assert!(length > QueryRange::MOST_ANSWER / 16 * 15, "{length}");
+    let range = answer.map_err(no)?;
+    assert!(range.left_out > 0);
+    assert_eq!(range.events.len() + range.left_out as usize, ALL);
     drop(peer);
     terminate(&mut daemon).await
 }

@@ -1,5 +1,6 @@
 //! Players on the private bus, and a backlight and a keyboard in the folder of the test.
 use std::{
+    collections::HashMap,
     path::PathBuf,
     sync::{Arc, Mutex},
     time::Duration,
@@ -35,6 +36,8 @@ impl Root {
 struct Player {
     status: &'static str,
     done: Done,
+    /// What it plays, with a picture of its own.
+    picture: String,
 }
 
 impl Player {
@@ -52,6 +55,14 @@ impl Player {
     #[zbus(property)]
     fn can_control(&self) -> bool {
         true
+    }
+    #[zbus(property)]
+    fn metadata(&self) -> HashMap<&str, zbus::Variant<'_>> {
+        [("mpris:artUrl", &self.picture)]
+            .into_iter()
+            .filter(|(_, text)| !text.is_empty())
+            .map(|(name, text)| (name, text.as_str().into()))
+            .collect()
     }
     async fn play_pause(
         &mut self,
@@ -82,6 +93,25 @@ impl Player {
     }
 }
 
+async fn play(
+    session: &Session,
+    bus: &str,
+    name: &'static str,
+    player: Player,
+) -> Result<zbus::Connection> {
+    let root = Root {
+        name,
+        done: Arc::clone(&player.done),
+    };
+    let player = zbus::connection::Builder::address(session.address.as_str())
+        .serve_at("/org/mpris/MediaPlayer2", root)
+        .serve_at("/org/mpris/MediaPlayer2", player)
+        .name(bus)
+        .build()
+        .await?;
+    Ok(player)
+}
+
 pub struct Desktop {
     players: Vec<zbus::Connection>,
     pub done: Done,
@@ -97,20 +127,12 @@ impl Desktop {
         let done = Done::default();
         let mut players = Vec::new();
         for (bus, name, status) in [(FIRST, "First", "Playing"), (SECOND, "Second", "Stopped")] {
-            let done = || Arc::clone(&done);
-            let player = zbus::connection::Builder::address(session.address.as_str())
-                .serve_at("/org/mpris/MediaPlayer2", Root { name, done: done() })
-                .serve_at(
-                    "/org/mpris/MediaPlayer2",
-                    Player {
-                        status,
-                        done: done(),
-                    },
-                )
-                .name(bus)
-                .build()
-                .await?;
-            players.push(player);
+            let player = Player {
+                status,
+                done: Arc::clone(&done),
+                picture: String::new(),
+            };
+            players.push(play(session, bus, name, player).await?);
         }
         let desktop = Self {
             players,
@@ -126,6 +148,26 @@ impl Desktop {
         std::fs::write(key.join("max_brightness"), "1")?;
         desktop.caps_lock(false)?;
         Ok(desktop)
+    }
+
+    /// More players come, each with a picture that is part of its address.
+    pub async fn open_players(
+        &mut self,
+        session: &Session,
+        count: usize,
+        picture: &str,
+    ) -> Result<()> {
+        for number in 0..count {
+            let player = Player {
+                status: "Stopped",
+                done: Arc::clone(&self.done),
+                picture: picture.into(),
+            };
+            let bus = format!("org.mpris.MediaPlayer2.more{number}");
+            self.players
+                .push(play(session, &bus, "More", player).await?);
+        }
+        Ok(())
     }
 
     /// The last player goes away.

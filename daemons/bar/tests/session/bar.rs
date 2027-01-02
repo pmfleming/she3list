@@ -13,8 +13,8 @@ use bar_api::status::{
     audio::{self, AudioChanged, MuteRequest, NotAdjusted},
     brightness::{self, BrightnessChanged, NotSet, PercentRequest},
     media::{
-        self, Action, Choice, Choose, MediaChanged, MediaControlMode, ModeRequest, NotChosen,
-        NotOperated, Operate, Operated, Operation, PlaybackStatus, SetMode,
+        self, Action, Choice, Choose, MOST_ART, MOST_PLAYERS, MediaChanged, MediaControlMode,
+        ModeRequest, NotChosen, NotOperated, Operate, Operated, Operation, PlaybackStatus, SetMode,
     },
     search::{self, Catalog, Item, Keep, MOST_BYTES, MOST_ITEMS, Name, NotRanked, Query, Rank},
     theme::{self, Colour, ThemeChanged, ThemeRequest},
@@ -26,7 +26,7 @@ use shelllist_daemon_core::{
 };
 use tokio::{process::Child, time::timeout};
 
-use crate::support::{self, Session, no, peer::PATIENCE, terminate};
+use crate::support::{self, Session, falls_behind, no, peer::PATIENCE, terminate};
 use desktop::{Desktop, FIRST, SECOND};
 
 type Peer = support::peer::Peer<BarDaemon>;
@@ -330,6 +330,80 @@ async fn the_largest_list_is_kept_and_ranked() -> Result<()> {
     let mut keys = peer.call::<Rank>(&query("")).await?.map_err(no)?.keys;
     keys.sort_unstable();
     assert!(keys.iter().eq(list.items.iter().map(|item| &item.key)));
+    terminate(&mut daemon).await
+}
+
+/// Two callers use the same name for a list. Each finds only what is in its own.
+#[tokio::test]
+async fn a_list_belongs_to_the_caller_that_gave_it() -> Result<()> {
+    let session = Session::new().await?;
+    let mut daemon = start(&session)?;
+    let mut one = session.peer(BarDaemon).await?;
+    let mut other = session.peer(BarDaemon).await?;
+    let list = |key: &str| {
+        catalog(vec![Item {
+            key: key.into(),
+            title: "Café".into(),
+            ..Item::default()
+        }])
+    };
+    one.call::<Keep>(&list("one")).await?.map_err(no)?;
+    let none = Err(Refused::Said(NotRanked::NoCatalog));
+    assert_eq!(other.call::<Rank>(&query("cafe")).await?, none);
+    other.call::<Keep>(&list("other")).await?.map_err(no)?;
+    let found = one.call::<Rank>(&query("cafe")).await?.map_err(no)?;
+    assert_eq!(found.keys, ["one"]);
+    drop(one);
+    let found = other.call::<Rank>(&query("cafe")).await?.map_err(no)?;
+    assert_eq!(found.keys, ["other"]);
+    drop(other);
+    terminate(&mut daemon).await
+}
+
+/// The colours change while somebody looks for the best ones, and something plays.
+#[tokio::test]
+async fn whoever_falls_behind_hears_what_it_missed_and_then_the_whole_state() -> Result<()> {
+    let session = Session::new().await?;
+    let mut desktop = Desktop::serve(&session).await?;
+    let picture = "x".repeat(32 * 1024);
+    desktop.open_players(&session, 2, &picture).await?;
+    let mut daemon = start(&session)?;
+    let mut peer = session.peer(BarDaemon).await?;
+    let mut states = peer.watch::<MediaChanged>(&()).await?;
+    states.until(|it| it.players.len() == 4).await?;
+    falls_behind::<_, Snapshot, ThemeChanged, _>(&session, BarDaemon, async |number| {
+        let seed = Colour::new(number as u32 * 20_011 % 0x00ff_ffff);
+        let theme = ThemeRequest { seed, ..TEAL };
+        peer.call::<theme::Configure>(&theme).await?.map_err(no)?;
+        Ok(())
+    })
+    .await?;
+    drop(peer);
+    terminate(&mut daemon).await
+}
+
+/// More players than it tells of, each with the largest picture.
+#[tokio::test]
+async fn the_largest_answer_arrives() -> Result<()> {
+    let session = Session::new().await?;
+    let mut desktop = Desktop::serve(&session).await?;
+    let picture = "x".repeat(MOST_ART as usize);
+    let most = MOST_PLAYERS as usize;
+    desktop.open_players(&session, most + 1, &picture).await?;
+    let mut daemon = start(&session)?;
+    let mut peer = session.peer(BarDaemon).await?;
+    let mut states = peer.watch::<MediaChanged>(&()).await?;
+    // They come one after the other, and the last ones push out the one that has no picture.
+    let told = states.until(|it| {
+        it.players.len() == most && it.players.last().is_some_and(|it| it.art_url == picture)
+    });
+    let told = told.await?;
+    assert_eq!(told.active_player.as_deref(), Some(FIRST));
+    let answer = peer.call::<Snapshot>(&()).await?;
+    assert!(Snapshot::write_answer(&answer)?.length() > 30 * MOST_ART);
+    let players = answer.map_err(no)?.media.state.players;
+    assert_eq!(players.last().unwrap().art_url, picture);
+    drop(peer);
     terminate(&mut daemon).await
 }
 

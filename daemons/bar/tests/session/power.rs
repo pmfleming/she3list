@@ -8,7 +8,7 @@ use std::{path::Path, process::Stdio, sync::atomic::Ordering};
 
 use anyhow::{Context as _, Result, ensure};
 use bar_api::power::{
-    Method, PowerDaemon, Snapshot,
+    MOST_TEXT, Method, PowerDaemon, Snapshot,
     battery::{self, *},
     operations::{self, *},
     profile::{self, *},
@@ -20,7 +20,7 @@ use shelllist_daemon_core::{
     socket::{Answer, Body, Ended, Never, NotDone, Refused, Rule, Unknown},
 };
 
-use crate::support::{self, Session, no, peer::PATIENCE, terminate, within};
+use crate::support::{self, Session, falls_behind, no, peer::PATIENCE, terminate, within};
 use tokio::{process::Child, time::timeout};
 
 type Peer = support::peer::Peer<PowerDaemon>;
@@ -155,7 +155,7 @@ async fn every_declared_method_and_stream_reaches_its_typed_handler() -> Result<
     let refused = ask!(Hibernate, ());
     assert_eq!(refused, Err(Refused::Said(NotBegun::NotSupported)));
     let awake = ask!(SetKeepAwake, KeepAwakeRequest { enabled: true }).map_err(no)?;
-    assert!(awake.power_sleep.available && desktop.is_kept_awake());
+    assert!(awake.power_sleep.keep_awake && desktop.is_kept_awake());
     let refused = ask!(SetPolicy, SleepPolicy::default());
     assert_eq!(refused, Err(Refused::Said(PolicyNotSet::NotManaged)));
     let idle = IdleRequest {
@@ -171,6 +171,9 @@ async fn every_declared_method_and_stream_reaches_its_typed_handler() -> Result<
     let policy = ask!(SetCriticalPolicy, off).map_err(no)?;
     assert!(!policy.policy.critical_battery.enabled);
     // Last, because whoever sleeps does nothing else.
+    let off = KeepAwakeRequest { enabled: false };
+    let asleep = peer.call::<SetKeepAwake>(&off).await?.map_err(no)?;
+    assert!(!asleep.power_sleep.keep_awake && !desktop.is_kept_awake());
     let accepted = ask!(Suspend, ()).map_err(no)?;
     assert_eq!(accepted.operation, Some(Action::Suspend));
     assert_eq!(accepted.power_sleep.operation.action, "suspend");
@@ -203,12 +206,130 @@ async fn every_declared_method_and_stream_reaches_its_typed_handler() -> Result<
         + sleep::Stream::ALL.len();
     assert_eq!(streams, 5);
     drop(peer);
+    terminate(&mut daemon).await
+}
+
+/// While it keeps the computer awake nobody can let it sleep, and it does not go on with that
+/// when it is gone itself.
+#[tokio::test]
+async fn a_computer_that_is_kept_awake_does_not_sleep() -> Result<()> {
+    let session = Session::new().await?;
+    let desktop = services::serve(&session).await?;
+    let mut daemon = start(&session)?;
+    let mut peer = ready(&session).await?;
+    let on = KeepAwakeRequest { enabled: true };
+    let awake = peer.call::<SetKeepAwake>(&on).await?.map_err(no)?;
+    let [inhibitor] = &awake.power_sleep.inhibitors[..] else {
+        anyhow::bail!("{:?}", awake.power_sleep.inhibitors);
+    };
+    assert_eq!(Some(inhibitor.pid), daemon.id());
+    assert_eq!(inhibitor.mode, "block");
+    let mut panel = session.peer(PowerDaemon).await?;
+    let mut states = panel.watch::<PowerSleepChanged>(&()).await?;
+    states.until(|it| it.keep_awake).await?;
+    let refused = panel.call::<Suspend>(&()).await?;
+    assert_eq!(refused, Err(Refused::Said(NotBegun::KeptAwake)));
+    assert_eq!(desktop.locks.load(Ordering::SeqCst), 0);
+    assert_eq!(desktop.sleeps.load(Ordering::SeqCst), 0);
+    drop((peer, panel));
     terminate(&mut daemon).await?;
-    assert!(
-        !desktop.is_kept_awake(),
-        "it still keeps the computer awake"
-    );
+    assert!(!desktop.is_kept_awake(), "nobody is there who wants that");
     Ok(())
+}
+
+/// A change belongs to the connection that began it. Nobody else can look at it or cancel it,
+/// and it is cancelled when its connection ends.
+#[tokio::test]
+async fn a_change_belongs_to_its_connection_and_ends_with_it() -> Result<()> {
+    let session = Session::new().await?;
+    let desktop = services::serve(&session).await?;
+    let mut daemon = start(&session)?;
+    let mut owner = ready(&session).await?;
+    let mut other = session.peer(PowerDaemon).await?;
+    desktop.hold.store(true, Ordering::SeqCst);
+    let change = Change::SetProtection(protect());
+    let begun = owner.call::<Start>(&change).await?.map_err(no)?;
+    let writes = async || Ok((desktop.writes.load(Ordering::SeqCst) == 1).then_some(()));
+    within(writes).await?;
+
+    let which = LookupOperation {
+        operation_id: begun.id.clone(),
+    };
+    let unknown = Refused::Said(NoOperation::NotKnown);
+    assert_eq!(other.call::<Status>(&which).await?, Err(unknown.clone()));
+    assert_eq!(other.call::<Cancel>(&which).await?, Err(unknown.clone()));
+    let mut going = other.watch::<Going>(&begun.id).await?;
+    assert_eq!(going.end().await?, Ended::Refused(unknown.clone()));
+    let seen = owner.call::<Status>(&which).await?.map_err(no)?;
+    assert!(!seen.is_over() && !seen.cancellation_requested);
+
+    // The helper still has it, and nobody can say what it did: that is written down.
+    drop(owner);
+    let state = session.root.path().join("state/bar-daemon");
+    let state = state.join("battery-state.json");
+    let uncertain = async || {
+        let state = std::fs::read_to_string(&state).unwrap_or_default();
+        Ok(state.contains("BAT0").then_some(()))
+    };
+    within(uncertain).await?;
+    assert_eq!(other.call::<Status>(&which).await?, Err(unknown));
+    desktop.hold.store(false, Ordering::SeqCst);
+    desktop.released.notify_waiters();
+    let next = within(async || Ok(other.call::<Start>(&change).await?.ok())).await?;
+    let mut going = other.watch::<Going>(&next.id).await?;
+    let over = going.until(Operation::is_over).await?;
+    assert!(matches!(over.outcome, Some(Ok(_))), "{over:?}");
+    drop(other);
+    terminate(&mut daemon).await
+}
+
+/// Every step of the battery is told, and still not to one who has stopped reading.
+#[tokio::test]
+async fn whoever_falls_behind_hears_what_it_missed_and_then_the_whole_state() -> Result<()> {
+    let session = Session::new().await?;
+    let desktop = services::serve(&session).await?;
+    *desktop.inhibitors.lock().unwrap() = (0..40).map(talkative).collect();
+    let mut daemon = start(&session)?;
+    let mut peer = ready(&session).await?;
+    let mut states = peer.watch::<PowerSleepChanged>(&()).await?;
+    states.until(|it| it.inhibitors.len() == 40).await?;
+    falls_behind::<_, Snapshot, BatteryChanged, _>(&session, PowerDaemon, async |number| {
+        let alerts = AlertPolicyRequest {
+            notify_when_full: Some(number % 2 == 1),
+            ..Default::default()
+        };
+        peer.call::<SetAlertPolicy>(&alerts).await?.map_err(no)?;
+        Ok(())
+    })
+    .await?;
+    drop(peer);
+    terminate(&mut daemon).await
+}
+
+/// What one program says that keeps the computer awake, and says a lot about it.
+fn talkative(process: u32) -> services::Inhibitor {
+    let long = "é".repeat(260);
+    ("idle".into(), long.clone(), long.clone(), long, 1, process)
+}
+
+/// More programs than it tells of want the computer to stay awake.
+#[tokio::test]
+async fn the_largest_answer_arrives() -> Result<()> {
+    let session = Session::new().await?;
+    let desktop = services::serve(&session).await?;
+    *desktop.inhibitors.lock().unwrap() = (0..MOST_INHIBITORS + 9).map(talkative).collect();
+    let mut daemon = start(&session)?;
+    let mut peer = ready(&session).await?;
+    let mut states = peer.watch::<PowerSleepChanged>(&()).await?;
+    let told = states.until(|it| it.available).await?;
+    let answer = peer.call::<Snapshot>(&()).await?;
+    assert!(Snapshot::write_answer(&answer)?.length() > 12 * 1024 * 1024);
+    let all = answer.map_err(no)?.power_sleep.state.inhibitors;
+    assert_eq!(all, told.inhibitors);
+    assert_eq!(all.len(), MOST_INHIBITORS as usize);
+    assert_eq!(all[9].why, "é".repeat(MOST_TEXT as usize / 2));
+    drop(peer);
+    terminate(&mut daemon).await
 }
 
 /// Every watch begins with the whole state, and what changes follows, with the next number.
@@ -220,9 +341,12 @@ async fn a_watch_begins_with_the_state_and_hears_what_changes() -> Result<()> {
     let mut peer = ready(&session).await?;
     let mut panel = session.peer(PowerDaemon).await?;
     let mut batteries = panel.watch::<BatteryChanged>(&()).await?;
-    let first = batteries.state().await?;
-    let snapshot = peer.call::<Snapshot>(&()).await?.map_err(no)?;
-    assert_eq!(snapshot.battery, first);
+    let snapshot = peer.call::<Snapshot>(&()).await?.map_err(no)?.battery;
+    let revision = snapshot.publication.revision;
+    let first = batteries
+        .until(|it| it.publication.revision == revision)
+        .await?;
+    assert_eq!(snapshot, first);
 
     let changed = peer.call::<SetProtection>(&protect()).await?.map_err(no)?;
     let told = batteries

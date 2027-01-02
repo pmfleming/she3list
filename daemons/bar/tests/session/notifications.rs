@@ -23,7 +23,7 @@ use shelllist_daemon_core::{
 use tokio::{process::Child, time::timeout};
 use zbus::OwnedVariant;
 
-use crate::support::{Session, no, peer::PATIENCE, terminate};
+use crate::support::{Session, falls_behind, no, peer::PATIENCE, terminate};
 
 type Hints = std::collections::HashMap<String, OwnedVariant>;
 
@@ -47,6 +47,10 @@ impl Sender {
     }
 
     async fn send(&self, summary: &str, replaces: u32) -> Result<u32> {
+        self.send_with(summary, "", replaces).await
+    }
+
+    async fn send_with(&self, summary: &str, text: &str, replaces: u32) -> Result<u32> {
         let actions = ["open", "Open", "inline-reply", "Reply"];
         let hints = Hints::new();
         let body = (
@@ -54,7 +58,7 @@ impl Sender {
             replaces,
             "",
             summary,
-            "",
+            text,
             &actions[..],
             hints,
             0,
@@ -344,6 +348,49 @@ async fn a_second_daemon_ends_before_it_touches_anything() -> Result<()> {
     let status = timeout(PATIENCE, start(&session)?.wait()).await??;
     ensure!(!status.success());
     peer.call::<Snapshot>(&()).await?.map_err(no)?;
+    drop(peer);
+    terminate(&mut daemon).await
+}
+
+/// A notification that is replaced again and again, and has a lot to say.
+#[tokio::test]
+async fn whoever_falls_behind_hears_what_it_missed_and_then_the_whole_state() -> Result<()> {
+    let session = Session::new().await?;
+    let mut daemon = start(&session)?;
+    drop(session.peer(NotificationDaemon).await?);
+    let sender = Sender::of(&session).await?;
+    let text = "x".repeat(60_000);
+    let id = sender.send_with("Progress", &text, 0).await?;
+    falls_behind::<_, Snapshot, NotificationActiveChanged, _>(
+        &session,
+        NotificationDaemon,
+        async |number| {
+            let summary = format!("Progress {number}");
+            let same = sender.send_with(&summary, &text, id).await?;
+            ensure!(same == id);
+            Ok(())
+        },
+    )
+    .await?;
+    terminate(&mut daemon).await
+}
+
+/// As many as there may be, and each as long as one may be.
+#[tokio::test]
+async fn the_largest_answer_arrives() -> Result<()> {
+    let session = Session::new().await?;
+    let mut daemon = start(&session)?;
+    let mut peer = session.peer(NotificationDaemon).await?;
+    let sender = Sender::of(&session).await?;
+    let text = "x".repeat(65_536);
+    for number in 0..210 {
+        sender.send_with(&number.to_string(), &text, 0).await?;
+    }
+    let answer = peer.call::<Snapshot>(&()).await?;
+    assert!(Snapshot::write_answer(&answer)?.length() > 12 * 1024 * 1024);
+    let all = answer.map_err(no)?;
+    assert_eq!(all.active.notifications.len(), 200);
+    assert!(all.active.notifications.iter().all(|it| it.body == text));
     drop(peer);
     terminate(&mut daemon).await
 }

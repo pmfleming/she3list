@@ -16,7 +16,7 @@ use bar_api::power::{
 };
 use shelllist_daemon_core::{
     api::{Call as _, Daemon as _, Watch as _},
-    socket::{Answer, Body, Ended, NotDone, Refused, Unknown},
+    socket::{Answer, Body, Ended, Event, NotDone, Refused, Unknown},
 };
 use shelllist_daemon_tokio::frames::{FrameLimits, FrameListener};
 use tokio::{
@@ -351,6 +351,39 @@ async fn a_reader_that_hangs_ends_alone_and_its_change_with_it() -> Result<()> {
     begin_when_free(&mut healthy, protect()).await?;
     drop(stalled);
     bench.steps.may_end.add_permits(1);
+    bench.stop().await
+}
+
+/// The battery takes more steps than the daemon keeps before the connection looks: whoever
+/// listens hears how many it has missed before it hears the others.
+#[tokio::test]
+async fn steps_that_come_too_fast_are_counted_as_missed() -> Result<()> {
+    const STEPS: u8 = 200;
+    const KEPT: u64 = 128;
+    let limits = FrameLimits {
+        unsent_events: STEPS.into(),
+        ..Default::default()
+    };
+    let bench = Bench::start(limits).await?;
+    let mut peer = bench.peer().await?;
+    let mut states = peer.watch::<BatteryChanged>(&()).await?;
+    states.state().await?;
+    // Nobody else runs meanwhile.
+    tokio::task::unconstrained(async {
+        for percentage in 1..=STEPS {
+            let state = BatteryState {
+                percentage,
+                ..Default::default()
+            };
+            bench.state.update_battery(state).await;
+        }
+    })
+    .await;
+    let Ok(Event::Missed(missed)) = states.next().await? else {
+        panic!("steps were lost and nobody was told");
+    };
+    assert!(missed >= u64::from(STEPS) - KEPT, "{missed}");
+    states.until(|it| it.percentage == STEPS).await?;
     bench.stop().await
 }
 

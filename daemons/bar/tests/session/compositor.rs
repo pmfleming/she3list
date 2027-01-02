@@ -28,7 +28,7 @@ use shelllist_daemon_core::{
 };
 use tokio::{process::Child, time::timeout};
 
-use crate::support::{self, Session, no, peer::PATIENCE, terminate, within};
+use crate::support::{self, Session, falls_behind, no, peer::PATIENCE, terminate, within};
 use desktop::{Desktop, SIGNATURE};
 use displays::{
     focus::Value,
@@ -524,6 +524,47 @@ async fn the_command_for_a_key_asks_the_daemon() -> Result<()> {
     assert!(!nowhere.status.success());
     let error = String::from_utf8(nowhere.stderr)?;
     assert!(error.contains("workspace command failed"), "{error}");
+    terminate(&mut daemon).await
+}
+
+/// A window with a long title that changes all the time, as one of a browser does.
+#[tokio::test]
+async fn whoever_falls_behind_hears_what_it_missed_and_then_the_whole_state() -> Result<()> {
+    let session = Session::new().await?;
+    let desktop = Desktop::serve(&session).await?;
+    let title = "x".repeat(60_000);
+    desktop.rename(&title);
+    let mut daemon = start(&session, false)?;
+    let peer = ready(&session).await?;
+    falls_behind::<_, Snapshot, WorkspacesChanged, _>(&session, CompositorDaemon, async |number| {
+        desktop.rename(&format!("{number} {title}"));
+        Ok(())
+    })
+    .await?;
+    drop(peer);
+    terminate(&mut daemon).await
+}
+
+/// As much as the compositor says at once, which is more than all other states together.
+#[tokio::test]
+async fn the_largest_answer_arrives() -> Result<()> {
+    let session = Session::new().await?;
+    let desktop = Desktop::serve(&session).await?;
+    let title = "x".repeat(9 * 1024 * 1024);
+    desktop.rename(&title);
+    let mut daemon = start(&session, false)?;
+    let mut peer = ready(&session).await?;
+    // The compositor has 2 seconds for an answer. So much may take longer on a busy machine:
+    // then the workspaces are away until they are read again.
+    let all = within(async || {
+        let all = peer.call::<Snapshot>(&()).await?.map_err(no)?;
+        Ok(all.workspaces.available.then_some(all))
+    })
+    .await?;
+    assert_eq!(all.workspaces.workspaces[0].last_window_title, title);
+    let length = Snapshot::write_answer(&Ok(all))?.length();
+    assert!(length > 9 * 1024 * 1024);
+    drop(peer);
     terminate(&mut daemon).await
 }
 

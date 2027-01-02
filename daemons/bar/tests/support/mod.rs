@@ -1,9 +1,14 @@
 //! The session daemons as processes of their own, on a private bus that stands in for both of
 //! the host's and in folders of the test.
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result, bail, ensure};
+use bar_api::published::Published;
 use rustix::process::{Pid, Signal, kill_process};
-use shelllist_daemon_core::{api::Daemon, socket::Refused};
+use shelllist_daemon_core::{
+    api::{CallTo, Daemon, WatchOf},
+    socket::{Event, Refused},
+};
 use std::{
+    fmt::Debug,
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     process::Stdio,
@@ -132,6 +137,80 @@ impl Session {
 /// A refusal where the test expects none.
 pub fn no<E: std::fmt::Debug>(refused: Refused<E>) -> anyhow::Error {
     anyhow::anyhow!("refused: {refused:?}")
+}
+
+/// More than a connection keeps of one watch.
+const CHANGES: usize = 24;
+
+/// One caller stops reading while `W` tells every `change`, and then reads again. It hears how
+/// many it has missed and then the whole state, and at last the newest one. Another caller hears
+/// of every change meanwhile.
+///
+/// Many answers of `C` wait for the slow caller before all that. One that reads nothing at all for
+/// 5 seconds is let go, so on a slow machine it takes some of them every 2 seconds.
+pub async fn falls_behind<D, C, W, T>(
+    session: &Session,
+    daemon: D,
+    mut change: impl AsyncFnMut(usize) -> Result<()>,
+) -> Result<()>
+where
+    D: Daemon,
+    C: CallTo<D, Params = ()>,
+    W: WatchOf<D, Part = (), State = Published<T>, Refused: Debug>,
+    T: Debug + PartialEq,
+{
+    let mut slow = session.peer(daemon).await?;
+    let mut slowly = slow.watch::<W>(&()).await?;
+    let first = slowly.state().await?;
+    let mut other = session.peer(daemon).await?;
+    let mut states = other.watch::<W>(&()).await?;
+    let mut newest = states.state().await?;
+    let bytes = C::write_answer(&other.call::<C>(&()).await?)?.length();
+    ensure!(bytes > 30 * 1024, "{bytes} bytes do not fill the socket");
+    slow.hang();
+    for _ in 0..60 {
+        slow.ask::<C>(&()).await?;
+    }
+    let changes = async {
+        for number in 0..CHANGES {
+            change(number).await?;
+            let known = newest.publication.revision;
+            let newer = states.until(|it| it.publication.revision > known).await;
+            newest = newer.with_context(|| format!("change {number} was not told"))?;
+        }
+        Ok::<_, anyhow::Error>(())
+    };
+    let sips = async {
+        loop {
+            sleep(Duration::from_secs(2)).await;
+            slow.sip();
+        }
+    };
+    tokio::select! {
+        changed = changes => changed?,
+        () = sips => {}
+    }
+    slow.read_on();
+    let (mut heard, mut all_missed) = (first, 0);
+    while heard.publication.revision < newest.publication.revision {
+        let mut event = slowly.next().await?;
+        if let Ok(Event::Missed(missed)) = event {
+            ensure!(missed > 0);
+            all_missed += missed;
+            event = slowly.next().await?;
+        }
+        let Ok(Event::State(state)) = event else {
+            bail!("no state of {} came: {event:?}", W::NAME);
+        };
+        ensure!(state.publication.epoch == heard.publication.epoch);
+        ensure!(state.publication.revision > heard.publication.revision);
+        heard = state;
+    }
+    if heard.publication == newest.publication {
+        ensure!(heard == newest, "one number for two states");
+    }
+    ensure!(all_missed > 0, "nothing was missed");
+    Ok(())
 }
 
 /// As the user manager ends it, and it goes away in order.
