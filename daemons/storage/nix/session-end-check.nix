@@ -142,7 +142,19 @@ pkgs.testers.runNixOSTest {
     owner("storage-daemon scan")
     machine.shutdown()
     machine.start()
-    machine.wait_for_unit("multi-user.target")
+    started()
     cleaned(last, cache)
+
+    # A disk without a block left for the owner is when a person asks for a cleanup.
+    cache = cold_cache("on-a-full-disk")
+    owner("storage-daemon scan")
+    full = "/home/owner/full"
+    for size in ["1M", "4k"]:
+        owner(f"true; dd if=/dev/zero bs={size} status=none >> {full} || true")
+    machine.fail(f"su owner -c 'echo no room > {full}-no-more'")
+    print(owner(client + " --as-measured"))
+    assert files(cache) == 0
+    assert machine.succeed(f"ls {state}/removals") == ""
+    machine.succeed(f"rm {full}*")
   '';
 }
