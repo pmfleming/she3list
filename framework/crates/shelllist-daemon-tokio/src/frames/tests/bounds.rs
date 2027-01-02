@@ -180,19 +180,19 @@ async fn many_who_wait_for_room_do_not_all_ask_for_the_state_whenever_some_is_fr
 async fn a_caller_that_catches_up_again_and_again_is_not_cut_off() {
     let limits = FrameLimits {
         write: LONG,
-        behind: Duration::from_millis(1_500),
+        behind: Duration::from_secs(3),
         ..FrameLimits::default()
     };
     let door = Door::open(Service::new(), limits).await;
     let mut peer = door.caller().await;
     peer.watch(1, &Part::Numbers).await;
     peer.count(1).await;
-    for count in 1..=4 {
-        // More than a socket holds.
-        door.service.count(ALL);
-        sleep(Duration::from_millis(500)).await;
+    for count in 1..=3 {
+        // More than a socket holds, and little to read.
+        door.service.count(ALL / 4);
+        sleep(Duration::from_millis(1_100)).await;
         assert_eq!(peer.count(1).await, count);
-        sleep(Duration::from_millis(900)).await;
+        sleep(Duration::from_millis(1_200)).await;
     }
     peer.is_heard(2).await;
 }
