@@ -321,7 +321,7 @@ async fn a_frozen_player_is_bounded_and_dropped() {
     assert!(cache.is_empty());
 }
 
-/// Says more than anybody can want to read, as any program on the bus may.
+/// Says more than is told of one, as any program on the bus may.
 struct LoudPlayer;
 #[zbus::interface(name = "org.mpris.MediaPlayer2.Player")]
 impl LoudPlayer {
@@ -334,9 +334,9 @@ impl LoudPlayer {
         let long =
             |bytes: usize| OwnedVariant::try_from(zbus::Variant::from("é".repeat(bytes / 2)));
         HashMap::from([
-            ("xesam:title".into(), long(1024 * 1024).unwrap()),
-            ("xesam:album".into(), long(1024 * 1024).unwrap()),
-            ("mpris:artUrl".into(), long(1024 * 1024).unwrap()),
+            ("xesam:title".into(), long(2 * MOST_TEXT as usize).unwrap()),
+            ("xesam:album".into(), long(2 * MOST_TEXT as usize).unwrap()),
+            ("mpris:artUrl".into(), long(MOST_ART as usize + 2).unwrap()),
         ])
     }
 }
@@ -350,7 +350,9 @@ async fn what_players_say_always_fits_an_event() {
     let store = StateStore::default();
     let service = MediaService::default();
     let mut enrichment = enrichment::Enrichment::default();
-    let names: Vec<_> = (0..40).map(|n| format!("{PREFIX}loud{n}")).collect();
+    let names: Vec<_> = (0..MOST_PLAYERS + 2)
+        .map(|n| format!("{PREFIX}loud{n}"))
+        .collect();
     refresh_players(
         &connection,
         &store,
