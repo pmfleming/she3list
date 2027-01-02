@@ -96,7 +96,13 @@ pub trait BluetoothBackend: Send + Sync {
     fn remember_audio_profile(&self, _device_key: &str, _profile_key: &str) -> Result<()> {
         anyhow::bail!("audio profile persistence is unavailable")
     }
-    async fn obex_target(&self, device_key: &str) -> Result<ObexTarget>;
+    /// Where files for this device go. `waits` is called, once, if something else is being done
+    /// with the device and this has to wait for its turn.
+    async fn obex_target(
+        &self,
+        device_key: &str,
+        waits: &(dyn Fn() + Send + Sync),
+    ) -> Result<ObexTarget>;
     async fn obex_remote(&self, source: &str, destination: &str) -> Result<ObexRemote>;
     async fn device_operation(
         &self,

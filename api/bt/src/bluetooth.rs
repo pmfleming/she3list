@@ -200,7 +200,8 @@ shelllist_daemon_core::declare_api! {
             handler: file_service, policy: READ, example: (),
             result_example: FileService { available: true, asks: false },
         }
-        /// Answers when the device has taken the connection.
+        /// Answers when the device has taken the connection, or at once if something else is being
+        /// done with it: the file is `Waiting` then, and `Files` says what becomes of it.
         SendFile {
             name: "bluetooth.obex.send", params: SendFileParams, result: File, refuses: NotSent,
             then: FileProgress, handler: send_file,

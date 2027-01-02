@@ -9,22 +9,23 @@ use std::{
     time::Duration,
 };
 
+use anyhow::{Result, anyhow};
 use bt_api::{
     MAX_ENDED_OPERATIONS, OPERATION_RETENTION_SECONDS,
     params::{FileAnswer, SendFile},
-    refusals::{NoRequest, NotSent, Trouble},
-    requests::{File, FileService, MOST_SENT, MOST_SENT_OF_ONE},
+    refusals::{Fault, NoRequest, NotSent, Trouble},
+    requests::{File, FileService, FileState, MOST_SENT, MOST_SENT_OF_ONE},
 };
 use shelllist_daemon_core::{
     RecentResults,
-    socket::{Answer, NotDone, Refused},
+    socket::{Answer, NotDone, Refused, Unknown},
 };
 use shelllist_daemon_tokio::frames::refusal;
 use tokio::sync::{oneshot, watch};
 
 use crate::{
     Config,
-    backend::{BluetoothBackend, said_as},
+    backend::{BluetoothBackend, fault, said_as},
     board::Board,
     obex,
     places::{Place, Places},
@@ -55,7 +56,11 @@ impl ObexCoordinator {
     ) -> Arc<Self> {
         let files = Arc::<Board<File>>::default();
         Arc::new(Self {
-            outgoing: OutgoingTransfers::new(Arc::clone(&backend), Arc::clone(&files)),
+            outgoing: OutgoingTransfers::new(
+                Arc::clone(&backend),
+                Arc::clone(&files),
+                stopping.clone(),
+            ),
             incoming: obex::IncomingBroker::new(
                 backend,
                 Arc::clone(&files),
@@ -155,6 +160,7 @@ impl Sent {
 
 pub(super) struct OutgoingTransfers {
     backend: Arc<dyn BluetoothBackend>,
+    stopping: Stopping,
     sequence: AtomicU64,
     places: Places,
     files: Arc<Board<File>>,
@@ -167,9 +173,14 @@ fn locked(sent: &Mutex<Sent>) -> MutexGuard<'_, Sent> {
 }
 
 impl OutgoingTransfers {
-    fn new(backend: Arc<dyn BluetoothBackend>, files: Arc<Board<File>>) -> Self {
+    fn new(
+        backend: Arc<dyn BluetoothBackend>,
+        files: Arc<Board<File>>,
+        stopping: Stopping,
+    ) -> Self {
         Self {
             backend,
+            stopping,
             sequence: AtomicU64::new(1),
             places: Places::new(MOST_SENT, MOST_SENT_OF_ONE),
             files,
@@ -189,6 +200,7 @@ impl OutgoingTransfers {
         self.tasks.finish(STOP_LIMIT).await;
     }
 
+    /// Answers when obexd has the file, or before: when it has to wait for its turn.
     pub(super) async fn start(
         &self,
         SendFile { device_key, path }: SendFile,
@@ -197,46 +209,52 @@ impl OutgoingTransfers {
         tracing::info!(%device_key, "outgoing OBEX transfer requested");
         let place = self.places.take(owner);
         let place = place.ok_or(Refused::NotDone(NotDone::Busy))?;
-        let target = self.backend.obex_target(&device_key).await;
-        let target = target.map_err(|error| {
-            tracing::warn!(%device_key, error = %format!("{error:#}"), "no address to send a file to");
-            said_as(refusal::<Trouble>(error), NotSent::Said)
-        })?;
-        let transfer = obex::start_file(&target.source, &target.destination, &path).await;
-        let transfer = transfer.map_err(|error| {
-            tracing::warn!(%device_key, error = %format!("{error:#}"), "could not start outgoing OBEX transfer");
+        let chosen = obex::choose(&path).map_err(|error| {
+            tracing::warn!(%device_key, error = %format!("{error:#}"), "no file to send");
             refusal::<NotSent>(error)
         })?;
         let number = self.sequence.fetch_add(1, Ordering::Relaxed);
         let request_id = format!("obex-transfer-{number}");
-        let size = transfer.size;
-        let queued = obex::outgoing(&request_id, &device_key, &transfer.file_name, size);
-        tracing::info!(%request_id, %device_key, size, "outgoing OBEX transfer queued");
+        let waiting = obex::outgoing(&request_id, &device_key, &chosen.name, chosen.size);
         let (cancel, cancelled) = oneshot::channel();
-        let (tell, steps) = watch::channel(queued.clone());
+        let (tell, steps) = watch::channel(waiting.clone());
         let sending = Sending {
             owner: owner.to_owned(),
             cancel: Some(cancel),
             steps,
             _place: place,
         };
+        // From now on it ends with its caller, also while it waits.
         locked(&self.sent)
             .active
             .insert(request_id.clone(), sending);
-        self.files.put(queued.clone());
-        let (files, sent) = (Arc::clone(&self.files), Arc::clone(&self.sent));
-        let mut progress = obex::Progress::new(queued.clone(), move |file: &File| {
-            // In one order for whoever watches one, and whoever watches all.
-            tell.send_replace(file.clone());
-            files.put(file.clone());
-        });
+        let files = Arc::clone(&self.files);
+        let (answer, answered) = oneshot::channel();
+        let mut errand = Errand {
+            backend: Arc::clone(&self.backend),
+            stopping: self.stopping.clone(),
+            chosen,
+            progress: obex::Progress::new(waiting, move |file: &File| {
+                // In one order for whoever watches one, and whoever watches all.
+                tell.send_replace(file.clone());
+                files.put(file.clone());
+            }),
+            answer: Some(answer),
+            refused: None,
+        };
+        let sent = Arc::clone(&self.sent);
         self.tasks.spawn(async move {
-            let run = transfer.run(cancelled, |update| progress.update(update));
+            let run = errand.run(cancelled);
             let result = crate::task::catch("outgoing OBEX transfer", run).await;
-            progress.finish(result);
-            locked(&sent).end(&request_id);
+            let Some((answer, refused)) = errand.ends(result) else {
+                return locked(&sent).end(&request_id);
+            };
+            // First its place is free again.
+            locked(&sent).active.remove(&request_id);
+            let _ = answer.send(Err(refused));
         });
-        Ok(queued)
+        let unknown = Err(Refused::Unknown(Unknown::Unconfirmed));
+        answered.await.unwrap_or(unknown)
     }
 
     /// One file from how it is now to its end, also if it is over.
@@ -272,6 +290,119 @@ impl OutgoingTransfers {
     }
 }
 
+type Asker = oneshot::Sender<Answer<File, NotSent>>;
+
+/// One file on its way to obexd and through it.
+struct Errand<F> {
+    backend: Arc<dyn BluetoothBackend>,
+    stopping: Stopping,
+    chosen: obex::Chosen,
+    progress: obex::Progress<F>,
+    /// `None`: whoever wants it sent has an answer, and hears the rest from the state.
+    answer: Option<Asker>,
+    refused: Option<Refused<NotSent>>,
+}
+
+impl<F: FnMut(&File) + Send> Errand<F> {
+    async fn run(&mut self, mut cancelled: oneshot::Receiver<()>) -> Result<()> {
+        let begun = self.begins(&mut cancelled).await;
+        match begun {
+            Ok(Some(transfer)) => {
+                self.progress.begins(transfer.size);
+                self.answers();
+                let file = self.progress.file();
+                let (request_id, device_key) = (&file.request_id, &file.device_key);
+                tracing::info!(%request_id, %device_key, "outgoing OBEX transfer queued");
+                let progress = &mut self.progress;
+                transfer.run(cancelled, |it| progress.update(it)).await
+            }
+            Ok(None) => {
+                self.is(FileState::Cancelled);
+                Ok(())
+            }
+            Err(refused) => {
+                let file = self.progress.file();
+                tracing::warn!(device_key = %file.device_key, ?refused, "could not start outgoing OBEX transfer");
+                if self.answer.is_some() {
+                    self.refused = Some(refused);
+                } else {
+                    self.progress.becomes(FileState::Failed(why(refused)));
+                }
+                Ok(())
+            }
+        }
+    }
+
+    /// Waits for its turn, and gives the file to obexd. `None`: it was stopped before that.
+    async fn begins(
+        &mut self,
+        cancelled: &mut oneshot::Receiver<()>,
+    ) -> Result<Option<obex::ActiveTransfer>, Refused<NotSent>> {
+        let (backend, stopping) = (Arc::clone(&self.backend), self.stopping.clone());
+        let device_key = self.progress.file().device_key.clone();
+        let (tell, mut waits) = oneshot::channel();
+        let tell = Mutex::new(Some(tell));
+        let has_to_wait = move || {
+            let tell = tell.lock().unwrap_or_else(|p| p.into_inner()).take();
+            tell.map(|it| it.send(()));
+        };
+        let mut waiting = false;
+        let mut target = backend.obex_target(&device_key, &has_to_wait);
+        let target = loop {
+            tokio::select! {
+                biased;
+                () = stopping.begun() => return Ok(None),
+                _ = &mut *cancelled => return Ok(None),
+                Ok(()) = &mut waits, if !waiting => {
+                    waiting = true;
+                    self.is(FileState::Waiting);
+                }
+                target = &mut target => break target,
+            }
+        };
+        let target = target.map_err(|error| said_as(refusal::<Trouble>(error), NotSent::Said))?;
+        // From here on obexd may have a session for it. That is not broken off, but at a stop.
+        let begun = stopping.unless(obex::start_file(&target, &self.chosen));
+        match begun.await {
+            Some(begun) => begun.map(Some).map_err(refusal::<NotSent>),
+            None => Err(Refused::Unknown(Unknown::Unconfirmed)),
+        }
+    }
+
+    /// Says how it is, and answers with that whoever waits for an answer.
+    fn is(&mut self, state: FileState) {
+        self.progress.becomes(state);
+        self.answers();
+    }
+
+    /// With how it is. Only once.
+    fn answers(&mut self) {
+        if let Some(answer) = self.answer.take() {
+            let _ = answer.send(Ok(self.progress.file().clone()));
+        }
+    }
+
+    /// With a refusal, and who waits for it, if it was never begun.
+    fn ends(self, result: Result<()>) -> Option<(Asker, Refused<NotSent>)> {
+        let Some(answer) = self.answer else {
+            self.progress.finish(result);
+            return None;
+        };
+        let refused = self.refused.or_else(|| result.err().map(refusal));
+        let unknown = Refused::Unknown(Unknown::Unconfirmed);
+        Some((answer, refused.unwrap_or(unknown)))
+    }
+}
+
+/// In the words for something that was begun.
+fn why(refused: Refused<NotSent>) -> Fault {
+    match refused {
+        Refused::Said(NotSent::Said(why)) => Fault::Said(why),
+        Refused::Failed { ticket } => Fault::Failed { ticket },
+        other => fault(anyhow!("a file that waited was not sent: {other:?}")),
+    }
+}
+
 fn tell_to_stop(sending: &mut Sending) {
     if let Some(cancel) = sending.cancel.take() {
         let _ = cancel.send(());
@@ -281,11 +412,12 @@ fn tell_to_stop(sending: &mut Sending) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::daemon::tests::{Target, backend_with_target};
 
     #[tokio::test]
     async fn owner_cleanup_releases_all_and_only_its_transfers() {
         let backend = crate::daemon::tests::test_backend(false, false, Arc::default());
-        let transfers = OutgoingTransfers::new(backend, Arc::default());
+        let transfers = OutgoingTransfers::new(backend, Arc::default(), Stopping::default());
         let mut receivers = Vec::new();
         for (id, owner) in [("a", "owner"), ("b", "owner"), ("c", "peer"), ("d", "peer")] {
             let (cancel, receiver) = oneshot::channel();
@@ -314,5 +446,65 @@ mod tests {
             assert!(transfers.follow(id, owner).is_ok());
             assert_eq!(transfers.follow(id, "other").err(), Some(NOT_KNOWN));
         }
+    }
+
+    /// A file that waits for its turn can be stopped, by whoever sends it and by their going,
+    /// and then obexd hears nothing of it. Its place is free after every end.
+    #[tokio::test(start_paused = true)]
+    async fn every_end_before_obexd_gives_the_place_back() {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        let send = || SendFile {
+            device_key: "device".into(),
+            path: file.path().to_str().unwrap().into(),
+        };
+        let ended = async |transfers: &OutgoingTransfers, id: &str| {
+            let mut steps = transfers.follow(id, "owner").unwrap();
+            let over = steps.wait_for(|file| file.state.is_over());
+            let over = tokio::time::timeout(Duration::from_secs(5), over).await;
+            let state = over.expect("no end").unwrap().state.clone();
+            // The place goes right after the word of it.
+            tokio::time::sleep(Duration::from_millis(1)).await;
+            assert_eq!(transfers.places.taken(), 0, "{state:?}");
+            state
+        };
+        for (target, end) in [
+            (Target::Waits, "cancel"),
+            (Target::Waits, "caller"),
+            (Target::Waits, "stop"),
+            (Target::WaitsAndFails, ""),
+            (Target::WaitsAndPanics, ""),
+        ] {
+            let stopping = Stopping::default();
+            let backend = backend_with_target(target);
+            let transfers = OutgoingTransfers::new(backend, Arc::default(), stopping.clone());
+            let waiting = transfers.start(send(), "owner").await.unwrap();
+            assert_eq!(waiting.state, FileState::Waiting);
+            assert_eq!(transfers.places.taken(), 1);
+            let id = waiting.request_id;
+            match end {
+                "cancel" => assert!(transfers.cancel(&id, "owner")),
+                "caller" => transfers.cancel_owner("owner"),
+                "stop" => stopping.begin(),
+                _ => {}
+            }
+            let how = ended(&transfers, &id).await;
+            match target {
+                Target::Waits => assert_eq!(how, FileState::Cancelled, "{end}"),
+                Target::WaitsAndFails => {
+                    assert_eq!(how, FileState::Failed(Fault::Said(Trouble::NotThere)));
+                }
+                _ => assert!(matches!(how, FileState::Failed(Fault::Failed { .. }))),
+            }
+        }
+        // One that is refused was never there.
+        let backend = backend_with_target(Target::Panics);
+        let transfers = OutgoingTransfers::new(backend, Arc::default(), Stopping::default());
+        let refused = transfers.start(send(), "owner").await;
+        assert!(
+            matches!(refused, Err(Refused::Failed { .. })),
+            "{refused:?}"
+        );
+        assert_eq!(transfers.places.taken(), 0);
+        assert!(transfers.files.list().is_empty() && locked(&transfers.sent).active.is_empty());
     }
 }

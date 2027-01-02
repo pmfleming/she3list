@@ -1,4 +1,6 @@
 //! Files that are sent, and files that somebody wants to send here.
+use std::time::Duration;
+
 use bt_api::{
     bluetooth::{
         AnswerFile, CancelFile, FileProgress, Files, GetFileService, GetRequests, OperateDevice,
@@ -6,7 +8,7 @@ use bt_api::{
     },
     params::{self, DeviceOperation, DeviceOperationParams, FileAnswer, RequestParams},
     refusals::{Fault, NoRequest, NotSent, Trouble},
-    requests::{Direction, File, FileState, Stage},
+    requests::{Direction, File, FileState, MOST_COMING_OF_ONE, MOST_SENT_OF_ONE, Stage},
 };
 use shelllist_daemon_core::{
     field_name,
@@ -14,7 +16,9 @@ use shelllist_daemon_core::{
 };
 use tokio::task::JoinHandle;
 
-use super::{BELL, KEYBOARD, LANTERN, NOBODY, Story, answer, ask, obexd, peer::Watching, until};
+use super::{
+    BELL, KEYBOARD, LANTERN, NOBODY, Story, answer, ask, bluez, obexd, peer::Watching, until,
+};
 
 const NOT_KNOWN: Refused<NoRequest> = Refused::Said(NoRequest::NotKnown);
 
@@ -225,14 +229,16 @@ async fn there_are_only_so_many_files_at_once() {
     told.until(|it| it.len() == 64 + 8).await.unwrap();
     let one_more = tokio::time::timeout(super::peer::PATIENCE, story.offers(102)).await;
     assert!(one_more.expect("it is asked too").unwrap().is_err());
-    let files = ask::<GetRequests>(&mut other, &()).await.files;
+    // That one is among those that ended.
+    let mut files = ask::<GetRequests>(&mut other, &()).await.files;
+    files.retain(|it| !it.state.is_over());
     assert_eq!(files.len(), 64 + 8);
     // One that has ended makes room.
+    let busy = FileState::Failed(Fault::Said(Trouble::Busy));
+    let over = move |it: &File| it.state.is_over() && it.state != busy;
     let file = files.iter().find(|it| it.direction == Direction::Incoming);
     ask::<CancelFile>(&mut other, &which(file.unwrap())).await;
-    told.until(|it| it.iter().any(|it| it.state.is_over()))
-        .await
-        .unwrap();
+    told.until(|it| it.iter().any(over)).await.unwrap();
     offered.push(story.offers(103));
     let asks = |it: &File| matches!(it.state, FileState::Asked { .. });
     told.until(|it| it.iter().filter(|it| asks(it)).count() == 8)
@@ -240,7 +246,7 @@ async fn there_are_only_so_many_files_at_once() {
         .unwrap();
     let two = files.iter().find(|it| it.direction == Direction::Outgoing);
     ask::<CancelFile>(&mut story.caller, &which(two.unwrap())).await;
-    told.until(|it| it.iter().filter(|it| it.state.is_over()).count() == 2)
+    told.until(|it| it.iter().filter(|it| over(it)).count() == 2)
         .await
         .unwrap();
     // obexd still has to forget the session of that one.
@@ -250,26 +256,171 @@ async fn there_are_only_so_many_files_at_once() {
     .await;
 }
 
-/// A file takes its turn, as all that is done with a device.
+impl Story {
+    /// Something is done with the device until this is answered.
+    async fn holds(&mut self, device_key: &str) {
+        self.radio.held.hold("Connect");
+        let connect = DeviceOperationParams {
+            key: device_key.into(),
+            operation: DeviceOperation::CONNECT,
+        };
+        let mut asked = self.caller.ask::<OperateDevice>(&connect).await.unwrap();
+        asked.answer().await.unwrap().unwrap();
+        until("BlueZ connects", async || {
+            self.radio.held.waiting("Connect") == 1
+        })
+        .await;
+    }
+
+    fn asked_obexd(&self) -> Vec<&'static str> {
+        self.desk.asked.lock().unwrap().clone()
+    }
+}
+
+/// A file takes its turn, as all that is done with a device. Its caller is told that it waits,
+/// and can stop it then. obexd does not hear of it before.
 #[tokio::test]
 async fn a_file_waits_for_what_is_done_with_its_device() {
     let mut story = Story::begins().await;
     story.obexd_comes().await;
     let lantern = story.device(LANTERN).await;
     let star = story.star(&lantern);
-    story.radio.held.hold("Connect");
-    let connect = DeviceOperationParams {
-        key: lantern,
-        operation: DeviceOperation::CONNECT,
+    let nothing = params::SendFile {
+        path: format!("{}-not", star.path),
+        ..star.clone()
     };
-    let mut asked = story.caller.ask::<OperateDevice>(&connect).await.unwrap();
-    asked.answer().await.unwrap().unwrap();
-    story.is_held("Connect").await;
-    let mut sent = story.caller.ask::<SendFile>(&star).await.unwrap();
-    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
-    assert!(story.desk.asked.lock().unwrap().is_empty());
+    story.holds(&lantern).await;
+    let (waits, mut told) = story.sends(&star).await;
+    assert_eq!((waits.state, waits.size), (FileState::Waiting, 7));
+    assert_eq!(waits.file_name, "Star \"chart\" é.txt");
+    let (stopped, mut stops) = story.sends(&star).await;
+    let listed = ask::<GetRequests>(&mut story.caller, &()).await.files;
+    assert_eq!(listed, [waits.clone(), stopped.clone()]);
+    // What is known without the device is said at once.
+    let none = answer::<SendFile>(&mut story.caller, &nothing).await;
+    assert_eq!(none, Err(Refused::Said(NotSent::NoFile)));
+    ask::<CancelFile>(&mut story.caller, &which(&stopped)).await;
+    let last = stops.until(|it| it.state.is_over()).await.unwrap();
+    assert_eq!(last.state, FileState::Cancelled);
+    assert!(story.asked_obexd().is_empty());
+
     story.radio.held.answer("Connect");
-    sent.answer().await.unwrap().unwrap();
+    let queued = told.until(|it| it.state == FileState::Queued).await;
+    let queued = queued.unwrap();
+    assert_eq!((&queued.request_id, queued.size), (&waits.request_id, 1000));
+    obexd::advance(&story.obexd, 1, "complete", 1000).await;
+    told.until(|it| it.state == FileState::Completed)
+        .await
+        .unwrap();
+    assert_eq!(story.asked_obexd()[..2], ["CreateSession", "SendFile"]);
+
+    // When its turn comes, the device does not take it any more.
+    story.holds(&lantern).await;
+    let (_, mut told) = story.sends(&star).await;
+    let path = bluez::device(bluez::STUDY, LANTERN);
+    let server = story.bluez.object_server();
+    server.remove::<bluez::Device, _>(path).await.unwrap();
+    story.radio.held.answer("Connect");
+    let last = told.until(|it| it.state.is_over()).await.unwrap();
+    let not_there = FileState::Failed(Fault::Said(Trouble::NotThere));
+    assert_eq!(last.state, not_there);
+}
+
+/// Nobody would hear of it, and nobody could stop it.
+#[tokio::test]
+async fn a_file_whose_caller_has_gone_is_not_begun() {
+    let mut story = Story::begins().await;
+    story.obexd_comes().await;
+    let lantern = story.device(LANTERN).await;
+    let star = story.star(&lantern);
+    story.holds(&lantern).await;
+    let mut other = story.other().await;
+    let sent = other.ask::<SendFile>(&star).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    drop(sent);
+    drop(other);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    story.radio.held.answer("Connect");
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(story.asked_obexd(), [""; 0]);
+}
+
+/// However a file ends, another one can be sent in its place.
+#[tokio::test]
+async fn every_end_of_a_file_gives_its_place_back() {
+    let mut story = Story::begins().await;
+    story.obexd_comes().await;
+    let (lantern, bell) = (story.device(LANTERN).await, story.device(BELL).await);
+    let star = story.star(&lantern);
+    let mut number = 0;
+    // It comes to its end, it fails, and it is stopped.
+    for status in ["complete", "error", "stopped"] {
+        let (sent, mut told) = story.sends(&star).await;
+        number += 1;
+        if status == "stopped" {
+            ask::<CancelFile>(&mut story.caller, &which(&sent)).await;
+        } else {
+            obexd::advance(&story.obexd, number, status, 1).await;
+        }
+        told.until(|it| it.state.is_over()).await.unwrap();
+    }
+    // obexd says no, before there is a file.
+    let no = params::SendFile {
+        device_key: bell,
+        ..star.clone()
+    };
+    answer::<SendFile>(&mut story.caller, &no)
+        .await
+        .unwrap_err();
+    // It was stopped, and obexd goes away instead of doing that.
+    story.radio.held.hold("Cancel");
+    let (sent, mut told) = story.sends(&star).await;
+    ask::<CancelFile>(&mut story.caller, &which(&sent)).await;
+    story.is_held("Cancel").await;
+    story.radio.held.answer("Cancel");
+    told.until(|it| it.state.is_over()).await.unwrap();
+    // It is stopped while it waits for its turn.
+    story.holds(&lantern).await;
+    let (sent, mut told) = story.sends(&star).await;
+    ask::<CancelFile>(&mut story.caller, &which(&sent)).await;
+    told.until(|it| it.state.is_over()).await.unwrap();
+    story.radio.held.answer("Connect");
+
+    let room = |story: &Story| {
+        let forgotten = story.asked_obexd();
+        let of = |method| forgotten.iter().filter(|it| **it == method).count();
+        of("SendFile") == of("RemoveSession")
+    };
+    until("obexd has forgotten them", async || room(&story)).await;
+    for sent in 0..MOST_SENT_OF_ONE {
+        let another = answer::<SendFile>(&mut story.caller, &star).await;
+        another.unwrap_or_else(|refused| panic!("{sent}: {refused:?}"));
+    }
+}
+
+/// A device offers more than is asked about at once. Somebody is told of it, once for each
+/// device, and the files that are asked about stay.
+#[tokio::test]
+async fn a_file_too_many_is_shown() {
+    let mut story = Story::begins().await;
+    story.obexd_comes().await;
+    let lantern = story.device(LANTERN).await;
+    let _offered: Vec<_> = (0..MOST_COMING_OF_ONE).map(|_| story.offers(101)).collect();
+    let mut told = story.caller.watch::<Files>(&()).await.unwrap();
+    told.until(|it| it.len() == MOST_COMING_OF_ONE)
+        .await
+        .unwrap();
+    for _ in 0..3 {
+        story.offers(102).await.unwrap().unwrap_err();
+    }
+    let files = ask::<GetRequests>(&mut story.caller, &()).await.files;
+    assert_eq!(files.len(), MOST_COMING_OF_ONE + 1);
+    let turned_away = files.last().unwrap();
+    let busy = FileState::Failed(Fault::Said(Trouble::Busy));
+    assert_eq!(turned_away.state, busy);
+    assert_eq!(turned_away.device_key, lantern);
+    assert_eq!(turned_away.device_name.as_deref(), Some("Paper Lantern"));
+    assert_eq!(turned_away.direction, Direction::Incoming);
 }
 
 #[tokio::test]

@@ -194,9 +194,11 @@ async fn without_bluez_everything_says_so() {
     let answer_to = answer::<StartScan>(&mut story.caller, &search).await;
     let no_scan = Refused::Said(NoScan::Said(Trouble::BluezAway));
     assert_eq!(answer_to.unwrap_err(), no_scan);
+    let star = story.home.join("star.txt");
+    std::fs::write(&star, "twinkle").unwrap();
     let file = params::SendFile {
         device_key: lantern.clone(),
-        path: "/nothing".into(),
+        path: star.to_str().unwrap().into(),
     };
     let answer_to = answer::<SendFile>(&mut story.caller, &file).await;
     let not_sent = Refused::Said(NotSent::Said(Trouble::BluezAway));

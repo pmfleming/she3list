@@ -370,7 +370,7 @@ impl_recovering_backend! {
     fn adapter_operation(adapter_key: &str, operation: &AdapterOperation) -> ();
     fn update_management(change: &ManagementChange) -> After;
     fn update_device_policy(device_key: &str, change: &DevicePolicyChange) -> After;
-    fn obex_target(device_key: &str) -> ObexTarget;
+    fn obex_target(device_key: &str, waits: &(dyn Fn() + Send + Sync)) -> ObexTarget;
     fn obex_remote(source: &str, destination: &str) -> ObexRemote;
     fn device_operation(device_key: &str, operation: &DeviceOperation, progress: OperationProgress) -> After;
 }

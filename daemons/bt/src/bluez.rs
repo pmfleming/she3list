@@ -750,10 +750,20 @@ impl BluetoothBackend for BluezBackend {
         Ok(())
     }
 
-    async fn obex_target(&self, device_key: &str) -> Result<ObexTarget> {
+    async fn obex_target(
+        &self,
+        device_key: &str,
+        waits: &(dyn Fn() + Send + Sync),
+    ) -> Result<ObexTarget> {
         tracing::debug!(%device_key, "resolving outgoing OBEX target");
         let gate = crate::task::device_gate(device_key);
-        let _exclusive = gate.lock().await;
+        let _exclusive = match gate.try_lock() {
+            Ok(exclusive) => exclusive,
+            Err(_) => {
+                waits();
+                gate.lock().await
+            }
+        };
         let (adapter, device) = self.find_device(device_key).await?;
         let paired = bluez_result(device.is_paired().await, "read outgoing OBEX paired state")?;
         let blocked = bluez_result(
@@ -1047,6 +1057,21 @@ impl<T> BluezResultExt<T> for bluer::Result<T> {
     }
 }
 
+/// The word for an error that comes from the bus and not from BlueZ. An error that says neither
+/// that BlueZ is not there nor what else is wrong has none.
+pub(crate) fn of_the_bus(name: &str) -> Option<Trouble> {
+    let name = name.strip_prefix("org.freedesktop.DBus.Error.")?;
+    match name {
+        "ServiceUnknown" | "NameHasNoOwner" | "NoReply" | "Disconnected" => {
+            Some(Trouble::BluezAway)
+        }
+        "Timeout" | "TimedOut" => Some(Trouble::Late),
+        "LimitsExceeded" => Some(Trouble::Busy),
+        name if name.starts_with("Spawn.") => Some(Trouble::BluezAway),
+        _ => None,
+    }
+}
+
 fn bluez_result<T>(result: bluer::Result<T>, operation: &str) -> Result<T> {
     result.map_err(|error| {
         let why = match error.kind {
@@ -1071,21 +1096,6 @@ fn bluez_result<T>(result: bluer::Result<T>, operation: &str) -> Result<T> {
             | bluer::ErrorKind::InvalidName(_) => Some(Trouble::NotTaken),
             _ => None,
         };
-/// The word for an error that comes from the bus and not from BlueZ. An error that says neither
-/// that BlueZ is not there nor what else is wrong has none.
-pub(crate) fn of_the_bus(name: &str) -> Option<Trouble> {
-    let name = name.strip_prefix("org.freedesktop.DBus.Error.")?;
-    match name {
-        "ServiceUnknown" | "NameHasNoOwner" | "NoReply" | "Disconnected" => {
-            Some(Trouble::BluezAway)
-        }
-        "Timeout" | "TimedOut" => Some(Trouble::Late),
-        "LimitsExceeded" => Some(Trouble::Busy),
-        name if name.starts_with("Spawn.") => Some(Trouble::BluezAway),
-        _ => None,
-    }
-}
-
         tracing::warn!(%operation, ?why, %error, "BlueZ operation failed");
         let sentence = format!("{operation}: {error}");
         match why {

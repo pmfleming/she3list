@@ -17,7 +17,7 @@ use bt_api::{
         AdapterChanges, AdapterUpdate, DeviceOperation, RequestParams, SetPowered, StopScan as Stop,
     },
     refusals::Trouble,
-    requests::{Scan, ScanState, Stage},
+    requests::{FileState, Scan, ScanState, Stage},
 };
 use bt_daemon::RadioSwitch;
 use shelllist_daemon_core::socket::{Ended, Refused, Unknown};
@@ -317,6 +317,31 @@ fn what_begins_after_its_caller_has_gone_ends() {
             let over = files.until(|it| it.iter().filter(|it| it.state.is_over()).count() == 1);
             assert_eq!(over.await.unwrap().len(), 2);
             daemon.stop(&world).await;
+        },
+    );
+}
+
+/// A file waits for what else is being done with its device when the daemon stops. obexd never
+/// hears of it.
+#[test]
+fn a_file_that_waits_its_turn_is_not_sent_at_a_stop() {
+    alone(
+        "a_file_that_waits_its_turn_is_not_sent_at_a_stop",
+        async |world| {
+            let mut daemon = Daemon::start(&world).await;
+            world.radio.held.hold("Connect");
+            let connect = daemon.with_the_lantern(DeviceOperation::CONNECT);
+            let mut connects = daemon.caller.ask::<OperateDevice>(&connect).await.unwrap();
+            connects.answer().await.unwrap().unwrap();
+            world.is_held("Connect").await;
+            let file = daemon.a_file(&world);
+            let mut sent = daemon.caller.ask::<SendFile>(&file).await.unwrap();
+            let waiting = sent.answer().await.unwrap().unwrap();
+            assert_eq!(waiting.state, FileState::Waiting);
+            daemon.stop(&world).await;
+            world.radio.held.release();
+            sleep(Duration::from_millis(500)).await;
+            assert!(world.asked().is_empty(), "{:?}", world.asked());
         },
     );
 }
@@ -633,31 +658,6 @@ fn the_radio_switch_is_that_of_the_config() {
     );
 }
 
-fn switch(adapter: &str, powered: bool) -> SetPowered {
-    SetPowered {
-        adapter_key: Some(adapter.into()),
-        powered,
-    }
-}
-
-/// Whether the next daemon finds the first adapter on.
-async fn is_on_after_the_next_start(world: &world::World, adapter: &str) -> bool {
-    let next = Daemon::start(world).await;
-    let adapters = &mut next.snapshot.adapters.iter();
-    let powered = adapters.find(|it| it.key == adapter).unwrap().powered;
-    next.stop(world).await;
-    powered
-}
-
-/// BlueZ has switched an adapter off and ended a connection, and not yet said so when the
-/// daemon stops. The next daemon does not bring back what the caller wanted gone.
-#[test]
-fn what_was_asked_before_a_stop_is_not_undone_by_the_next_start() {
-    alone(
-        "what_was_asked_before_a_stop_is_not_undone_by_the_next_start",
-        async |world| {
-            *world.radio.connects.lock().unwrap() = bluez::Connects::Well;
-            let mut daemon = Daemon::start(&world).await;
 /// A switch on the machine holds one radio off. That one cannot be switched on, and the other
 /// can.
 #[test]
@@ -717,6 +717,31 @@ fn a_radio_that_a_switch_holds_off_stays_off() {
     );
 }
 
+fn switch(adapter: &str, powered: bool) -> SetPowered {
+    SetPowered {
+        adapter_key: Some(adapter.into()),
+        powered,
+    }
+}
+
+/// Whether the next daemon finds the first adapter on.
+async fn is_on_after_the_next_start(world: &world::World, adapter: &str) -> bool {
+    let next = Daemon::start(world).await;
+    let adapters = &mut next.snapshot.adapters.iter();
+    let powered = adapters.find(|it| it.key == adapter).unwrap().powered;
+    next.stop(world).await;
+    powered
+}
+
+/// BlueZ has switched an adapter off and ended a connection, and not yet said so when the
+/// daemon stops. The next daemon does not bring back what the caller wanted gone.
+#[test]
+fn what_was_asked_before_a_stop_is_not_undone_by_the_next_start() {
+    alone(
+        "what_was_asked_before_a_stop_is_not_undone_by_the_next_start",
+        async |world| {
+            *world.radio.connects.lock().unwrap() = bluez::Connects::Well;
+            let mut daemon = Daemon::start(&world).await;
             let study = daemon.study();
             daemon.connects_the_lantern(&world).await;
             assert!(world.remembered().adapter_power[&study]);

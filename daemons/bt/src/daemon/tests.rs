@@ -33,6 +33,18 @@ mod adapter;
 /// Which adapter was told to search, or to stop.
 pub(crate) type ScanningCalls = Arc<StdMutex<Vec<(Option<String>, bool)>>>;
 
+/// What becomes of the way to a device that a file is for.
+#[derive(Clone, Copy, Default, PartialEq)]
+pub(crate) enum Target {
+    #[default]
+    Known,
+    /// Something else is done with the device, and does not end.
+    Waits,
+    WaitsAndFails,
+    Panics,
+    WaitsAndPanics,
+}
+
 #[derive(Default)]
 struct TestBackend {
     /// What is done with a device comes to an end.
@@ -43,6 +55,7 @@ struct TestBackend {
     /// Why, if there is a word for it.
     scan_stop_says: Option<Trouble>,
     scan_stop_panics: bool,
+    target: Target,
     scanning: ScanningCalls,
     adapter: Arc<adapter::Effects>,
 }
@@ -103,7 +116,17 @@ impl BluetoothBackend for TestBackend {
         Ok(None)
     }
 
-    async fn obex_target(&self, _: &str) -> Result<ObexTarget> {
+    async fn obex_target(&self, _: &str, waits: &(dyn Fn() + Send + Sync)) -> Result<ObexTarget> {
+        if !matches!(self.target, Target::Known | Target::Panics) {
+            waits();
+            tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+        }
+        match self.target {
+            Target::Waits => std::future::pending().await,
+            Target::WaitsAndFails => return Err(say(Trouble::NotThere, "a made-up end")),
+            Target::Panics | Target::WaitsAndPanics => panic!("a made-up panic"),
+            Target::Known => {}
+        }
         Ok(ObexTarget {
             source: "00:00:00:00:00:00".into(),
             destination: "11:11:11:11:11:11".into(),
@@ -163,6 +186,13 @@ pub(crate) fn test_backend(
 pub(super) fn stubborn_backend(works: std::time::Duration) -> Arc<dyn BluetoothBackend> {
     Arc::new(TestBackend {
         works,
+        ..Default::default()
+    })
+}
+
+pub(crate) fn backend_with_target(target: Target) -> Arc<dyn BluetoothBackend> {
+    Arc::new(TestBackend {
+        target,
         ..Default::default()
     })
 }

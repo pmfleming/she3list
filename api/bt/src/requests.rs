@@ -122,7 +122,8 @@ pub const MOST_SEARCHES_OF_ONE: usize = 16;
 pub const MOST_SENT: usize = 256;
 pub const MOST_SENT_OF_ONE: usize = 64;
 /// So many files wait for an answer or come in at once at most: from everywhere, and from one
-/// device. One more is refused to the device, and nobody is asked.
+/// device. One more is refused to the device. Nobody is asked, and the list of files has one that
+/// failed as [`Busy`](crate::refusals::Trouble::Busy): one for each device, and the last of them.
 pub const MOST_COMING: usize = 32;
 pub const MOST_COMING_OF_ONE: usize = 8;
 
@@ -233,6 +234,9 @@ pub enum FileState {
     Asked {
         timeout_ms: u64,
     },
+    /// Something else is being done with the device. The file is sent after that.
+    Waiting,
+    /// `obexd` has it.
     Queued,
     Active,
     Suspended,

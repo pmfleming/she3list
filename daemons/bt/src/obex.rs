@@ -10,7 +10,7 @@ use std::{
 
 use anyhow::{Context, Result, bail};
 use bt_api::{
-    refusals::{NoRequest, NotSent, Trouble},
+    refusals::{Fault, NoRequest, NotSent, Trouble},
     requests::{Direction, File, FileState, MOST_COMING, MOST_COMING_OF_ONE},
 };
 use futures::StreamExt;
@@ -20,7 +20,7 @@ use tokio::sync::{Mutex, oneshot};
 use zbus::{DBusError, ObjectPath, OwnedObjectPath, OwnedVariant, Variant, fdo::PropertiesProxy};
 
 use crate::{
-    backend::{BluetoothBackend, ObexRemote, fault},
+    backend::{BluetoothBackend, ObexRemote, ObexTarget, fault},
     board::Board,
     places::{Place, Places},
     task::{Stopping, TaskGroup},
@@ -74,7 +74,7 @@ pub(crate) fn outgoing(request_id: &str, device_key: &str, file_name: &str, size
         device_name: None,
         file_name: file_name.into(),
         media_type: None,
-        state: FileState::Queued,
+        state: FileState::Waiting,
         transferred: 0,
         size,
     }
@@ -107,6 +107,22 @@ impl<F: FnMut(&File)> Progress<F> {
         (self.tell)(&self.file);
     }
 
+    pub(crate) fn file(&self) -> &File {
+        &self.file
+    }
+
+    /// obexd has it, and says how long it is.
+    pub(crate) fn begins(&mut self, size: u64) {
+        self.file.size = size;
+        self.becomes(FileState::Queued);
+    }
+
+    /// Says how it is now.
+    pub(crate) fn becomes(&mut self, state: FileState) {
+        self.file.state = state;
+        (self.tell)(&self.file);
+    }
+
     /// With what became of following it.
     pub(crate) fn finish(mut self, result: Result<()>) {
         let request_id = &self.file.request_id;
@@ -118,8 +134,7 @@ impl<F: FnMut(&File)> Progress<F> {
             }
             Err(error) => {
                 tracing::warn!(%request_id, error = %format!("{error:#}"), "OBEX transfer failed");
-                self.file.state = FileState::Failed(fault(error));
-                (self.tell)(&self.file);
+                self.becomes(FileState::Failed(fault(error)));
             }
         }
     }
@@ -175,7 +190,6 @@ pub struct ActiveTransfer {
     connection: zbus::Connection,
     session_path: OwnedObjectPath,
     transfer_path: OwnedObjectPath,
-    pub file_name: String,
     pub size: u64,
     initial_status: Status,
     initial_transferred: u64,
@@ -353,11 +367,12 @@ impl IncomingBroker {
             .obex_remote(&details.source, &details.destination)
             .await
             .map_err(rejected)?;
-        let place = self
-            .places
-            .take(&remote.device_key)
-            .ok_or_else(|| ObexAgentError::Rejected("too many files come in at once".into()))?;
         let file_name = safe_file_name(&details.name);
+        let Some(place) = self.places.take(&remote.device_key) else {
+            self.files.put(turned_away(remote, details, file_name));
+            let why = "too many files come in at once";
+            return Err(ObexAgentError::Rejected(why.into()));
+        };
         let destination = self
             .download_dir
             .as_deref()
@@ -476,6 +491,22 @@ impl IncomingBroker {
             drop(place);
         });
         destination
+    }
+}
+
+/// One that nobody is asked about, because there are too many. Each device has one of these at
+/// most: it says that there were more, and does not push away what ended before.
+fn turned_away(remote: ObexRemote, details: IncomingDetails, file_name: String) -> File {
+    File {
+        request_id: format!("obex-turned-away-{}", remote.device_key),
+        direction: Direction::Incoming,
+        device_key: remote.device_key,
+        device_name: Some(remote.name),
+        file_name,
+        media_type: details.media_type,
+        state: FileState::Failed(Fault::Said(Trouble::Busy)),
+        transferred: 0,
+        size: details.size,
     }
 }
 
@@ -632,25 +663,41 @@ pub async fn probe() -> Result<()> {
     Ok(())
 }
 
-/// Validate a selected regular file and start an OBEX push between transport addresses.
+/// A file that can be sent.
+pub(crate) struct Chosen {
+    path: String,
+    pub name: String,
+    pub size: u64,
+}
+
+/// What can be said of a file without its device.
+///
+/// # Errors
+/// [`NotSent::NoFile`] and [`NotSent::NotAFile`].
+pub(crate) fn choose(selected_path: &str) -> Result<Chosen> {
+    let path = validate_outgoing_path(selected_path)?;
+    let metadata = std::fs::metadata(&path).context("read outgoing file metadata")?;
+    let name = path.file_name().and_then(|name| name.to_str());
+    Ok(Chosen {
+        name: name
+            .context("outgoing filename is not valid UTF-8")?
+            .to_owned(),
+        size: metadata.len(),
+        path: path
+            .to_str()
+            .context("outgoing path is not valid UTF-8")?
+            .to_owned(),
+    })
+}
+
+/// Start an OBEX push between transport addresses.
 /// Returns ownership of the active transfer for progress monitoring and cancellation.
 ///
 /// # Errors
 /// A [`NotSent`], where there is a word for it.
-pub async fn start_file(
-    source: &str,
-    destination: &str,
-    selected_path: &str,
-) -> Result<ActiveTransfer> {
+pub(crate) async fn start_file(target: &ObexTarget, file: &Chosen) -> Result<ActiveTransfer> {
     tracing::debug!("creating outgoing OBEX session");
-    let path = validate_outgoing_path(selected_path)?;
-    let metadata = std::fs::metadata(&path).context("read outgoing file metadata")?;
-    let file_name = path
-        .file_name()
-        .and_then(|name| name.to_str())
-        .context("outgoing filename is not valid UTF-8")?
-        .to_string();
-    let path = path.to_str().context("outgoing path is not valid UTF-8")?;
+    let path = file.path.as_str();
     let connection = zbus::Connection::session()
         .await
         .context("connect to obexd")?;
@@ -659,9 +706,9 @@ pub async fn start_file(
         .context("create obexd client proxy")?;
     let mut args = HashMap::<&str, Variant<'_>>::new();
     args.insert("Target", Variant::from("opp"));
-    args.insert("Source", Variant::from(source));
+    args.insert("Source", Variant::from(target.source.as_str()));
     let session_path: OwnedObjectPath = client
-        .call("CreateSession", &(destination, args))
+        .call("CreateSession", &(target.destination.as_str(), args))
         .await
         .map_err(|error| not_sent(error, "create OBEX object-push session"))?;
     let transfer_result = async {
@@ -689,8 +736,7 @@ pub async fn start_file(
         connection,
         session_path,
         transfer_path,
-        file_name,
-        size: property(&properties, "Size").unwrap_or(metadata.len()),
+        size: property(&properties, "Size").unwrap_or(file.size),
         initial_status: property::<&str>(&properties, "Status")
             .map_or(Status::Queued, Status::from_obexd),
         initial_transferred: property(&properties, "Transferred").unwrap_or(0),
