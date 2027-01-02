@@ -1,15 +1,17 @@
-//! A device and its account key of Fast Pair go together, also when somebody else has BlueZ
-//! remove the device, and also when nobody was there to see that.
+//! A device goes with all that the daemon has of it, its account key of Fast Pair too: also when
+//! somebody else has BlueZ remove the device, and also when nobody was there to see that.
 //!
-//! For this nothing is remembered but what is known anyway: which devices have a key, and what
-//! BlueZ has. A device that has a key, and that BlueZ does not have although it has its adapter,
+//! For this nothing is remembered but what is known anyway: which devices were paired, and what
+//! BlueZ has. A device that was paired, and that BlueZ does not have although it has its adapter,
 //! is taken as removed, but not at the first look: a list can be short for a moment, when BlueZ
 //! or an adapter comes or goes. It has to be missing twice, some seconds apart, with the same
 //! BlueZ and the same adapters. That is looked at whenever a device goes, whenever BlueZ is
-//! watched anew, and whenever the keyring is open again.
+//! watched anew, and whenever the keyring opens or closes. Nobody sees such a device any more,
+//! and so nobody could ask for its removal.
 use std::{collections::BTreeSet, sync::atomic::Ordering, time::Duration};
 
 use anyhow::Result;
+use bt_api::model::Keyring;
 
 use super::{BluezBackend, snapshot::objects};
 use crate::identity::KeyNote;
@@ -54,33 +56,35 @@ impl Look {
     }
 }
 
-/// What became of the keys of devices that are gone.
-enum Keys {
-    Deleted,
+/// What became of devices that are gone.
+enum Left {
+    Nothing,
     /// It is not certain any more that they are gone.
     LookAgain,
-    NotDeleted,
+    /// A key that could not be deleted, and its device with it.
+    AKey,
 }
 
 pub(super) async fn run(backend: &BluezBackend) {
     let mut before: Option<Look> = None;
     loop {
-        backend.keyring.becomes(true).await;
         tokio::time::sleep(before.as_ref().map_or(SETTLE, |_| BETWEEN)).await;
+        let open = backend.keyring.seen() == Keyring::Open;
         let again = match Look::at(backend).await {
             Ok(mut now) => {
+                // The key of one that has one is waited for, and the keyring says when it opens.
                 now.missing
-                    .retain(|it| backend.identities.key_note(it) == KeyNote::HasOne);
+                    .retain(|it| open || backend.identities.key_note(it) != KeyNote::HasOne);
                 let gone = before.take().map(|it| it.and(&now)).unwrap_or_default();
-                let keys = delete_their_keys(backend, &now, &gone).await;
-                if matches!(keys, Keys::LookAgain) {
+                let left = forget_them(backend, &now, &gone).await;
+                if matches!(left, Left::LookAgain) {
                     continue;
                 }
                 if now.missing.len() > gone.len() {
                     before = Some(now);
                     continue;
                 }
-                matches!(keys, Keys::NotDeleted)
+                open && matches!(left, Left::AKey)
             }
             Err(error) => {
                 // Nothing is known of any device then, and whoever lists them says it.
@@ -91,35 +95,40 @@ pub(super) async fn run(backend: &BluezBackend) {
         };
         tokio::select! {
             () = backend.device_gone.notified() => {}
-            () = backend.keyring.becomes(false) => {}
+            () = backend.keyring.becomes(!open) => {}
             () = tokio::time::sleep(AGAIN), if again => {}
         }
     }
 }
 
-async fn delete_their_keys(backend: &BluezBackend, now: &Look, gone: &BTreeSet<String>) -> Keys {
-    let mut keys = Keys::Deleted;
+async fn forget_them(backend: &BluezBackend, now: &Look, gone: &BTreeSet<String>) -> Left {
+    let mut left = Left::Nothing;
     for device_key in gone {
         let gate = crate::task::device_gate(device_key);
         let _exclusive = gate.lock().await;
         // It may have come again while somebody else had the gate.
         let still = Look::at(backend).await;
         if !still.is_ok_and(|it| now.and(&it).contains(device_key)) {
-            return Keys::LookAgain;
+            return Left::LookAgain;
         }
-        tracing::info!(%device_key, "a device was removed by somebody else; its key goes too");
+        let open = backend.keyring.seen() == Keyring::Open;
         // The others are tried all the same.
         if let Err(error) = backend.keyring.forget(device_key).await {
-            tracing::warn!(%device_key, error = %format!("{error:#}"), "a device is gone, and its key may still be in the keyring");
-            keys = Keys::NotDeleted;
+            left = Left::AKey;
+            let error = format!("{error:#}");
+            if open {
+                tracing::warn!(%device_key, error, "a device is gone, and its key may still be in the keyring");
+            } else {
+                tracing::debug!(%device_key, error, "a device is gone, and waits for the keyring");
+            }
+            continue;
+        }
+        tracing::info!(%device_key, "a device was removed by somebody else; nothing of it is kept");
+        if let Err(error) = backend.nothing_is_left_of(device_key).await {
+            tracing::debug!(error = %format!("{error:#}"), "the state after that is not known");
         }
     }
-    if !gone.is_empty()
-        && let Err(error) = backend.identities.flush().await
-    {
-        tracing::warn!(error = %format!("{error:#}"), "that a key was deleted is not written down");
-    }
-    keys
+    left
 }
 
 /// Whether BlueZ does not have this device any more, by two looks. One is enough to see that it

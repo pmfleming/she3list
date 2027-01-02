@@ -505,6 +505,12 @@ async fn a_device_that_another_hand_removes_takes_its_key_along() {
         store.secrets("device", &bell).is_empty()
     })
     .await;
+    // And so does what else the daemon had of it.
+    until("nothing is left of it", async || {
+        !story.knows_on_the_disk(&bell)
+    })
+    .await;
+    assert!(story.knows_on_the_disk(&lantern));
     assert_eq!(store.secrets("device", &lantern).len(), 1);
 
     store.lock(&keyring, true).await;
@@ -518,6 +524,10 @@ async fn a_device_that_another_hand_removes_takes_its_key_along() {
     store.lock(&keyring, false).await;
     until("its key is deleted too", async || {
         store.secrets("device", &lantern).is_empty()
+    })
+    .await;
+    until("nothing is left of this one either", async || {
+        !story.knows_on_the_disk(&lantern)
     })
     .await;
     assert_eq!((store.done("Unlock"), store.done("Prompt")), (0, 0));
@@ -545,6 +555,26 @@ async fn an_adapter_that_is_pulled_out_takes_no_key_along() {
     assert_eq!(store.secrets("device", &lantern).len(), 1);
 }
 
+impl Story {
+    async fn has_a_policy(&mut self, device: &str) {
+        let policy = DevicePolicyUpdate {
+            key: device.into(),
+            changes: DevicePolicyChange {
+                reconnect_on_resume: Some(Some(true)),
+                ..DevicePolicyChange::default()
+            },
+        };
+        ask::<UpdateDevicePolicy>(&mut self.caller, &policy).await;
+        assert!(self.keeps_a_policy_of(device));
+    }
+
+    fn keeps_a_policy_of(&self, device: &str) -> bool {
+        let policies = self.home.join("state/device-policy.json");
+        let policies = std::fs::read_to_string(policies).unwrap_or_default();
+        policies.contains(device)
+    }
+}
+
 /// BlueZ does not know it any more, and the daemon still has something of it.
 #[tokio::test]
 async fn a_device_that_is_gone_can_still_be_removed() {
@@ -555,14 +585,7 @@ async fn a_device_that_is_gone_can_still_be_removed() {
     store.kept().locked = true;
     let _keyring = store.serve(story.bus.builder()).await;
     story.until_state(|it| it.keyring == Keyring::Locked).await;
-    let policy = DevicePolicyUpdate {
-        key: lantern.clone(),
-        changes: DevicePolicyChange {
-            reconnect_on_resume: Some(Some(true)),
-            ..DevicePolicyChange::default()
-        },
-    };
-    ask::<UpdateDevicePolicy>(&mut story.caller, &policy).await;
+    story.has_a_policy(&lantern).await;
     story.another_hand_removes(bluez::STUDY, LANTERN).await;
     story.until_state(|it| !is_there(it, &lantern)).await;
     let refused = ends(&mut story.caller, &lantern, DeviceOperation::Remove).await;
@@ -576,9 +599,7 @@ async fn a_device_that_is_gone_can_still_be_removed() {
     let removed = ends(&mut story.caller, &lantern, DeviceOperation::Remove).await;
     assert_eq!(removed.stage, Stage::Completed);
     assert!(!story.knows_on_the_disk(&lantern));
-    let policies = story.home.join("state/device-policy.json");
-    let policies = std::fs::read_to_string(policies).unwrap();
-    assert!(!policies.contains(&lantern));
+    assert!(!story.keeps_a_policy_of(&lantern));
     // Now there is nothing of it, and no such device.
     let gone = ends(&mut story.caller, &lantern, DeviceOperation::Remove).await;
     assert_eq!(gone.stage, Stage::Failed(Fault::Said(Trouble::NotThere)));
@@ -690,4 +711,27 @@ async fn the_key_of_a_removed_device_waits_for_a_slow_keyring() {
         store.secrets("device", &lantern).is_empty()
     })
     .await;
+}
+
+/// A device without a key needs no keyring to go.
+#[tokio::test]
+async fn nothing_is_left_of_a_device_without_a_key_that_another_hand_removes() {
+    let mut story = Story::begins().await;
+    let (lantern, bell) = (story.device(LANTERN).await, story.device(BELL).await);
+    let store = Store::default();
+    store.put(&[SCHEMA, ("device", &bell)], &[4; 16]);
+    let keyring = store.serve(story.bus.builder()).await;
+    story.until_state(|it| it.keyring == Keyring::Open).await;
+    store.lock(&keyring, true).await;
+    story.until_state(|it| it.keyring == Keyring::Locked).await;
+    story.has_a_policy(&lantern).await;
+    story.another_hand_removes(bluez::STUDY, LANTERN).await;
+    story.another_hand_removes(bluez::ATTIC, BELL).await;
+    until("nothing is left of it", async || {
+        !story.knows_on_the_disk(&lantern) && !story.keeps_a_policy_of(&lantern)
+    })
+    .await;
+    // This one has a key, and waits for the keyring.
+    assert!(story.knows_on_the_disk(&bell));
+    assert_eq!(store.secrets("device", &bell).len(), 1);
 }

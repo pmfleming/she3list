@@ -101,17 +101,19 @@ not in the database. In memory there is a copy for as long as the keyring is ope
   `KeyLocked`. Nothing is changed then and nothing is remembered for later: the person opens the
   keyring (`OpenKeyring`) and tries again.
 * **Also when somebody else removes the device,** with another program or while this daemon does
-  not run. A device that has a key is taken as removed when BlueZ does not have it although it has
-  its adapter, in two looks five seconds apart, with the same BlueZ and no adapter that came or
-  went between them. Its key is deleted then if the keyring is open, and otherwise when it is open
-  again. **Nobody has to have removed it for that:** BlueZ may have lost its list. After
+  not run. A device that was paired is taken as removed when BlueZ does not have it although it
+  has its adapter, in two looks five seconds apart, with the same BlueZ and no adapter that came
+  or went between them. All that the daemon has of it goes then: its key, its policy, its history
+  and its address. Nobody sees such a device any more, and so nobody could send `Remove` for it.
+  Only one that has a key, or may have one, waits for the keyring to be open, and keeps everything
+  until then. **Nobody has to have removed it for that:** BlueZ may have lost its list. After
   `/var/lib/bluetooth` was cleared, on a new installation with the same home, and with two systems
-  on one home and one adapter, the keys of the devices that BlueZ does not list go too. Nothing is
-  remembered for that but the notes below. The daemon looks when a device goes, when it begins to
-  watch BlueZ, and when the keyring opens (`src/bluez/gone.rs`). An adapter that is pulled out
-  takes no key along. What else the daemon has of such a device goes with `Remove`, which looks
-  twice as well and does not ask BlueZ to remove anything; it is refused in the same way while the
-  key cannot be deleted.
+  on one home and one adapter, what the daemon has of the devices that BlueZ does not list goes
+  too, with their keys. Nothing is remembered for that but the notes below. The daemon looks when
+  a device goes, when it begins to watch BlueZ, and when the keyring opens or closes
+  (`src/bluez/gone.rs`). An adapter that is pulled out takes nothing along. Whoever still has the
+  key of such a device can send `Remove` for it, which looks twice as well and does not ask BlueZ
+  to remove anything; it is refused in the same way while the key cannot be deleted.
 * **Only a device that is known to have no key can go without the keyring.** In
   `device-identities.json` the daemon notes beside the opaque key of a device *that* it has an
   account key, or that it has none, and never the key itself. That it has none is known when the
