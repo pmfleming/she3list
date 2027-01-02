@@ -30,6 +30,8 @@ const WIFI_MODE_AP: u32 = 3;
 const GENERATED_PASSPHRASE_LEN: usize = 12;
 const ACTIVATION_TIMEOUT: Duration = Duration::from_secs(20);
 const ACTIVATION_POLL: Duration = Duration::from_millis(200);
+/// So many profiles that NetworkManager did not let go are remembered.
+const LEFT_HOTSPOTS: usize = 32;
 
 /// Validated hotspot start request; secrets stay in memory and are never logged.
 pub(crate) struct HotspotRequest {
@@ -193,24 +195,28 @@ impl Nm {
 
     fn hotspot_status_for_device(&self, device: HotspotDevice) -> Result<Option<HotspotStatus>> {
         let wifi = self.proxy(&device.path, WIFI_IFACE)?;
-        if wifi.get_property::<u32>("Mode").unwrap_or(0) != WIFI_MODE_AP {
-            return Ok(None);
-        }
+        let mode: Option<u32> = if_there(wifi.get_property("Mode")).context("read the mode")?;
         drop(wifi);
-        let device_proxy = self.proxy(&device.path, DEVICE_IFACE)?;
-        let active_path: OwnedObjectPath = device_proxy
-            .get_property("ActiveConnection")
-            .unwrap_or_default();
-        drop(device_proxy);
-        if active_path.as_str() == "/" {
+        if mode != Some(WIFI_MODE_AP) {
             return Ok(None);
         }
+        // It can have ended since the device was asked: then there is no active connection, or none
+        // to name its profile, or no profile.
+        let device_proxy = self.proxy(&device.path, DEVICE_IFACE)?;
+        let active_path = named_if_there(device_proxy.get_property("ActiveConnection"))
+            .context("read the active connection")?;
+        drop(device_proxy);
+        let Some(active_path) = active_path else {
+            return Ok(None);
+        };
         let active = self.proxy(active_path.as_str(), ACTIVE_CONNECTION_IFACE)?;
         let state: u32 = active.get_property("State").unwrap_or(0);
-        let profile_path: OwnedObjectPath = active.get_property("Connection").unwrap_or_default();
+        let profile_path = named_if_there(active.get_property("Connection"))
+            .context("read the profile of the active connection")?;
         drop(active);
-        // It can have ended since the device was asked: then there is no active connection to name
-        // its profile, or no profile.
+        let Some(profile_path) = profile_path else {
+            return Ok(None);
+        };
         let Some(settings) = self.connection_settings_if_present(&profile_path)? else {
             return Ok(None);
         };
@@ -435,26 +441,51 @@ impl Nm {
     fn remove_own_hotspot(&self, path: &OwnedObjectPath) -> Result<bool> {
         let removed = self.try_remove_own_hotspot(path);
         if removed.is_err() {
-            let mut left = self.left_hotspots();
-            if !left.contains(path) {
-                left.push(path.clone());
-            }
+            self.remember_left_hotspot(path);
         }
         removed
     }
 
+    /// When there is no room for it, those that have gone by themselves are forgotten, and when
+    /// all are still there, the oldest: its passphrase is in the memory of NetworkManager only,
+    /// and the journal has its path. To refuse a new hotspot instead would take away none.
+    fn remember_left_hotspot(&self, path: &OwnedObjectPath) {
+        let mut gone = self.left_hotspots().clone();
+        if gone.len() < LEFT_HOTSPOTS || gone.contains(path) {
+            gone.clear();
+        } else {
+            // It is asked while nobody has to wait for the list.
+            let there = self.saved_connections();
+            gone.retain(|left| there.as_ref().is_ok_and(|there| !there.contains(left)));
+        }
+        let mut left = self.left_hotspots();
+        left.retain(|left| !gone.contains(left));
+        if left.contains(path) {
+            return;
+        }
+        let oldest = (left.len() >= LEFT_HOTSPOTS).then(|| left.remove(0));
+        left.push(path.clone());
+        drop(left);
+        if let Some(oldest) = oldest {
+            tracing::warn!(
+                profile = %oldest,
+                "too many profiles of hotspots could not be taken away, and this one is not tried again"
+            );
+        }
+    }
+
     /// Tries those again that could not be taken away, and forgets what is gone or saved by now.
-    /// Only these paths: among all profiles there can be a hotspot that is just starting.
+    /// Only these paths: among all profiles there can be a hotspot that is just starting. The list
+    /// is free while NetworkManager is asked, and has each one until it is known to be gone.
     fn remove_left_hotspots(&self) -> Result<()> {
         let mut tried = Ok(());
-        self.left_hotspots().retain(|path| {
-            let removed = self.try_remove_own_hotspot(path);
-            let stays = removed.is_err();
-            if let Err(error) = removed {
-                tried = Err(error);
+        let paths = self.left_hotspots().clone();
+        for path in &paths {
+            match self.try_remove_own_hotspot(path) {
+                Ok(_) => self.left_hotspots().retain(|left| left != path),
+                Err(error) => tried = Err(error),
             }
-            stays
-        });
+        }
         tried
     }
 
@@ -472,6 +503,21 @@ impl Nm {
     fn is_own_hotspot(&self, path: &OwnedObjectPath) -> Result<bool> {
         Ok(is_hotspot(&self.connection_settings(path)?) && self.is_volatile(path)?)
     }
+}
+
+/// `None` when what was asked has gone. What cannot be read for another reason is an error, for it
+/// can be a hotspot that runs.
+fn if_there<T>(read: zbus::Result<T>) -> Result<Option<T>> {
+    match read {
+        Ok(value) => Ok(Some(value)),
+        Err(error) if crate::error::is_gone(&error) => Ok(None),
+        Err(error) => Err(error.into()),
+    }
+}
+
+/// NetworkManager names `/` when there is none.
+fn named_if_there(read: zbus::Result<OwnedObjectPath>) -> Result<Option<OwnedObjectPath>> {
+    Ok(if_there(read)?.filter(|named| named.as_str() != "/"))
 }
 
 /// A profile that does not say what it is is one for a network.
@@ -697,6 +743,9 @@ fn wifi_mode_name(mode: u32) -> WifiMode {
         _ => WifiMode::Unknown,
     }
 }
+
+#[cfg(test)]
+mod tests;
 
 #[cfg(test)]
 #[test]
