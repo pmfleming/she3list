@@ -119,10 +119,10 @@ async fn every_setting_of_an_adapter() {
         let answer = answer::<OperateAdapter>(&mut story.caller, &set(key, operation)).await;
         assert_eq!(answer.unwrap_err(), refused);
     }
-    // An error of the bus, and none of BlueZ.
+    // It says no in words that are not its own.
     let thirteen = set(&study, AdapterOperation::SetDiscoverableTimeout(13));
     let answer = answer::<OperateAdapter>(&mut story.caller, &thirteen).await;
-    assert_eq!(answer.unwrap_err(), Refused::Said(Trouble::BluezAway));
+    assert!(matches!(answer, Err(Refused::Failed { .. })), "{answer:?}");
 }
 
 #[tokio::test]
@@ -160,8 +160,9 @@ async fn several_settings_at_once_end_at_the_first_that_fails() {
         panic!("{half:?}");
     };
     assert_eq!(alias.state, OutcomeState::Applied);
-    let unknown = OutcomeState::Unknown(Fault::Said(Trouble::BluezAway));
-    assert_eq!(discoverable.state, unknown);
+    let OutcomeState::Unknown(Fault::Failed { .. }) = discoverable.state else {
+        panic!("{discoverable:?}");
+    };
     assert_eq!(pairable.state, OutcomeState::NotAttempted);
     let after = half.after.unwrap();
     assert_eq!(adapter(&after, STUDY).discoverable_timeout, 120);

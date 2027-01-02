@@ -1047,9 +1047,13 @@ fn bluez_result<T>(result: bluer::Result<T>, operation: &str) -> Result<T> {
             | bluer::ErrorKind::NotPermitted => Some(Trouble::Rejected),
             bluer::ErrorKind::AuthenticationTimeout => Some(Trouble::Late),
             bluer::ErrorKind::DoesNotExist | bluer::ErrorKind::NotFound => Some(Trouble::NotThere),
-            bluer::ErrorKind::NotAvailable
-            | bluer::ErrorKind::NotReady
-            | bluer::ErrorKind::Internal(_) => Some(Trouble::BluezAway),
+            bluer::ErrorKind::NotAvailable | bluer::ErrorKind::NotReady => Some(Trouble::BluezAway),
+            bluer::ErrorKind::Internal(bluer::InternalErrorKind::DBusConnectionLost) => {
+                Some(Trouble::BluezAway)
+            }
+            bluer::ErrorKind::Internal(bluer::InternalErrorKind::DBus(ref name)) => {
+                of_the_bus(name)
+            }
             bluer::ErrorKind::InvalidArguments
             | bluer::ErrorKind::InvalidLength
             | bluer::ErrorKind::InvalidOffset
@@ -1057,6 +1061,21 @@ fn bluez_result<T>(result: bluer::Result<T>, operation: &str) -> Result<T> {
             | bluer::ErrorKind::InvalidName(_) => Some(Trouble::NotTaken),
             _ => None,
         };
+/// The word for an error that comes from the bus and not from BlueZ. An error that says neither
+/// that BlueZ is not there nor what else is wrong has none.
+pub(crate) fn of_the_bus(name: &str) -> Option<Trouble> {
+    let name = name.strip_prefix("org.freedesktop.DBus.Error.")?;
+    match name {
+        "ServiceUnknown" | "NameHasNoOwner" | "NoReply" | "Disconnected" => {
+            Some(Trouble::BluezAway)
+        }
+        "Timeout" | "TimedOut" => Some(Trouble::Late),
+        "LimitsExceeded" => Some(Trouble::Busy),
+        name if name.starts_with("Spawn.") => Some(Trouble::BluezAway),
+        _ => None,
+    }
+}
+
         tracing::warn!(%operation, ?why, %error, "BlueZ operation failed");
         let sentence = format!("{operation}: {error}");
         match why {

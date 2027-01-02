@@ -9,10 +9,10 @@ use anyhow::{Context, Result, anyhow};
 use bluer::{Address, AddressType, Modalias, Uuid};
 use bt_api::refusals::Trouble;
 use shelllist_daemon_tokio::frames::say;
-use zbus::{OwnedVariant, fdo::ManagedObjects, wire::Variant};
+use zbus::{DBusError, OwnedVariant, fdo::ManagedObjects, wire::Variant};
 
 use super::{BluezDeviceState, DeviceMetadata, modalias_string};
-use crate::log::peer;
+use crate::{bluez::of_the_bus, log::peer};
 
 const SERVICE: &str = "org.bluez";
 const PATH_PREFIX: &str = "/org/bluez/";
@@ -34,7 +34,17 @@ pub(in crate::bluez) async fn fetch(connection: &zbus::Connection) -> Result<Man
         .and_then(|reply| reply.body().deserialize::<ManagedObjects>());
     reply.map_err(|error| {
         tracing::warn!(%error, "BlueZ object listing failed");
-        say(Trouble::BluezAway, format!("list BlueZ objects: {error}"))
+        let why = match &error {
+            zbus::Error::MethodError(name, ..) => of_the_bus(name),
+            zbus::Error::FDO(error) => of_the_bus(&error.name()),
+            // It came from no service.
+            _ => Some(Trouble::BluezAway),
+        };
+        let sentence = format!("list BlueZ objects: {error}");
+        match why {
+            Some(why) => say(why, sentence),
+            None => anyhow!(sentence),
+        }
     })
 }
 

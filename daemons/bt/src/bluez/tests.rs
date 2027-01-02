@@ -103,3 +103,33 @@ async fn until(what: &str, done: impl Fn() -> bool) {
     let wait = tokio::time::timeout(Duration::from_secs(20), wait).await;
     wait.unwrap_or_else(|_| panic!("never: {what}"));
 }
+
+/// Whoever hears that BlueZ is not there waits for it. So only that is called so.
+#[test]
+fn only_a_bluez_that_is_not_there_is_away() {
+    use bt_api::refusals::Trouble;
+    use shelllist_daemon_core::socket::Refused;
+    use shelllist_daemon_tokio::frames::refusal;
+
+    for (name, word) in [
+        ("ServiceUnknown", Some(Trouble::BluezAway)),
+        ("NameHasNoOwner", Some(Trouble::BluezAway)),
+        ("NoReply", Some(Trouble::BluezAway)),
+        ("Disconnected", Some(Trouble::BluezAway)),
+        ("Timeout", Some(Trouble::Late)),
+        ("LimitsExceeded", Some(Trouble::Busy)),
+        ("UnknownObject", Some(Trouble::NotThere)),
+        // What the library under BlueR says when it does not know, and what nobody expects.
+        ("Failed", None),
+        ("InvalidArgs", None),
+    ] {
+        let name = format!("org.freedesktop.DBus.Error.{name}");
+        let error = bluer::Error::from(dbus::Error::new_custom(&name, "made up"));
+        let told = super::bluez_result::<()>(Err(error), "do something").unwrap_err();
+        match (refusal::<Trouble>(told), word) {
+            (Refused::Said(said), Some(word)) => assert_eq!(said, word, "{name}"),
+            (Refused::Failed { .. }, None) => {}
+            (told, _) => panic!("{name}: {told:?}"),
+        }
+    }
+}

@@ -15,8 +15,12 @@ pub enum Trouble {
     NotThere,
     /// BlueZ or the device said no.
     Rejected,
-    /// BlueZ is not there, or not ready. The daemon goes on looking for it.
+    /// BlueZ is not there, or not ready. The daemon goes on looking for it. What BlueZ was doing
+    /// when it went away may be done.
     BluezAway,
+    /// Too much is asked of BlueZ at once, and the bus did not take this. Nothing was done. Try
+    /// again.
+    Busy,
     /// BlueZ does not take this value.
     NotTaken,
     /// The adapter is off, and may not be switched on for this.
