@@ -1,7 +1,7 @@
 //! What belongs to a connection, and what becomes of it when one side goes.
 use std::os::unix::fs::PermissionsExt as _;
 
-use anyhow::{Context as _, Result};
+use anyhow::{Context as _, Result, ensure};
 use clip_api::{
     ClipDaemon, LEFT_AFTER_DELETING, WIPE,
     clipboard::{
@@ -22,9 +22,10 @@ use shelllist_daemon_core::{
     api::{Call as _, Daemon as _},
     socket::{
         Answer, Body, Ended, Fingerprint, Mismatch, Never, NotDone, Opening, Refused, Secret,
+        Unknown,
     },
 };
-use tokio::time::{Duration, sleep};
+use tokio::time::{Duration, Instant, sleep, timeout};
 
 use crate::support::{Peer, Session, copied, history, no, peer, png, until};
 
@@ -297,6 +298,72 @@ async fn an_edit_is_finished_and_answered_when_the_daemon_goes() -> Result<()> {
     let details = peer.call::<Details>(&target).await?.map_err(no)?;
     assert_eq!(details.text.unwrap().reveal_secret(), "edited");
     session.shutdown().await
+}
+
+/// systemd kills it after 30 seconds, and there is room to spare.
+const ENDS_WITHIN: Duration = Duration::from_secs(26);
+
+/// The edit is in the history, and the compositor does not take it. Whoever asked is told that
+/// nobody knows how it ends, and the next daemon finds everything that was written.
+async fn ends_in_time(paused: bool) -> Result<()> {
+    let (mut session, mut peer) = Session::recording().await?;
+    let entry = copied(&session, &mut peer, "text/plain", b"made-up text").await?;
+    let target = EntryParams {
+        entry_id: entry.id,
+        revision: None,
+    };
+    let edit = peer.call::<EditBegin>(&target).await?.map_err(no)?;
+    let recording = PauseParams {
+        paused,
+        private_mode: false,
+    };
+    peer.call::<SetPaused>(&recording).await?.map_err(no)?;
+    session.screen.takes(Duration::from_secs(45));
+    let commit = EditCommitParams {
+        edit_id: edit.id,
+        value: Secret::new("edited".into()),
+        paste_session_id: None,
+    };
+    let before = history(&mut peer).await?.revision;
+    let mut saving = peer.ask::<EditCommit>(&commit).await?;
+    until("it is written", async || {
+        let now = history(&mut peer).await?.revision;
+        Ok((now != before).then_some(()))
+    })
+    .await?;
+    let told = Instant::now();
+    session.terminate()?;
+    let answer = timeout(ENDS_WITHIN, saving.answer()).await;
+    let left = session.left_within(ENDS_WITHIN).await;
+    let left = left.with_context(|| format!("it is there after {:?}", told.elapsed()))?;
+    ensure!(told.elapsed() < ENDS_WITHIN, "{:?}", told.elapsed());
+    // By itself, and it says that something was cut off.
+    assert_eq!(left.code(), Some(1));
+    let answer = answer??;
+    let late = matches!(answer, Err(Refused::Unknown(Unknown::Late)));
+    ensure!(late, "{answer:?}");
+
+    // Opening finds nothing that is broken or half done.
+    let status = session.command(&["store-status"]).output().await?;
+    assert!(status.status.success(), "{status:?}");
+    session.start_again()?;
+    let mut peer = session.peer().await?;
+    let now = history(&mut peer).await?;
+    assert_eq!((now.total, now.entries.len()), (1, 1));
+    let details = peer.call::<Details>(&target).await?.map_err(no)?;
+    assert_eq!(details.text.unwrap().reveal_secret(), "edited");
+    session.kill().await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_daemon_whose_work_hangs_ends_in_time() -> Result<()> {
+    ends_in_time(true).await
+}
+
+/// Then the capture does not end either.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_daemon_that_records_and_whose_work_hangs_ends_in_time() -> Result<()> {
+    ends_in_time(false).await
 }
 
 /// The person has saved their picture, and it is being written.

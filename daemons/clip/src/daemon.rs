@@ -4,7 +4,7 @@ use std::{future::Future, path::PathBuf, sync::Arc, time::Duration};
 use anyhow::{Context, Result};
 use shelllist_daemon_core::{
     api::Daemon as _,
-    socket::{Answer, NotDone, Refused},
+    socket::{Answer, NotDone, Refused, Unknown},
 };
 use shelllist_daemon_tokio::{
     TaskGroup,
@@ -12,13 +12,13 @@ use shelllist_daemon_tokio::{
 };
 use tokio::{
     sync::{Semaphore, watch},
-    time::{Instant, sleep, timeout_at},
+    time::{Instant, sleep_until, timeout_at},
 };
 
 use crate::{
     Config,
     api::ApiService,
-    backend::{BackendError, BackendErrorKind, ClipboardBackend},
+    backend::{BackendError, BackendErrorKind, BackendResult, ClipboardBackend},
     capture::{CaptureControl, Controller},
     history::HistoryBackend,
     settings::SettingsManager,
@@ -29,11 +29,21 @@ mod streams;
 #[cfg(test)]
 mod tests;
 
-/// So long the end waits for what is being done. systemd kills the daemon after 30 seconds, and
-/// the history has to be closed by then.
-const WORK_HAS: Duration = Duration::from_secs(20);
-/// So long it waits for the answers to whoever only asks.
+// The end of the daemon, each from the moment that it is told. Whatever hangs, the last of
+// them comes before systemd kills the daemon, which is after 30 seconds.
+
+/// What was copied last is recorded by then. A compositor that hangs holds the capture too.
+const CAPTURE_HAS: Duration = Duration::from_secs(3);
+/// Whoever only asks is refused then.
 const QUESTIONS_HAVE: Duration = Duration::from_secs(3);
+/// Whoever waits for a change is told then that nobody knows how it ends.
+const WORK_HAS: Duration = Duration::from_secs(14);
+/// The answers are written by then, after which nobody is connected any more.
+const ANSWERS_HAVE: Duration = Duration::from_secs(1);
+/// The history is closed then, whoever still holds it.
+const HISTORY_IS_HELD: Duration = Duration::from_secs(20);
+/// And then the daemon goes, closed or not. The next start recovers what was written.
+const LEAVES: Duration = Duration::from_secs(26);
 /// More calls than there can be at once.
 const CALLS: u32 = 1024;
 
@@ -42,8 +52,27 @@ pub struct ClipDaemon {
     api: Arc<ApiService>,
     /// Every call has one of its [`CALLS`] places. Closed when the daemon has ended them all.
     calls: Semaphore,
-    /// Whether the daemon is told to end.
-    ending: watch::Sender<bool>,
+    ending: Arc<Ending>,
+}
+
+/// When the daemon was told to end.
+#[derive(Default)]
+struct Ending(watch::Sender<Option<Instant>>);
+
+impl Ending {
+    fn begin(&self) {
+        self.0.send_replace(Some(Instant::now()));
+    }
+
+    /// So long after that, or from now if nobody has told it.
+    fn after(&self, long: Duration) -> Instant {
+        self.0.borrow().unwrap_or_else(Instant::now) + long
+    }
+
+    async fn reached(&self, long: Duration) {
+        let _ = self.0.subscribe().wait_for(Option::is_some).await;
+        sleep_until(self.after(long)).await;
+    }
 }
 
 shelllist_daemon_tokio::serve_tables! {
@@ -55,11 +84,11 @@ shelllist_daemon_tokio::serve_tables! {
 }
 
 impl ClipDaemon {
-    fn new(api: Arc<ApiService>) -> Self {
+    fn new(api: Arc<ApiService>, ending: Arc<Ending>) -> Self {
         Self {
             api,
             calls: Semaphore::new(CALLS as usize),
-            ending: watch::channel(false).0,
+            ending,
         }
     }
 
@@ -68,34 +97,33 @@ impl ClipDaemon {
         self.calls.acquire().await.ok()
     }
 
-    /// Waits until nothing is being done any more, but not for longer than `until`, and nothing
-    /// begins after that.
+    /// Waits until nobody waits for an answer any more, but not for longer than `until`, and
+    /// nothing begins after that.
     async fn finish_calls(&self, until: Instant) {
-        if timeout_at(until, self.calls.acquire_many(CALLS))
-            .await
-            .is_err()
-        {
-            let unfinished = CALLS as usize - self.calls.available_permits();
-            tracing::error!(unfinished, "clip-daemon ends before all its work is done");
-        }
+        let _ = timeout_at(until, self.calls.acquire_many(CALLS)).await;
         self.calls.close();
     }
 
-    /// For what changes nothing and can take long: a search, and the wait for a paste. The end
-    /// of the daemon does not wait for it as long as for a change.
-    async fn while_it_runs<T, E>(
-        &self,
-        answer: impl Future<Output = Answer<T, E>>,
-    ) -> Answer<T, E> {
-        let mut ending = self.ending.subscribe();
-        let over = async {
-            let _ = ending.wait_for(|it| *it).await;
-            sleep(QUESTIONS_HAVE).await;
-        };
+    /// For what changes nothing. The end of the daemon does not wait for it as long as for a
+    /// change.
+    async fn asked<T, E>(&self, answer: impl Future<Output = Answer<T, E>>) -> Answer<T, E> {
         tokio::select! {
             biased;
             answer = answer => answer,
-            () = over => Err(Refused::NotDone(NotDone::Stopping)),
+            () = self.ending.reached(QUESTIONS_HAVE) => Err(Refused::NotDone(NotDone::Stopping)),
+        }
+    }
+
+    /// For what changes something. It is not broken off, but at the end of the daemon nobody is
+    /// left to say how it has ended.
+    async fn done<T, E>(&self, answer: impl Future<Output = Answer<T, E>>) -> Answer<T, E> {
+        tokio::select! {
+            biased;
+            answer = answer => answer,
+            () = self.ending.reached(WORK_HAS) => {
+                tracing::error!("clip-daemon ends before all its work is done");
+                Err(Refused::Unknown(Unknown::Late))
+            }
         }
     }
 
@@ -110,6 +138,10 @@ impl ClipDaemon {
 /// order once `stop` is ready, and with an error if the history can no longer be trusted; a
 /// restart recovers it. One that is damaged at the start is left as it is, and the daemon
 /// runs without.
+///
+/// It is back within half a minute after `stop`, also when something hangs, such as the
+/// compositor: then with an error, and with threads that still wait for it. They end with the
+/// process, if the runtime is not made to wait for them.
 ///
 /// `stop` is first looked at when the daemon answers, so it must keep a stop from before.
 pub async fn run(config: Config, stop: impl Future<Output = ()>) -> Result<()> {
@@ -134,7 +166,8 @@ pub async fn run(config: Config, stop: impl Future<Output = ()>) -> Result<()> {
     // An uncertain capture commit latches capture for this process. Shut down
     // through the normal path and fail, so `Restart=on-failure` brings capture
     // back after startup storage recovery instead of leaving it off until re-login.
-    let result = serve(api, listener, stop, async move {
+    let ending = Arc::new(Ending::default());
+    let result = serve(api, listener, ending.clone(), stop, async move {
         anyhow::anyhow!(
             "{}; restarting to recover clipboard history",
             recovery.await
@@ -142,12 +175,17 @@ pub async fn run(config: Config, stop: impl Future<Output = ()>) -> Result<()> {
     })
     .await;
     janitor.abort();
-    let stopped = CaptureControl::shutdown(capture.as_ref())
-        .await
-        .map_err(anyhow::Error::msg);
+    let stopped = CaptureControl::shutdown(capture.as_ref());
+    let stopped = match timeout_at(ending.after(HISTORY_IS_HELD), stopped).await {
+        Ok(stopped) => stopped.map_err(anyhow::Error::msg),
+        Err(_) => Err(anyhow::anyhow!("the capture does not stop")),
+    };
     // Backend shutdown fences operations, drains accepted work, checkpoints,
     // and releases the database only after capture has stopped.
-    let drained = backend.shutdown().await.map_err(anyhow::Error::from);
+    let drained = backend
+        .shutdown_by(ending.after(HISTORY_IS_HELD), ending.after(LEAVES))
+        .await
+        .map_err(anyhow::Error::from);
     result.and(stopped).and(drained)
 }
 
@@ -164,8 +202,11 @@ async fn run_without_history(
     tracing::error!(%reason, "clip-daemon starts without a history");
     let settings = SettingsManager::without_history(config.recording, reason);
     let api = Arc::new(ApiService::with_settings(backend.clone(), settings));
-    let result = serve(api, listener, stop, std::future::pending()).await;
-    result.and(backend.shutdown().await.map_err(Into::into))
+    let ending = Arc::new(Ending::default());
+    let result = serve(api, listener, ending.clone(), stop, std::future::pending());
+    let result = result.await;
+    let drained = backend.shutdown_by(ending.after(HISTORY_IS_HELD), ending.after(LEAVES));
+    result.and(drained.await.map_err(Into::into))
 }
 
 /// With another history and another recording, for tests.
@@ -177,7 +218,15 @@ pub async fn run_with_capture(
 ) -> Result<()> {
     let listener = bind(config.runtime_dir).await?;
     let api = ApiService::with_capture(backend, config.recording, capture.clone());
-    let result = serve(Arc::new(api), listener, stop, std::future::pending()).await;
+    let ending = Arc::default();
+    let result = serve(
+        Arc::new(api),
+        listener,
+        ending,
+        stop,
+        std::future::pending(),
+    );
+    let result = result.await;
     let shutdown = capture.shutdown().await.map_err(anyhow::Error::msg);
     result.and(shutdown)
 }
@@ -192,6 +241,7 @@ async fn bind(runtime_dir: Option<PathBuf>) -> Result<FrameListener> {
 async fn serve(
     api: Arc<ApiService>,
     listener: FrameListener,
+    ending: Arc<Ending>,
     stop: impl Future<Output = ()>,
     failure: impl Future<Output = anyhow::Error>,
 ) -> Result<()> {
@@ -209,10 +259,9 @@ async fn serve(
     tracing::info!(socket = %listener.path().display(), "clip-daemon started");
     let mut failed = Ok(());
     let mut stopped = None;
-    let mut ending = Instant::now();
-    let daemon = Arc::new(ClipDaemon::new(api.clone()));
+    let daemon = Arc::new(ClipDaemon::new(api.clone(), ending.clone()));
     let limits = FrameLimits {
-        closing: WORK_HAS,
+        closing: WORK_HAS + ANSWERS_HAVE,
         ..FrameLimits::default()
     };
     let served = listener
@@ -224,19 +273,29 @@ async fn serve(
                     failed = Err(error);
                 }
             }
-            ending = Instant::now();
-            daemon.ending.send_replace(true);
+            ending.begin();
             // Before the callers are waited for. This barrier also settles what capture has
             // accepted already.
-            stopped = Some(api.stop_capture().await);
+            stopped = Some(stop_capture(&api, &ending).await);
         })
         .await;
     let stopped = match stopped {
         Some(stopped) => stopped,
-        None => api.stop_capture().await,
+        None => stop_capture(&api, &ending).await,
     };
     // Who asked for it may be gone. The history is closed after this.
-    daemon.finish_calls(ending + WORK_HAS).await;
+    daemon
+        .finish_calls(ending.after(WORK_HAS + ANSWERS_HAVE))
+        .await;
     tasks.shutdown().await;
     failed.and(stopped.map_err(Into::into)).and(served)
+}
+
+async fn stop_capture(api: &ApiService, ending: &Ending) -> BackendResult<()> {
+    let stopped = timeout_at(ending.after(CAPTURE_HAS), api.stop_capture()).await;
+    stopped.unwrap_or_else(|_| {
+        Err(BackendError::unavailable(
+            "The capture does not stop, so what was copied last may not be recorded",
+        ))
+    })
 }

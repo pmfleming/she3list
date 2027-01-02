@@ -54,7 +54,13 @@ impl Running {
         let stopped = async {
             let _ = stopped.await;
         };
-        let daemon = tokio::spawn(serve(api, listener, stopped, std::future::pending()));
+        let daemon = tokio::spawn(serve(
+            api,
+            listener,
+            Arc::default(),
+            stopped,
+            std::future::pending(),
+        ));
         Self {
             folder,
             stop,
@@ -224,23 +230,31 @@ async fn a_daemon_that_stops_finishes_what_somebody_who_is_gone_has_asked() {
     assert_eq!(text.unwrap().reveal_secret(), "edited");
 }
 
-/// Or systemd would kill it with the history open.
-#[tokio::test]
-async fn work_that_never_ends_does_not_keep_the_daemon_for_ever() {
+/// Or systemd would kill it with the history open. That it does leave by then is in
+/// `tests/session/socket.rs`.
+#[test]
+fn the_daemon_leaves_before_systemd_kills_it() {
     let unit = include_str!("../../packaging/systemd/clip-daemon.service");
     let killed = unit
         .lines()
         .find_map(|it| it.strip_prefix("TimeoutStopSec="));
     let killed = killed.and_then(|it| it.strip_suffix('s')).unwrap();
     let killed = Duration::from_secs(killed.parse().unwrap());
-    assert!(super::WORK_HAS + Duration::from_secs(10) <= killed);
+    assert!(super::CAPTURE_HAS < super::WORK_HAS);
+    assert!(super::WORK_HAS + super::ANSWERS_HAVE < super::HISTORY_IS_HELD);
+    assert!(super::HISTORY_IS_HELD < super::LEAVES);
+    assert!(super::LEAVES + Duration::from_secs(4) <= killed);
+}
 
+#[tokio::test]
+async fn the_wait_for_the_last_calls_has_an_end_and_nothing_begins_after_it() {
     let api = ApiService::new(Arc::new(FakeBackend::default()));
-    let daemon = super::ClipDaemon::new(Arc::new(api));
+    let daemon = super::ClipDaemon::new(Arc::new(api), Arc::default());
     let _endless = daemon.entered().await.unwrap();
     let begun = tokio::time::Instant::now();
     let has = Duration::from_millis(100);
-    let ended = tokio::time::timeout(killed, daemon.finish_calls(begun + has)).await;
+    let ended =
+        tokio::time::timeout(Duration::from_secs(20), daemon.finish_calls(begun + has)).await;
     assert!(ended.is_ok() && begun.elapsed() >= has);
     assert!(daemon.entered().await.is_none(), "nothing begins any more");
 }

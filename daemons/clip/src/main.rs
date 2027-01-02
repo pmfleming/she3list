@@ -49,8 +49,7 @@ enum Command {
     ResetStore,
 }
 
-#[tokio::main]
-async fn main() -> Result<()> {
+fn main() -> Result<()> {
     tracing_subscriber::fmt()
         .with_writer(std::io::stderr)
         .with_ansi(std::io::stderr().is_terminal())
@@ -59,7 +58,13 @@ async fn main() -> Result<()> {
                 .unwrap_or_else(|_| EnvFilter::new("clip_daemon=debug")),
         )
         .init();
-    run(Cli::parse().command).await
+    let command = Cli::parse().command;
+    let runtime = tokio::runtime::Runtime::new()?;
+    let result = runtime.block_on(run(command));
+    // A thread that waits for a compositor that hangs cannot be stopped. It ends with the
+    // process, which does not wait for it.
+    runtime.shutdown_background();
+    result
 }
 
 async fn run(command: Command) -> Result<()> {

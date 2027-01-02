@@ -20,12 +20,16 @@ use std::{
     collections::{HashMap, HashSet},
     path::PathBuf,
     sync::{
-        Arc, Mutex,
+        Arc, Mutex, MutexGuard, TryLockError,
         atomic::{AtomicBool, Ordering},
     },
     time::Duration,
 };
-use tokio::{sync::broadcast, task::spawn_blocking};
+use tokio::{
+    sync::broadcast,
+    task::spawn_blocking,
+    time::{Instant, timeout_at},
+};
 use url::Url;
 mod artifacts;
 mod capture;
@@ -163,21 +167,41 @@ impl HistoryBackend {
     }
 
     pub async fn shutdown(&self) -> BackendResult<()> {
-        let _gate = self.operation_gate.lock().await;
+        let now = Instant::now();
+        let (held, closed) = (Duration::from_secs(20), Duration::from_secs(26));
+        self.shutdown_by(now + held, now + closed).await
+    }
+
+    /// Waits until `held` for whoever works with the history, and closes it then all the same:
+    /// what is not written by then is refused. It is back at `closed`, with an error if
+    /// something was still going on. What was written is safe in any case.
+    pub async fn shutdown_by(&self, held: Instant, closed: Instant) -> BackendResult<()> {
+        let quiet = async {
+            let gate = self.operation_gate.lock().await;
+            self.closed.store(true, Ordering::SeqCst);
+            self.operations.stop().await.map(|()| gate)
+        };
+        // Nothing new begins while this is held.
+        let quiet = timeout_at(held, quiet)
+            .await
+            .unwrap_or_else(|_| Err(BackendError::unavailable("An operation does not end")));
         self.closed.store(true, Ordering::SeqCst);
         self.searches().last.clear();
-        self.operations.stop().await?;
         let backend = self.clone();
-        run_blocking(move || {
-            let _transaction = backend.transaction.lock().map_err(|_| lock_error())?;
+        let closing = run_blocking(move || {
+            let transaction = lock_by(&backend.transaction, held);
             // Worker shutdown closes submissions, drains accepted requests,
             // persists closed admission and checkpoints. It is idempotent.
-            match &backend.storage {
-                Some(store) => store.shutdown(),
-                None => Ok(()),
-            }
-        })
-        .await
+            let closed = backend.storage.as_ref().map_or(Ok(()), |it| it.shutdown());
+            let held = || BackendError::unavailable("Work on the history does not end");
+            closed.and(transaction.map(drop).ok_or_else(held))
+        });
+        let closed = timeout_at(closed, closing).await.unwrap_or_else(|_| {
+            Err(BackendError::unavailable(
+                "The history could not be closed in time",
+            ))
+        });
+        closed.and(quiet.map(drop))
     }
 
     /// Without any folder for files: thumbnails, edits and files of images are refused.
@@ -261,7 +285,7 @@ impl HistoryBackend {
         self.searches().of(owner)
     }
 
-    fn searches(&self) -> std::sync::MutexGuard<'_, Searches> {
+    fn searches(&self) -> MutexGuard<'_, Searches> {
         let searches = self.searches.lock();
         searches.unwrap_or_else(std::sync::PoisonError::into_inner)
     }
@@ -630,6 +654,17 @@ fn encode_file_uris(paths: &[FilePath]) -> BackendResult<Secret<Content>> {
         lines.extend_from_slice(b"\r\n");
     }
     Ok(secret(lines))
+}
+/// `None` if somebody else has it until then.
+fn lock_by(lock: &Mutex<()>, until: Instant) -> Option<MutexGuard<'_, ()>> {
+    loop {
+        match lock.try_lock() {
+            Ok(guard) => return Some(guard),
+            Err(TryLockError::Poisoned(guard)) => return Some(guard.into_inner()),
+            Err(TryLockError::WouldBlock) if Instant::now() >= until => return None,
+            Err(TryLockError::WouldBlock) => std::thread::sleep(Duration::from_millis(5)),
+        }
+    }
 }
 fn lock_error() -> BackendError {
     operation_failed("Clipboard backend state is unavailable")

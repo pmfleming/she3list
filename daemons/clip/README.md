@@ -217,7 +217,11 @@ The daemon listens on `$XDG_RUNTIME_DIR/clip-daemon.sock` and speaks the frames 
 
 Both ends are the same build. Another one is turned away at the opening, before anything is asked. The daemon does not start by being called, also not over D-Bus: who finds nobody there is told so. `graphical-session.target` starts `clip-daemon.service`, and nothing else does, apart from a person and the restart after an update.
 
-When a connection ends, its watches, searches, paste sessions and edits end, its challenge to wipe is void, and its unfinished operations are cancelled: a screenshot that the person is choosing, an editor that is open. What is being written at that moment is written, also when it is the daemon that ends: it takes no more calls, gives those it has 20 seconds, a search or a wait for a paste 3, and closes the history after them. To stop watching an operation does not end it; `CancelOperation` does, for the connection that began it. After a call without an answer nobody knows what became of it, and nothing is ever published, pasted or deleted again by itself.
+When a connection ends, its watches, searches, paste sessions and edits end, its challenge to wipe is void, and its unfinished operations are cancelled: a screenshot that the person is choosing, an editor that is open. What is being written at that moment is written, also when it is the daemon that ends.
+
+The daemon leaves within 26 seconds of being told to end, whatever hangs, and systemd would kill it after 30. It takes no more calls. A question that is still open after 3 seconds is refused as `Stopping`, and a change after 14 as `Late`: nobody knows how it ends. After 20 seconds at the latest the history is closed, also under work that still holds it. If anything was cut off, the daemon ends with an error, and the log says what. Nothing that was written is lost, and nothing is there in half: of an edit that the compositor did not take, the new text is in the history and not on the clipboard.
+
+To stop watching an operation does not end it; `CancelOperation` does, for the connection that began it. After a call without an answer nobody knows what became of it, and nothing is ever published, pasted or deleted again by itself.
 
 | Stream | Its state |
 |---|---|

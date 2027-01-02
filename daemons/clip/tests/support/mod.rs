@@ -5,7 +5,7 @@ use std::{
     io::Write as _,
     os::unix::fs::PermissionsExt as _,
     path::{Path, PathBuf},
-    process::Stdio,
+    process::{ExitStatus, Stdio},
     sync::{
         Arc,
         atomic::{AtomicU64, Ordering::Relaxed},
@@ -205,7 +205,7 @@ impl Session {
 
     /// Wait until it has ended in good order.
     pub async fn ended(&mut self) -> Result<()> {
-        let status = timeout(PATIENCE, self.daemon.wait()).await??;
+        let status = self.left_within(PATIENCE).await?;
         ensure!(status.success(), "{status}");
         ensure!(!self.socket().exists(), "the socket is still there");
         Ok(())
@@ -216,9 +216,19 @@ impl Session {
         self.ended().await
     }
 
-    /// Kill it without a warning, and start another one.
+    /// How it has ended, if it has until then.
+    pub async fn left_within(&mut self, long: Duration) -> Result<ExitStatus> {
+        Ok(timeout(long, self.daemon.wait()).await??)
+    }
+
+    /// Kill it without a warning.
+    pub async fn kill(&mut self) -> Result<()> {
+        Ok(self.daemon.kill().await?)
+    }
+
+    /// And start another one.
     pub async fn crash(&mut self) -> Result<()> {
-        self.daemon.kill().await?;
+        self.kill().await?;
         self.start_again()
     }
 
