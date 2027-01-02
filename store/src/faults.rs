@@ -29,6 +29,10 @@ pub enum Fault {
     LogAfterParting,
     /// The same while that one is being set aside: it has its new name already.
     LogWhileParting,
+    /// The process dies when that one has its new name, before the store has looked at it there.
+    PartingPanics,
+    /// The log of a database that is gone is deleted, and then the disk fails.
+    DeletedLogNotSynced,
     /// The other database takes its place as soon as that is open.
     ReplaceAfterOpening,
     /// The same after the check, before the replacement of a damaged database
@@ -117,6 +121,11 @@ impl Faults {
 
     pub fn clear(&self) {
         self.lock().clear();
+    }
+
+    /// It has not struck yet, or will again.
+    pub fn is_armed(&self, fault: Fault) -> bool {
+        self.lock().iter().any(|(armed, _)| *armed == fault)
     }
 }
 

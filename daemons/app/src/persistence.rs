@@ -242,10 +242,13 @@ impl Storage {
 
     /// The state as it goes over the socket.
     pub(crate) fn state(&self) -> Persistence {
+        // First why the database is away, and then what is known of its file: the store says what
+        // it has deleted before it says that it cannot open the database.
+        let ready = self.ready();
         let file = self.file();
         let last_recovery = file.as_ref().and_then(last_recovery);
         let replaced = last_recovery.as_ref().map(|last| last.at_ms);
-        let Err(error) = self.ready() else {
+        let Err(error) = ready else {
             return Persistence {
                 detail: file.as_ref().map(remarks).unwrap_or_default(),
                 ..Persistence::ready(last_recovery)
@@ -260,19 +263,23 @@ impl Storage {
             } else {
                 State::Without
             },
-            detail: match &broken {
-                // The store's text ends with what can be chosen.
-                Some(broken) if !person => {
-                    let until = kept_until(broken, replaced)
-                        .map(|until| format!("{KEEPS_TRYING} {} (UTC)", day(until)));
-                    let deleted = file.is_some_and(|file| file.deleted_log);
-                    std::iter::once(broken.detail.clone())
-                        .chain(until)
-                        .chain(deleted.then(|| DELETED_LOG.to_owned()))
-                        .collect::<Vec<_>>()
-                        .join("; ")
-                }
-                _ => reason(&error),
+            detail: {
+                let (why, until) = match &broken {
+                    // The store's text ends with what can be chosen.
+                    Some(broken) if !person => {
+                        let until = kept_until(broken, replaced)
+                            .map(|until| format!("{KEEPS_TRYING} {} (UTC)", day(until)));
+                        (broken.detail.clone(), until)
+                    }
+                    _ => (reason(&error), None),
+                };
+                // Whatever the matter is now, and whoever is asked about it.
+                let deleted = file.is_some_and(|file| file.deleted_log);
+                std::iter::once(why)
+                    .chain(until)
+                    .chain(deleted.then(|| DELETED_LOG.to_owned()))
+                    .collect::<Vec<_>>()
+                    .join("; ")
             },
             retrying: match (&broken, error.why) {
                 (Some(broken), _) => {

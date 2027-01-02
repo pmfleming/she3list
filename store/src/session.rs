@@ -672,7 +672,8 @@ fn noted_logs(layout: &Layout, name: &str) -> io::Result<Vec<Identity>> {
 ///
 /// It is set aside. It is deleted if somebody has heard of this very log and has chosen to
 /// delete, and then the earlier ones go too, or if it belonged to a database that is gone and
-/// of which nothing may be kept. Whether it was deleted for that.
+/// of which nothing may be kept. `told` is called as soon as it is deleted for that, whatever
+/// goes wrong afterwards: it is away.
 ///
 /// `judged` are the database and the log that do not fit. They are looked at again just before
 /// the log is moved, and once more when it has its new name: somebody may have put things right
@@ -686,8 +687,9 @@ fn take_log_away(
     judged: (Option<Sight>, Mark),
     gone: bool,
     choice: Option<Chose>,
+    told: &dyn Fn(),
     faults: &Faults,
-) -> Result<bool, NotOpened> {
+) -> Result<(), NotOpened> {
     let (database, log) = judged;
     let asked_about = files::read_line::<Mark>(&layout.asked(), "log")?;
     let chosen = asked_about == Some(log)
@@ -713,16 +715,21 @@ fn take_log_away(
     let (was, now) = (place.display(), aside.display());
     if !(chosen || not_kept) {
         tracing::warn!(%was, %now, "a log that is not the one of the database is set aside");
-        return Ok(false);
+        return Ok(());
     }
+    let deleted = || {
+        tracing::warn!(%was, chosen, "a log that is not the one of the database is deleted");
+    };
     if chosen {
         files::delete_foreign_logs(layout)?;
-    } else {
-        files::remove(&aside)?;
-        files::sync_directory(&layout.directory)?;
+        deleted();
+        return Ok(());
     }
-    tracing::warn!(%was, chosen, "a log that is not the one of the database is deleted");
-    Ok(!chosen)
+    files::remove(&aside)?;
+    deleted();
+    told();
+    faults.fail(Fault::DeletedLogNotSynced)?;
+    Ok(files::sync_directory(&layout.directory)?)
 }
 
 /// The database has everything, nothing is missing if its log is not there at the next
@@ -956,6 +963,7 @@ pub(crate) fn open(
     let main = layout.main();
     files::no_directory_beside(&main)?;
     let begun = if alone {
+        files::return_log(&main)?;
         Report::unfinished(layout)?
     } else {
         None
@@ -1016,12 +1024,9 @@ pub(crate) fn open(
     {
         // Nobody has looked at this database without that log yet. It may be sound, and then
         // it stays, whatever was chosen. Its own log may be missing as well.
-        if take_log_away(layout, (judged, strange), gone, choice, &config.faults)? {
-            (wish.deleted_log)();
-        }
-        config
-            .faults
-            .replace(Fault::LogAfterParting, &layout.log())?;
+        let (judged, faults) = ((judged, strange), &config.faults);
+        take_log_away(layout, judged, gone, choice, wish.deleted_log, faults)?;
+        faults.replace(Fault::LogAfterParting, &layout.log())?;
         log = look_beside()?;
         if matches!(log, LogBeside::Strange { .. }) {
             // Somebody has put another one there meanwhile, and nobody has answered
