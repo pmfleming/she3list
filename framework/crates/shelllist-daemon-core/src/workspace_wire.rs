@@ -1,11 +1,11 @@
-//! Versioned workspace lifecycle messages. Policy remains in the owning daemon.
-use schemars::JsonSchema;
+//! The words of the workspaces, which two daemons and the store of one have in common. Policy
+//! remains in the owning daemon.
 use serde::{Deserialize, Serialize};
 
 pub const VERSION: u32 = 1;
 pub const MAX_WORKSPACE_ID: i64 = i32::MAX as i64;
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum LaunchTarget {
     #[default]
@@ -14,7 +14,7 @@ pub enum LaunchTarget {
     New,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Context {
     pub session: String,
@@ -22,14 +22,14 @@ pub struct Context {
     pub workspace_id: i64,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Purpose {
     LandingPad,
     Launch,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Create {
     pub request_id: String,
@@ -41,7 +41,7 @@ pub struct Create {
     pub icon: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Lease {
     pub session: String,
@@ -50,7 +50,7 @@ pub struct Lease {
     pub generation: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct WindowIdentity {
     pub address: String,
@@ -58,7 +58,7 @@ pub struct WindowIdentity {
     pub workspace_id: i64,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Placement {
     pub lease: Lease,
@@ -66,14 +66,14 @@ pub struct Placement {
     pub follow: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Close {
     pub request_id: String,
     pub context: Context,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Lookup {
     pub session: String,
@@ -91,23 +91,10 @@ pub fn valid_request_id(value: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{Close, Context, LaunchTarget, valid_request_id};
+    use super::valid_request_id;
 
     #[test]
-    fn malformed_intents_and_unknown_effect_fields_are_rejected() {
-        assert!(serde_json::from_str::<LaunchTarget>("\"here\"").is_err());
-        let context = Context {
-            session: "s".into(),
-            monitor: "DP-1".into(),
-            workspace_id: 7,
-        };
-        let mut value = serde_json::to_value(Close {
-            request_id: "close-1".into(),
-            context,
-        })
-        .unwrap();
-        value["force"] = true.into();
-        assert!(serde_json::from_value::<Close>(value).is_err());
+    fn the_name_of_a_request_is_no_path_and_no_code() {
         for invalid in ["", "../other", "x;y", "x\n", "é"] {
             assert!(!valid_request_id(invalid));
         }

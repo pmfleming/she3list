@@ -64,12 +64,6 @@ pub mod watch;
     reason = "lines of JSON, until the last daemon has left them"
 )]
 pub mod wire;
-#[expect(
-    clippy::disallowed_types,
-    clippy::disallowed_macros,
-    clippy::disallowed_methods,
-    reason = "its JSON schemas, as long as lines of JSON have these types"
-)]
 pub mod workspace_wire;
 pub use operation::{
     OperationAdmissionError, OperationLimits, OwnedOperation, OwnedOperations, RecentResults,

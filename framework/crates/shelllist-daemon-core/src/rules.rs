@@ -186,9 +186,7 @@ mod tests {
     fn the_messages_of_the_core_keep_the_rules() {
         let folder = Path::new(env!("CARGO_MANIFEST_DIR"));
         let sources = ["src/persistence.rs", "src/workspace_wire.rs"];
-        let mut broken = broken(folder, &sources).unwrap();
-        // The compositor daemon still takes the second one as JSON, and a test there reads it.
-        broken.retain(|it| !(it.contains("workspace_wire") && it.contains("serde_json")));
+        let broken = broken(folder, &sources).unwrap();
         assert!(broken.is_empty(), "\n{}\n", broken.join("\n"));
     }
 
