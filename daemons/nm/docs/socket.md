@@ -70,7 +70,7 @@ VPN and WireGuard profiles are ordinary connections, so `network.connections` ha
 - `vpn.list`: with each profile the name of its plugin, which is taken from the profile, so a plugin that was just installed needs no change here. `requires_secrets` and `secret_names` come from the flags of the profile and not from a list, so that it can be said before whether connecting will ask, and for what.
 - `vpn.status`: of each active one the state of the plugin, its `banner`, the reason, since when, its devices and the connection that it runs over. WireGuard has no plugin: `vpn_state` is absent and the state of the connection counts.
 - `vpn.connect`: waits until the plugin has come to an end. It fails with `SecretRequired` when the plugin needs secrets, `WrongPassword` when the login was turned away, and `NotActivated` otherwise, with the reason of NetworkManager. A disconnect that the person asked for is no failure. To cancel takes the connection back, also one that came up at the same moment. `timeout` is from 1 to 300 seconds, by default 45.
-- `vpn.disconnect`: with neither `uuid` nor `path` it means the only active one. `Noop` says that nothing was connected.
+- `vpn.disconnect`: with neither `uuid` nor `path` it means the only active one. When more are active it ends none of them, and is refused as `Invalid`, with the field `uuid` and the rule `Missing`. `Noop` says that nothing was connected.
 
 To import the files of OpenVPN and WireGuard is not implemented; make profiles with the tools of NetworkManager.
 

@@ -21,12 +21,15 @@ use nm_api::{
     replies::{OperationKind, PortalChoice, RequestStatus},
     wifi::{ConnectQr, ConnectTarget, Connecting, Networks, Scan, SetBand},
 };
-use shelllist_daemon_core::socket::{Ended, Refused, Secret};
+use shelllist_daemon_core::{
+    field_name,
+    socket::{Ended, Refused, Rule, Secret},
+};
 
 use super::{Peer, Session, give, no, refuse, session, to_open_network, until, with};
 use crate::test_support::{
     peer::Watching,
-    workflows::{DEVICE, FakeNm, Outcome, PROFILE},
+    workflows::{ACTIVE, ACTIVE2, DEVICE, FakeNm, Outcome, PROFILE},
 };
 
 const NOT_KNOWN: Refused<NoOperation> = Refused::Said(NoOperation::NotKnown);
@@ -469,6 +472,44 @@ fn a_vpn_connects_fails_and_is_given_up() -> Result<()> {
             until("the activation", || waits(session)).await?;
             give::<Cancel>(&mut peer, &which(&id)).await?;
             assert_eq!(steps.until(over).await?, VpnProgress::Cancelled);
+            Ok(())
+        },
+    )
+}
+
+/// Which of several is meant is no guess of the daemon: the wrong one could be the one that the
+/// person works over.
+#[test]
+fn with_two_vpns_the_caller_has_to_say_which() -> Result<()> {
+    session(
+        concat!(
+            module_path!(),
+            "::with_two_vpns_the_caller_has_to_say_which"
+        ),
+        |bus| FakeNm::vpn_on_bus(bus, []),
+        async |session| {
+            let mut peer = session.peer().await?;
+            {
+                let mut state = session.state();
+                (state.current, state.second) = (Some(Outcome::Connected), true);
+            }
+            let active = give::<VpnStatus>(&mut peer, &()).await?.active;
+            assert_eq!(active.len(), 2);
+            let any = VpnSelectParams::default();
+            let refused = refuse::<DisconnectVpn>(&mut peer, &any).await?;
+            let (field, rule) = (field_name!("uuid"), Rule::Missing);
+            assert_eq!(refused, Refused::Invalid { field, rule });
+            ensure!(session.state().deactivated.is_empty());
+            let second = VpnSelectParams {
+                uuid: Some("test-vpn-2".into()),
+                path: None,
+            };
+            let ended = give::<DisconnectVpn>(&mut peer, &second).await?;
+            assert_eq!(ended.path.as_deref(), Some(ACTIVE2));
+            // One is left, and there is nothing to choose.
+            let ended = give::<DisconnectVpn>(&mut peer, &any).await?;
+            assert_eq!(ended.path.as_deref(), Some(ACTIVE));
+            assert_eq!(session.state().deactivated, [ACTIVE2, ACTIVE]);
             Ok(())
         },
     )

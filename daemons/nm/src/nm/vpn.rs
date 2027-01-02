@@ -21,7 +21,7 @@ use super::{
     ACTIVE_CONNECTION_IFACE, DEVICE_IFACE, HealthSubject, Nm,
     inventory::active_connection_state_name,
 };
-use crate::error::{DomainError, ErrorOperation, check_cancellation};
+use crate::error::{DomainError, ErrorOperation, Rule, check_cancellation, field_name};
 use crate::variant::{setting, setting_string, value_string_map};
 
 const VPN_CONNECTION_IFACE: &str = "org.freedesktop.NetworkManager.VPN.Connection";
@@ -92,16 +92,24 @@ impl Nm {
     }
 
     pub(crate) fn deactivate_vpn(&self, selector: &VpnSelector) -> Result<VpnDisconnectResult> {
-        let active = self.vpn_status()?.active.into_iter().find(|active| {
-            match (&selector.uuid, &selector.path) {
-                (Some(uuid), _) => &active.uuid == uuid,
-                (None, Some(path)) => {
-                    &active.path == path || active.profile_path.as_ref() == Some(path)
-                }
-                (None, None) => true,
+        let mut matching = self.vpn_status()?.active;
+        matching.retain(|active| match (&selector.uuid, &selector.path) {
+            (Some(uuid), _) => &active.uuid == uuid,
+            (None, Some(path)) => {
+                &active.path == path || active.profile_path.as_ref() == Some(path)
             }
+            (None, None) => true,
         });
-        let Some(active) = active else {
+        if selector.uuid.is_none() && selector.path.is_none() && matching.len() > 1 {
+            return Err(DomainError::validation(
+                ErrorOperation::VpnOperation,
+                field_name!("uuid"),
+                Rule::Missing,
+                "More than one VPN is active. Say which one to disconnect",
+            )
+            .into());
+        }
+        let Some(active) = matching.into_iter().next() else {
             return Ok(VpnDisconnectResult {
                 status: DisconnectStatus::Noop,
                 message: "No matching VPN connection is active".to_string(),

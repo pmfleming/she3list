@@ -18,6 +18,8 @@ use crate::variant::value_map;
 pub(crate) const DEVICE: &str = "/org/freedesktop/NetworkManager/Devices/1";
 pub(crate) const PROFILE: &str = "/org/freedesktop/NetworkManager/Settings/1";
 pub(crate) const ACTIVE: &str = "/org/freedesktop/NetworkManager/ActiveConnection/1";
+/// A second connection, for [`State::second`].
+pub(crate) const ACTIVE2: &str = "/org/freedesktop/NetworkManager/ActiveConnection/2";
 const AGENT_MANAGER: &str = "/org/freedesktop/NetworkManager/AgentManager";
 const AP1: &str = "/org/freedesktop/NetworkManager/AccessPoint/1";
 const AP2: &str = "/org/freedesktop/NetworkManager/AccessPoint/2";
@@ -59,6 +61,8 @@ pub(crate) struct State {
     pub(crate) captive: bool,
     /// It led to one, and somebody signed in there.
     pub(crate) signed_in: bool,
+    /// Beside the connection of the script there is another one of its kind.
+    pub(crate) second: bool,
     pub(crate) cancellation: Arc<AtomicBool>,
     /// `Some` keeps back what the settings of a profile are, and counts who waits.
     pub(crate) unanswered: Option<usize>,
@@ -182,6 +186,7 @@ impl FakeNm {
             last_scan: -1,
             captive: false,
             signed_in: false,
+            second: false,
             cancellation: Arc::new(AtomicBool::new(false)),
             unanswered: None,
             denied: false,
@@ -198,7 +203,8 @@ impl FakeNm {
         server.at(DEVICE, Statistics)?;
         server.at(AP1, AccessPoint(5180, "00:11:22:33:44:55", state.clone()))?;
         server.at(AP2, AccessPoint(2412, "00:11:22:33:44:66", state.clone()))?;
-        server.at(ACTIVE, Active(state.clone()))?;
+        server.at(ACTIVE, Active(state.clone(), "test-vpn"))?;
+        server.at(ACTIVE2, Active(state.clone(), "test-vpn-2"))?;
         server.at(ACTIVE, Vpn(state.clone()))?;
         let nm = Nm::with_connection_runner_destination_and_telemetry(
             peer.client.clone(),
@@ -310,11 +316,12 @@ impl Manager {
     }
     #[zbus(property)]
     fn active_connections(&self) -> Vec<OwnedObjectPath> {
-        if self.0.lock().unwrap().current.is_some() {
-            vec![path(ACTIVE)]
-        } else {
-            vec![]
-        }
+        let state = self.0.lock().unwrap();
+        let first = state.current.is_some().then(|| path(ACTIVE));
+        first
+            .into_iter()
+            .chain(state.second.then(|| path(ACTIVE2)))
+            .collect()
     }
     async fn add_and_activate_connection(
         &self,
@@ -400,7 +407,11 @@ impl Manager {
         {
             let mut state = self.0.lock().unwrap();
             state.deactivated.push(active.to_string());
-            state.current = None;
+            if active.as_str() == ACTIVE2 {
+                state.second = false;
+            } else {
+                state.current = None;
+            }
         }
         self.active_connections_changed(&emitter).await.unwrap();
     }
@@ -623,7 +634,7 @@ impl AccessPoint {
         self.1
     }
 }
-struct Active(Arc<Mutex<State>>);
+struct Active(Arc<Mutex<State>>, &'static str);
 #[zbus::interface(name = "org.freedesktop.NetworkManager.Connection.Active")]
 impl Active {
     #[zbus(property)]
@@ -632,7 +643,7 @@ impl Active {
     }
     #[zbus(property)]
     fn uuid(&self) -> &str {
-        "test-vpn"
+        self.1
     }
     #[zbus(property)]
     fn connection(&self) -> OwnedObjectPath {

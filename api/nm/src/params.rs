@@ -61,7 +61,8 @@ pub struct HotspotStartParams {
     pub device: Option<String>,
 }
 
-/// Names an active VPN. With neither it is the first that NetworkManager lists.
+/// Names an active VPN. With neither it is the only one that is active. When there are more,
+/// the answer is `Invalid` with the field `uuid` and the rule `Missing`, and all stay.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct VpnSelectParams {
     pub uuid: Option<String>,
