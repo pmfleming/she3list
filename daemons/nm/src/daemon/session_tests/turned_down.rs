@@ -314,6 +314,37 @@ fn a_switch_is_not_there_when_networkmanager_stops() -> Result<()> {
     )
 }
 
+/// What it says with the same name of anything else is no sign that it stops.
+#[test]
+fn only_these_words_say_that_networkmanager_is_stopping() -> Result<()> {
+    session(
+        concat!(
+            module_path!(),
+            "::only_these_words_say_that_networkmanager_is_stopping"
+        ),
+        with([]),
+        async |session| {
+            let mut peer = session.peer().await?;
+            let fake = session.fake.peer.server.inner();
+            fake.release_name(NM_DEST).await?;
+            let says = |text| Answer::No("org.freedesktop.DBus.Error.Failed", text);
+            let answer = Arc::new(Mutex::new(says("")));
+            let _bus = turning_down(Arc::clone(&answer)).await?;
+            for text in [
+                "NetworkManager is exiting now",
+                "NetworkManager is waiting",
+                "networkmanager is exiting",
+            ] {
+                *answer.lock().unwrap() = says(text);
+                let mut told = ask_everything(&mut peer).await?;
+                told.retain(|(_, why)| !matches!(why, Some(Refused::Failed { .. })));
+                ensure!(told.is_empty(), "{text}: {told:#?}");
+            }
+            Ok(())
+        },
+    )
+}
+
 /// NetworkManager is there, and to wait for it would not help.
 #[test]
 fn an_answer_that_cannot_be_read_is_a_failure() -> Result<()> {

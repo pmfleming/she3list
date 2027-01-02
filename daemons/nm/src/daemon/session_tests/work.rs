@@ -324,6 +324,36 @@ fn a_scan_without_a_ready_device_says_so() -> Result<()> {
     )
 }
 
+/// NetworkManager does not scan again at once. The device is ready, so there was not time enough.
+#[test]
+fn a_scan_that_has_to_wait_too_long_has_timed_out() -> Result<()> {
+    session(
+        concat!(
+            module_path!(),
+            "::a_scan_that_has_to_wait_too_long_has_timed_out"
+        ),
+        with([]),
+        async |session| {
+            session.state().has_just_scanned = true;
+            let mut peer = session.peer().await?;
+            let params = ScanParams {
+                strict: true,
+                timeout: Some(1),
+                ..ScanParams::default()
+            };
+            let mut asked = peer.ask::<Scan>(&params).await?;
+            asked.answer().await?.map_err(no)?;
+            let over = |now: &ScanProgress| !matches!(now, ScanProgress::Scanning { .. });
+            let last = asked.then().until(over).await?;
+            let ScanProgress::Failed(why) = last else {
+                anyhow::bail!("{last:?}");
+            };
+            assert_eq!(why.why, Refused::Said(Problem::TimedOut));
+            Ok(())
+        },
+    )
+}
+
 /// What its connection began ends with that, and is not begun again.
 #[test]
 fn a_connect_ends_with_its_connection() -> Result<()> {
