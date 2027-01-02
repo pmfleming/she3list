@@ -4,11 +4,12 @@ use shelllist_daemon_core::{
     api::{Call, Daemon},
     socket::{Never, Refused},
 };
+use std::path::PathBuf;
 use storage_api::{
-    StorageDaemon,
-    model::{Policy, Trigger},
+    StorageDaemon, examples,
+    model::{About, Advisory, Detail, Leftover, Policy, RootsIn, State, Trigger},
     params::{CleanParams, MOST_OWNERS},
-    storage::{Clean, Method},
+    storage::{self, Clean, Method},
 };
 
 /// The field and the rule as the daemon says them, or `None` when the policy holds.
@@ -156,4 +157,56 @@ fn a_request_can_name_every_owner_there_can_be() {
     };
     let body = Clean::write_params(&all).unwrap();
     assert!(body.length() <= Clean::MOST_PARAMS, "{}", body.length());
+}
+
+/// The most of everything that the daemon puts into a state, each path as long as one can be.
+#[test]
+fn a_state_arrives_with_the_most_that_can_be_in_it() {
+    let path = || PathBuf::from("/".repeat(4096));
+    let sentence = || Some(format!("{}{}", "x".repeat(4096 + 255), "x".repeat(1000)));
+    let most = examples::state();
+    let leftover = Leftover {
+        path: Some(path()),
+        at: path(),
+        owner: Some(path()),
+        ..most.leftovers[0].clone()
+    };
+    let places = [
+        RootsIn::Workspace,
+        RootsIn::Tmp,
+        RootsIn::Home,
+        RootsIn::Elsewhere,
+        RootsIn::Dangling,
+        RootsIn::Unreadable,
+    ];
+    let detail = Detail {
+        path: path(),
+        count: u64::MAX,
+        bytes: Some(u64::MAX),
+    };
+    let advisory = |place| Advisory {
+        about: About::NixGcRoots(place),
+        details: vec![detail.clone(); 8],
+        ..most.advisories[0].clone()
+    };
+    let most = State {
+        error: sentence(),
+        switched_off: sentence(),
+        cannot_clean: sentence(),
+        no_reserve: sentence(),
+        policy: Policy {
+            excluded_projects: vec![path(); Policy::MOST_EXCLUDED as usize],
+            ..most.policy.clone()
+        },
+        leftovers: vec![leftover; 64],
+        leftovers_left_out: usize::MAX,
+        advisories: places.map(advisory).into(),
+        ..most.clone()
+    };
+    let answer = Ok(most);
+    let body = storage::State::write_answer(&answer).unwrap();
+    assert!(storage::State::read_answer(&body).unwrap() == answer);
+    // Far from the limit, so nothing of it has to be counted more closely.
+    let (length, limit) = (body.length(), storage::State::MOST_ANSWER);
+    assert!(4 * length < limit, "{length} of {limit}");
 }

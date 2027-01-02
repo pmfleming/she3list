@@ -120,12 +120,17 @@ impl Nm {
         };
         let path = object_path(&active.path)?;
         tracing::info!(id = %active.id, "deactivating VPN connection");
-        self.root_proxy()
-            .call::<_, _, ()>("DeactivateConnection", &(path,))
+        let ended = self
+            .deactivate(&path)
             .with_context(|| format!("DeactivateConnection for VPN {}", active.id))?;
+        let (status, what) = if ended {
+            (DisconnectStatus::Disconnected, "disconnected")
+        } else {
+            (DisconnectStatus::Noop, "had ended already")
+        };
         Ok(VpnDisconnectResult {
-            status: DisconnectStatus::Disconnected,
-            message: format!("{} disconnected", active.id),
+            status,
+            message: format!("{} {what}", active.id),
             id: Some(active.id),
             uuid: Some(active.uuid),
             path: Some(active.path),

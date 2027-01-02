@@ -145,45 +145,62 @@ fn run(
             });
         })
     });
-    let step = match connected {
-        Ok(ConnectOutcome::Succeeded(result)) => ConnectStep::Connected(Box::new(result)),
-        Ok(ConnectOutcome::Cancelled) => ConnectStep::Cancelled { timed_out: false },
+    let mut turned_down = false;
+    let told = match connected {
+        Ok(ConnectOutcome::Succeeded(result)) => {
+            operation.step(ConnectStep::Connected(Box::new(result)))
+        }
+        Ok(ConnectOutcome::Cancelled { wrong_password }) => {
+            turned_down = wrong_password;
+            operation.step(ConnectStep::Cancelled { timed_out: false })
+        }
         Ok(ConnectOutcome::Failed { result, error }) => {
-            ConnectStep::Failed(Box::new(ConnectFailed {
+            turned_down = result.reason == WRONG_PASSWORD;
+            operation.fail(|| ConnectFailed {
                 reason: result.reason,
                 failure: error.failure(),
                 attempt: Attempt::Tried(Box::new(result)),
-            }))
+            })
         }
-        Err(error) => before_an_access_point(&error),
+        Err(error) => before_an_access_point(operation, &error),
     };
-    // What was told counts, and not what was found: a cancellation may have been first.
-    let Some(told) = operation.step(step) else {
-        return (None, false);
+    // What was told counts, and not what was found: a cancellation may have been first. Only a
+    // password that was turned down stays so, and would be again.
+    let found = WRONG_PASSWORD.filter(|_| turned_down);
+    let Some(told) = told else {
+        return (found, false);
     };
     log_end(operation.id(), &told);
     match told.step {
         ConnectStep::Connected(_) => (None, true),
         ConnectStep::Failed(failed) => (failed.reason, false),
-        _ => (None, false),
+        // Nobody knows what happened. A password looks wrong as well when NetworkManager and what
+        // it logs in with go away together.
+        ConnectStep::Lost => (None, false),
+        _ => (found, false),
     }
 }
 
+const WRONG_PASSWORD: Option<ConnectFailureReason> = Some(ConnectFailureReason::WrongPassword);
+
 /// It never reached one.
-fn before_an_access_point(error: &anyhow::Error) -> ConnectStep {
+fn before_an_access_point(
+    operation: &Operation<ConnectProgress>,
+    error: &anyhow::Error,
+) -> Option<ConnectProgress> {
     let report = ErrorReport::from_error(error, ErrorOperation::Connect);
     if report.code == ErrorCode::Cancelled {
-        return ConnectStep::Cancelled { timed_out: false };
+        return operation.step(ConnectStep::Cancelled { timed_out: false });
     }
     let reason = report.code.connect_reason();
     let recovery_prompt = reason.and_then(crate::model::prompts::recovery);
-    ConnectStep::Failed(Box::new(ConnectFailed {
+    operation.fail(|| ConnectFailed {
         reason,
         failure: report.failure(),
         attempt: Attempt::NotTried {
             recovery_prompt: recovery_prompt.map(Box::new),
         },
-    }))
+    })
 }
 
 fn log_end(request_id: &str, told: &ConnectProgress) {
@@ -212,6 +229,11 @@ fn log_end(request_id: &str, told: &ConnectProgress) {
             timed_out,
             "correlated Wi-Fi connection cancelled"
         ),
+        ConnectStep::Lost => tracing::warn!(
+            %request_id,
+            %ssid,
+            "correlated Wi-Fi connection lost NetworkManager"
+        ),
         ConnectStep::Accepted | ConnectStep::Connecting { .. } => {}
     }
 }
@@ -223,12 +245,14 @@ mod tests {
     use nm_api::events::{Attempt, ConnectProgress, ConnectStep};
     use nm_api::params::ConnectTargetParams;
     use nm_api::refusals::Problem;
-    use shelllist_daemon_core::socket::Refused;
+    use shelllist_daemon_core::socket::{Refused, Secret};
 
     use super::{connect_request, run, validated_identity};
     use crate::application::Application;
     use crate::daemon_runtime::Operation;
-    use crate::model::{EnterpriseAuth, example_connect_target};
+    use crate::model::{
+        ConnectFailureReason, EnterpriseAuth, Security, WifiConnectTarget, example_connect_target,
+    };
     use crate::test_support::bus::TestBus;
     use crate::test_support::messages::connect_begun;
     use crate::test_support::workflows::{FakeNm, Outcome, isolated};
@@ -328,13 +352,14 @@ mod tests {
     }
 
     /// Whoever asked it to end, or a NetworkManager that is another one by now, was first. That
-    /// is no failure of the network, and no success that a wrong password is forgotten for.
+    /// is no failure of the network, and no success that a wrong password is forgotten for. And
+    /// only the first of the two is a person who cancelled.
     #[test]
-    fn a_connect_that_was_ended_first_is_cancelled_and_forgets_nothing() -> anyhow::Result<()> {
+    fn a_connect_that_was_ended_first_says_by_whom_and_forgets_nothing() -> anyhow::Result<()> {
         isolated(
             concat!(
                 module_path!(),
-                "::a_connect_that_was_ended_first_is_cancelled_and_forgets_nothing"
+                "::a_connect_that_was_ended_first_says_by_whom_and_forgets_nothing"
             ),
             || {
                 let cancelled = ConnectStep::Cancelled { timed_out: false };
@@ -358,7 +383,14 @@ mod tests {
                 fake.peer.server.release_name(crate::nm::NM_DEST)?;
                 let (operation, told) = Operation::alone(Arc::clone(&nm), connect_begun());
                 let end = run(&nm, &operation, elsewhere());
-                assert_eq!(told.borrow().step, cancelled, "another NetworkManager");
+                assert_eq!(told.borrow().step, ConnectStep::Lost);
+                assert_eq!(end, (None, false));
+
+                // The person was first, and it went after that.
+                let (operation, told) = Operation::alone(Arc::clone(&nm), connect_begun());
+                operation.cancellation().store(true, Ordering::Release);
+                let end = run(&nm, &operation, elsewhere());
+                assert_eq!(told.borrow().step, cancelled);
                 assert_eq!(end, (None, false));
 
                 let (operation, told) = Operation::alone(Arc::clone(&nm), connect_begun());
@@ -368,8 +400,77 @@ mod tests {
                     ..Default::default()
                 };
                 let end = run(&nm, &operation, params);
-                assert_eq!(told.borrow().step, cancelled, "connected too late");
+                assert_eq!(told.borrow().step, ConnectStep::Lost, "connected too late");
                 assert_eq!(end, (None, false), "nobody was told of a success");
+                Ok(())
+            },
+        )
+    }
+
+    /// That a password was wrong is guessed from why the link ended, and with a NetworkManager
+    /// that goes away it can end for the same reason.
+    #[test]
+    fn a_wrong_password_of_a_connect_that_was_lost_is_not_remembered() -> anyhow::Result<()> {
+        isolated(
+            concat!(
+                module_path!(),
+                "::a_wrong_password_of_a_connect_that_was_lost_is_not_remembered"
+            ),
+            || {
+                let bus = TestBus::new()?;
+                let fake = FakeNm::on_bus(&bus, [Outcome::WrongPassword])?;
+                {
+                    let mut state = fake.state.lock().unwrap();
+                    (state.rsn_flags, state.gone_on_delete) = (0x188, true);
+                }
+                let nm = fake.nm.scoped()?;
+                let (operation, told) = Operation::alone(Arc::clone(&nm), connect_begun());
+                let params = ConnectTargetParams {
+                    target: Some(WifiConnectTarget {
+                        security: Some(Security::Wpa2Or3),
+                        ..example_connect_target(false)
+                    }),
+                    password: Some(Secret::new("synthetic-password".into())),
+                    ..Default::default()
+                };
+                let end = run(&nm, &operation, params);
+                assert_eq!(told.borrow().step, ConnectStep::Lost);
+                assert_eq!(end, (None, false));
+                assert_eq!(fake.state.lock().unwrap().activations.len(), 1);
+                Ok(())
+            },
+        )
+    }
+
+    /// The access point has turned the password down, and somebody ended the connect before that
+    /// was told. It would turn the same one down again.
+    #[test]
+    fn a_wrong_password_is_remembered_however_the_connect_ended() -> anyhow::Result<()> {
+        isolated(
+            concat!(
+                module_path!(),
+                "::a_wrong_password_is_remembered_however_the_connect_ended"
+            ),
+            || {
+                let fake = FakeNm::new([Outcome::WrongPassword], false)?;
+                {
+                    let mut state = fake.state.lock().unwrap();
+                    (state.rsn_flags, state.cancelled_on_delete) = (0x188, true);
+                }
+                let (operation, told) = fake.operation(connect_begun())?;
+                let params = ConnectTargetParams {
+                    target: Some(WifiConnectTarget {
+                        security: Some(Security::Wpa2Or3),
+                        ..example_connect_target(false)
+                    }),
+                    password: Some(Secret::new("synthetic-password".into())),
+                    ..Default::default()
+                };
+                let nm = fake.nm.scoped()?;
+                let end = run(&nm, &operation, params);
+                let cancelled = ConnectStep::Cancelled { timed_out: false };
+                assert_eq!(told.borrow().step, cancelled);
+                assert_eq!(end, (Some(ConnectFailureReason::WrongPassword), false));
                 Ok(())
             },
         )

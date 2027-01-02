@@ -40,6 +40,27 @@ pub struct FileHealth {
     pub last_snapshot: Option<SnapshotRecord>,
     /// The latest recovery by any process, and what it lost.
     pub last_recovery: Option<RecoveryRecord>,
+    /// This process has opened it without its log: that was missing, and whoever was asked
+    /// about it chose to try again. The changes that were only in there are lost. This is so
+    /// until another database takes its place.
+    pub without_log: bool,
+    /// The log of another database lay beside it, one that was there before. This process has
+    /// deleted it without a question, because nothing of that one may be kept
+    /// ([`Copies::Never`]). This is so until another database takes its place.
+    pub deleted_log: bool,
+    /// Logs that lay beside it and were not its own. None of them was read, and what is in
+    /// them may be nowhere else, so the store keeps each for seven days. All of them go
+    /// at once when somebody chooses to delete the database, and where nothing may be
+    /// kept ([`Copies::Never`]), with the database that they lay beside.
+    pub foreign_logs: Vec<SetAsideLog>,
+}
+
+/// A log that was set aside because it is not the one of the database.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SetAsideLog {
+    pub path: PathBuf,
+    /// When the store deletes it, in Unix milliseconds.
+    pub until_ms: i64,
 }
 
 /// The state of what this process uses. If every namespace has a file of its
@@ -61,16 +82,20 @@ pub struct StoreHealth {
     /// The latest recovery by any process, and what it lost.
     pub last_recovery: Option<RecoveryRecord>,
     /// Rejected files kept for inspection. The store does not delete them, except
-    /// for a namespace that may keep nothing ([`Copies::Never`]).
+    /// for a namespace that may keep nothing ([`Copies::Never`]). Those of
+    /// [`FileHealth::foreign_logs`] are named here too, and go after seven days. Whoever
+    /// wipes deletes all of these.
     pub set_aside: Vec<PathBuf>,
     /// One for each file: one, or as many as there are namespaces.
     pub files: Vec<FileHealth>,
 }
 
 fn of_file(shared: &Shared) -> FileHealth {
-    let (open, detail, broken) = {
+    let (open, detail, broken, without_log, deleted_log) = {
         let inner = shared.inner();
-        (inner.open, inner.detail.clone(), inner.broken.clone())
+        let (detail, broken) = (inner.detail.clone(), inner.broken.clone());
+        let logs = (inner.without_log, inner.deleted_log);
+        (inner.open, detail, broken, logs.0, logs.1)
     };
     FileHealth {
         path: shared.layout.main(),
@@ -80,6 +105,9 @@ fn of_file(shared: &Shared) -> FileHealth {
         broken,
         last_snapshot: snapshots::last(&shared.layout),
         last_recovery: RecoveryRecord::read(&shared.layout),
+        without_log,
+        deleted_log,
+        foreign_logs: files::foreign_logs(&shared.layout).unwrap_or_default(),
     }
 }
 
@@ -107,6 +135,7 @@ pub(crate) fn of(parts: &[Arc<Shared>]) -> StoreHealth {
         (_, Some(closed)) => closed.detail.clone(),
         (Some(first), None) => first.detail.clone(),
     };
+    let logs = files.iter().flat_map(|file| &file.foreign_logs);
     let mut set_aside: Vec<PathBuf> = parts
         .iter()
         .map(|part| &part.layout)
@@ -115,6 +144,7 @@ pub(crate) fn of(parts: &[Arc<Shared>]) -> StoreHealth {
                 .map(|place| files::set_aside_in(layout, &place).unwrap_or_default())
         })
         .flatten()
+        .chain(logs.map(|log| log.path.clone()))
         .collect();
     set_aside.sort();
     set_aside.dedup();

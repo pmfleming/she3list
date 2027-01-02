@@ -111,8 +111,10 @@ When one of them fails, nothing is removed by any trigger: the journal says so o
 `cannot_clean` of the state says which one, `storage.clean` is refused with `CannotClean`, and
 measuring goes on as ever. What earlier cleanups have left is still in `leftovers` then, and
 is neither deleted nor put back. On a full disk the daemon gives up the room that it keeps, to
-try them. Without that room it cannot try the last two, and starts as if they worked: the
-removal makes the same calls, and takes nothing when one of them fails.
+try them. When there is still no room then, it cannot try what is left of them, and starts as
+if that worked. The removal makes the same calls, and takes nothing when one of them is
+refused. Only a `renameat2` that replaces something although it was told not to goes unnoticed
+then: the start finds that out, and a removal does not.
 
 Every cleanup has one trigger, recorded as its history row's `trigger`: `Manual`,
 `Shutdown`, `Pressure` or `Housekeeping`. Manual cleanup removes only what is
@@ -282,17 +284,21 @@ disk is cleaned when a person asks and when the session ends, by the last invent
 finds no room. Under pressure it is cleaned too, by an inventory that is not saved, as long as
 a file can still be made there: on a disk without a free inode the daemon begins nothing by
 itself, since it cannot write down that it does. The history can lose a cleanup of a full disk
-with the next piece of work or a restart; `error` of the state says after such a cleanup that
-it went through and that only its record, or the inventory after it, could not be saved.
-Nothing is removed, and the run says why, in three cases: when that room was never there,
-because the disk was full already when the daemon started, or is used up and nothing was freed;
-when something that is not the daemon's is in its place; and when a cache is on another disk
-than the state, and that disk is so full that the folder beside the cache, with what is written
-down in it, finds no room. The first and the last go on as soon as somebody frees a little
-there. The daemon takes `reserve` for its own only when it is a folder of this user that nobody
-else may enter (0700) and no symlink, with nothing in it but plain files with the name, the
-size and the content that the daemon gives them. Otherwise it changes and deletes nothing in
-there, and keeps no room. `no_reserve` of the state says why no room is kept, if that is so.
+with the next piece of work or a restart; `error` of the state says after such a cleanup what
+could not be saved, its record or the inventory after it, and whether the cleanup itself went
+through or was ended before; where a person has stopped it, it says nothing of the inventory.
+In three cases a cache stays on a full disk, and the run says of it only that there was no
+space: when that room was never there, because the disk was full already when the daemon
+started, or is used up and nothing was freed; when something that is not the daemon's is in its
+place; and when a cache is on another disk than the state, and that disk is so full that the
+folder beside the cache, with what is written down in it, finds no room. All three go on as
+soon as somebody frees a little there. The daemon takes `reserve` for its own only when it is a
+folder of this user that nobody else may enter (0700) and no symlink, with nothing in it but
+plain files without a second name, that are called, as large and filled as the daemon makes
+them; only the one that it had not finished may be shorter. Otherwise it changes and deletes
+nothing in there, and keeps no room. `no_reserve` of the state says why not all of that room is
+kept, if that is so, and it alone names what is in the way. It is looked at again whenever
+somebody asks for the state while no work goes on.
 Directory and lock inodes survive when required:
 Cargo build outputs keep only the lock files at their root (Cargo's three, or
 rustdoc's `.lock` at a doc root) and lock manifests such as `Cargo.lock`; rustc's
@@ -334,7 +340,9 @@ and `leftovers_left_out` says how many more there are; a cleanup takes the owner
 - `Request`: it is of an agent session, and waits for a person who names its `owner`;
 - `Unpinning`: the place where it was is pinned, or something in it or around it is, and no
   cleanup touches it until the pin is gone;
-- `Place`: it is not what was measured, or nobody had compared it yet, and its old place is
+- `Place`: it is not what was measured, nobody had compared it yet, or it was compared and was
+  not to go after all (an agent session that was in use when it was looked at after the move, a
+  cache whose lock was replaced, a single file when the cleanup stopped); and its old place is
   taken or not known. The daemon never deletes it. It goes back when it can, which is tried at
   every start and after every piece of work; a person can move or delete it where it is. The
   journal says it once for as long as the daemon runs;
@@ -345,21 +353,22 @@ What somebody has changed, made or moved in there since it was taken out, throug
 folder that they had open, goes back instead, however old its times are: what was compared has
 not changed since before it was taken out, and anything with a later ctime is taken for
 somebody's. That holds also for what is left of a file with several names, one of which an
-earlier cleanup had deleted. Such a file keeps its other names too when somebody writes into it
-in the moment after this cleanup has deleted one. The time when it was taken out is written in
-the record of it, with the time since the machine was started. When the record itself was
-touched since (a `chown` or a copy of the whole folder), when that time is still to come, or
-when the clock was set by more than 2 seconds since and the machine is still the same start,
-nobody can say what was changed later, and all of it goes back. What was moved and not yet
-compared when the daemon or the machine died is not deleted: it goes back to where it was at
-the next start, or waits for its `Place`. So does what nobody can say any more what it was. A
-file that was moved by itself is never left for a later cleanup: it goes back at once when the
-removal is stopped before it is deleted, and at the next start when the daemon died in between.
-A pressure run that has reached its target finishes nothing. Cargo registry archives/extracted
-crates require both package-cache locks, which guard every crate alike: an inventory probes
-them once for all its crates, and a cleanup takes them once for all the crates it removes
-(together, where the first comes in its order) and holds them from the first to the last. When
-Cargo holds them,
+earlier cleanup had deleted. Such a file keeps its other names too when a write in the moment
+after this cleanup has deleted one changes its size or its time (mtime). A write that leaves
+both as they were is not noticed, and the other names go. The time when it was taken out is
+written in the record of it, with the time since the machine was started. When the record
+itself was touched since (a `chown` or a copy of the whole folder), when that time is still to
+come, or when the clock was set by more than 2 seconds since and the machine is still the same
+start, nobody can say what was changed later, and all of it goes back. What was moved and not
+yet compared when the daemon or the machine died is not deleted: it goes back to where it was
+at the next start, or waits for its `Place`. So does what nobody can say any more what it was.
+A file that was moved by itself is never left for a later cleanup: it goes back at once when
+the removal is stopped before it is deleted, and at the next start when the daemon died in
+between. A pressure run that has reached its target finishes nothing. Cargo registry
+archives/extracted crates require both package-cache locks, which guard every crate alike: an
+inventory probes them once for all its crates, and a cleanup takes them once for all the crates
+it removes (together, where the first comes in its order) and holds them from the first to the
+last. When Cargo holds them,
 every crate is skipped with
 one note, "Cargo registry: N crates skipped, its
 locks are taken: <why>". Registry indexes,
@@ -517,12 +526,14 @@ under the usual owned, same-mount, no-follow directory-handle and per-file
 identity rules; tracked-source protection does not apply (no workspace
 encloses it). The session directory goes in one move with everything in it, when a last look
 finds no process that uses it where it was or where it is now. Before the move there is a look
-too, so that what is in use is not moved at all, and that one may be up to a second old: the
-last look for one session serves the next. A session that somebody begins to use in that second
-is moved away for as long as it takes to compare it and to look again, and then back. If its
-program makes the folder anew meanwhile, both stay, and the old one waits for its `Place`. An
-interrupted session removal is finished only by a request naming it again, and then only when
-no process uses it; one look serves all that is left, since nobody new gets in there.
+too, and what was in use when that look was made is not moved at all. The last look for one
+session serves the next, for a second after it was finished; what it says of a process is as
+old as that and the time that the look itself took, which is another second or two where there
+are many processes. A session that somebody has begun to use since is moved away for as long as
+it takes to compare it and to look again, and then back. If its program makes the folder anew
+meanwhile, both stay, and the old one waits for its `Place`. An interrupted session removal is
+finished only by a request naming it again, and then only when no process uses it; one look
+serves all that is left, since nobody new gets in there.
 
 Completed log batches require a producer-owned directory containing only `.log`,
 `.jsonl`, `.storage.lock` and `.storage-completed`. The producer must hold the

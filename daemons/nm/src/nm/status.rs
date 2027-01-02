@@ -315,13 +315,16 @@ impl Nm {
             if !self.active_connection_matches_ssid(&active_connection_path, target_ssid)? {
                 continue;
             }
-            disconnected = Some(self.deactivate_wifi_connection(
+            let ended = self.deactivate_wifi_connection(
                 active_connection_path,
                 format!(
                     "Cancelled connection to {}",
                     crate::model::display_ssid(target_ssid)
                 ),
-            )?);
+            )?;
+            if disconnected.is_none() || ended.status == DisconnectStatus::Disconnected {
+                disconnected = Some(ended);
+            }
         }
         Ok(disconnected.unwrap_or_else(|| DisconnectResult {
             status: DisconnectStatus::Noop,
@@ -338,12 +341,19 @@ impl Nm {
         message: String,
     ) -> Result<DisconnectResult> {
         tracing::info!(connection = %active_connection_path, "deactivating active Wi-Fi connection");
-        let nm = self.root_proxy();
-        nm.call::<_, _, ()>("DeactivateConnection", &(active_connection_path,))
+        let ended = self
+            .deactivate(&active_connection_path)
             .context("DeactivateConnection for active Wi-Fi connection")?;
-        Ok(DisconnectResult {
-            status: DisconnectStatus::Disconnected,
-            message,
+        Ok(if ended {
+            DisconnectResult {
+                status: DisconnectStatus::Disconnected,
+                message,
+            }
+        } else {
+            DisconnectResult {
+                status: DisconnectStatus::Noop,
+                message: "The Wi-Fi connection had ended already".to_string(),
+            }
         })
     }
 

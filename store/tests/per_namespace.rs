@@ -101,8 +101,13 @@ async fn one_owner_and_a_clear_answer_for_the_second() {
         .unwrap();
     // It keeps the file while it closes and opens it again.
     for round in 0..5 {
+        let before = owner.health().namespaces[0].openings;
         owner.request_check("a look").unwrap();
-        until("it is looked at", || !owner.health().open).await;
+        // However short it was closed.
+        until("it is opened again", || {
+            owner.health().namespaces[0].openings > before
+        })
+        .await;
         add(&ready(&owner, "alpha").await, "alpha", &format!("r{round}"))
             .await
             .unwrap();

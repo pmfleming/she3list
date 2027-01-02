@@ -566,6 +566,75 @@ fn a_session_that_comes_into_use_during_a_request_stays_in_its_place() {
     assert_eq!(moved(&sessions[other]), before[other], "it was moved");
 }
 
+// A program begins to use a session after the last look, and makes its folder anew while that is
+// away.
+#[test]
+fn a_session_that_is_made_anew_while_it_is_away_waits_and_comes_back_after_that_one_is_gone() {
+    let scratch = Scratch::new();
+    let session = scratch.session(SESSION);
+    let before = files(&session);
+    let snapshot = scratch.measured(now());
+    let (process, place) = (scratch.proc.join("77"), session.clone());
+    fs::create_dir(&process).unwrap();
+    let cmdline = process.join("cmdline");
+    let (pipe, mode) = (rustix::fs::FileType::Fifo, Mode::RUSR | Mode::WUSR);
+    rustix::fs::mknodat(rustix::fs::CWD, &cmdline, pipe, mode, 0).unwrap();
+    // It answers each look itself, and so it knows when the session is away.
+    let program = std::thread::spawn(move || {
+        loop {
+            let mut asked = fs::File::options().write(true).open(&cmdline).unwrap();
+            let away = !place.exists();
+            let mut says = "tool\0".to_owned();
+            if away {
+                fs::create_dir(&place).unwrap();
+                fs::write(place.join("new"), "new").unwrap();
+                fs::remove_file(&cmdline).unwrap();
+                says = format!("tool\0{SESSION}\0");
+                fs::write(&cmdline, &says).unwrap();
+            }
+            asked.write_all(says.as_bytes()).unwrap();
+            drop(asked);
+            if away {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    });
+    let run = scratch.run(&snapshot, Trigger::Manual, &[SESSION]);
+    program.join().unwrap();
+    assert_eq!((run.removed, run.skipped), (0, 1), "{run:?}");
+    assert!(noted(&run, "In use by an agent session"), "{run:?}");
+    // Both are whole, and the old one says what it waits for.
+    let waits = || {
+        let left = left_over(&scratch.config);
+        let of = |it: &Leftover| (it.waits_for, it.path.clone());
+        left.iter().map(of).collect::<Vec<_>>()
+    };
+    let for_its_place = [(WaitsFor::Place, Some(session.clone()))];
+    let there = || {
+        let here = session.exists().then(|| files(&session));
+        (here.unwrap_or(0), on_its_way(&scratch.config))
+    };
+    assert_eq!(
+        (waits().as_slice(), there()),
+        (&for_its_place[..], (1, before))
+    );
+    // While it is in use, no request touches either.
+    let ask = || {
+        let snapshot = scratch.measured(now());
+        scratch.run(&snapshot, Trigger::Manual, &[SESSION]).removed
+    };
+    assert_eq!(
+        (ask(), waits().as_slice(), there()),
+        (0, &for_its_place[..], (1, before))
+    );
+    fs::remove_dir_all(&process).unwrap();
+    // The one that was looked at goes. Nobody has looked at the other one, and it comes back.
+    assert_eq!((ask(), there()), (1, (0, before)));
+    assert_eq!((waits(), there()), (vec![], (before, 0)));
+    assert_eq!((ask(), waits(), there()), (before, vec![], (0, 0)));
+}
+
 #[test]
 fn what_a_stopped_pressure_run_has_left_goes_though_the_space_came_back() {
     use crate::model::GIB;

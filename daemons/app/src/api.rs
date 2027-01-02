@@ -27,7 +27,10 @@ use shelllist_daemon_core::{
 };
 use shelllist_daemon_tokio::frames::{Asker, States, refusal};
 
-use crate::{history::HistoryUnavailable, service::ApplicationService};
+use crate::{
+    history::HistoryUnavailable,
+    service::{ApplicationService, StateRevision},
+};
 
 /// The daemon as its callers meet it.
 pub struct AppDaemon {
@@ -135,16 +138,15 @@ impl Handler for AppDaemon {
     }
 
     async fn changed(&self, (): (), _: Asker) -> Answer<States<Changed>, Never> {
-        self.revisions(|now| now.catalog ^ now.settings ^ now.runtime)
-            .await
+        self.revisions(StateRevision::applications)
     }
 
     async fn windows_changed(&self, (): (), _: Asker) -> Answer<States<WindowsChanged>, Never> {
-        self.revisions(|now| now.windows).await
+        self.revisions(StateRevision::windows)
     }
 
     async fn catalog_changed(&self, (): (), _: Asker) -> Answer<States<CatalogChanged>, Never> {
-        self.revisions(|now| now.catalog ^ now.settings).await
+        self.revisions(StateRevision::software)
     }
 
     /// Whoever has this counts as watching, because the receiver of the readings is in it. It

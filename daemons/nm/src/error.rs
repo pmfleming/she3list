@@ -464,8 +464,18 @@ impl ErrorReport {
                 error = %self.message, "the daemon failed");
             return Refused::Failed { ticket };
         };
-        tracing::debug!(%code, %operation, %source, details = ?self.details,
-            error = %self.message, "refused");
+        // An object that has gone, or something that this NetworkManager does not have at all.
+        // The second is for who reads the log, and the name does not tell which it is.
+        if self
+            .detail("dbus_error_name")
+            .is_some_and(dbus_name_is_gone)
+        {
+            tracing::warn!(%code, %operation, %source, details = ?self.details,
+                error = %self.message, "NetworkManager has no such object or method");
+        } else {
+            tracing::debug!(%code, %operation, %source, details = ?self.details,
+                error = %self.message, "refused");
+        }
         why
     }
 }
@@ -620,13 +630,17 @@ fn zbus_error_code(error: &zbus::Error, operation: ErrorOperation) -> ErrorCode 
     match error {
         _ if name.is_some_and(dbus_name_is_authorization) => ErrorCode::AuthorizationRequired,
         // Everything that these ask is asked of NetworkManager.
-        _ if name.is_some_and(dbus_name_is_absent_service)
-            && networkmanager_operation(operation) =>
-        {
+        _ if name.is_some_and(dbus_name_is_absence) && networkmanager_operation(operation) => {
+            ErrorCode::NetworkmanagerUnavailable
+        }
+        _ if networkmanager_is_stopping(error) && networkmanager_operation(operation) => {
             ErrorCode::NetworkmanagerUnavailable
         }
         _ if name.is_some_and(dbus_name_is_absent_service) => ErrorCode::NotFound,
         _ if name.is_some_and(dbus_name_is_not_found) => ErrorCode::NotFound,
+        _ if name.is_some_and(dbus_name_is_gone) && networkmanager_operation(operation) => {
+            ErrorCode::NotFound
+        }
         // NetworkManager stopped answering: the same transient condition as it
         // being absent, not an operation deadline that a caller may retry into.
         zbus::Error::InputOutput(error)
@@ -640,7 +654,17 @@ fn zbus_error_code(error: &zbus::Error, operation: ErrorOperation) -> ErrorCode 
         zbus::Error::Unsupported if operation == ErrorOperation::Connect => {
             ErrorCode::UnsupportedAuth
         }
-        _ if networkmanager_operation(operation) => ErrorCode::NetworkmanagerUnavailable,
+        // Nobody has answered: the connection to the bus broke, or there was none.
+        zbus::Error::InputOutput(_)
+        | zbus::Error::Connection(..)
+        | zbus::Error::Handshake(_)
+        | zbus::Error::Address(_)
+            if networkmanager_operation(operation) =>
+        {
+            ErrorCode::NetworkmanagerUnavailable
+        }
+        // NetworkManager is there and says no, with a name that is in none of the lists, or says
+        // what cannot be read. That is not for the person to wait for, and the log has it.
         _ => ErrorCode::InternalError,
     }
 }
@@ -674,18 +698,47 @@ fn dbus_name_is_authorization(name: &str) -> bool {
         "org.freedesktop.NetworkManager.Settings.PermissionDenied"
             | "org.freedesktop.NetworkManager.PermissionDenied"
             | "org.freedesktop.DBus.Error.AccessDenied"
+            | "org.freedesktop.DBus.Error.InteractiveAuthorizationRequired"
             | "org.freedesktop.PolicyKit1.Error.Failed"
     )
 }
 
 /// Whether nobody has the name that was asked, and nobody could be started to have it.
 pub(crate) fn service_is_absent(error: &zbus::Error) -> bool {
-    dbus_error_name(error).is_some_and(|name| {
-        dbus_name_is_absent_service(&name)
-            // The bus asked systemd to start it: there is no such unit, or it did not start.
-            || name.starts_with("org.freedesktop.systemd1.")
-            || name.starts_with("org.freedesktop.DBus.Error.Spawn.")
-    })
+    dbus_error_name(error).is_some_and(|name| dbus_name_is_no_service(&name))
+}
+
+fn dbus_name_is_no_service(name: &str) -> bool {
+    dbus_name_is_absent_service(name)
+        // The bus asked systemd to start it: there is no such unit, or it did not start.
+        || name.starts_with("org.freedesktop.systemd1.")
+        || name.starts_with("org.freedesktop.DBus.Error.Spawn.")
+}
+
+/// What the bus says in the place of a service that is not there or does not answer. The
+/// service itself has other names for what it does not do.
+fn dbus_name_is_absence(name: &str) -> bool {
+    dbus_name_is_no_service(name)
+        || matches!(
+            name,
+            // It went before it had answered.
+            "org.freedesktop.DBus.Error.NoReply"
+                | "org.freedesktop.DBus.Error.Timeout"
+                // It was to be started, and did not come in time.
+                | "org.freedesktop.DBus.Error.TimedOut"
+                // The bus itself has gone.
+                | "org.freedesktop.DBus.Error.Disconnected"
+                | "org.freedesktop.DBus.Error.NoServer"
+        )
+}
+
+/// Until it has gone, NetworkManager answers everything with this. The name alone is one that it
+/// has for anything else as well.
+fn networkmanager_is_stopping(error: &zbus::Error) -> bool {
+    let zbus::Error::FDO(error) = error else {
+        return false;
+    };
+    matches!(&**error, zbus::fdo::Error::Failed(text) if text == "NetworkManager is exiting")
 }
 
 fn dbus_name_is_absent_service(name: &str) -> bool {
@@ -693,6 +746,20 @@ fn dbus_name_is_absent_service(name: &str) -> bool {
         name,
         "org.freedesktop.DBus.Error.NameHasNoOwner" | "org.freedesktop.DBus.Error.ServiceUnknown"
     )
+}
+
+/// NetworkManager says this of an object that has gone: GLib has its "Object does not exist at
+/// path" under the first name.
+fn dbus_name_is_gone(name: &str) -> bool {
+    matches!(
+        name,
+        "org.freedesktop.DBus.Error.UnknownMethod" | "org.freedesktop.DBus.Error.UnknownInterface"
+    )
+}
+
+/// What NetworkManager answers when it is asked to end a connection that has ended already.
+pub(crate) fn had_ended(error: &zbus::Error) -> bool {
+    dbus_error_name(error).as_deref() == Some("org.freedesktop.NetworkManager.ConnectionNotActive")
 }
 
 fn dbus_name_is_not_found(name: &str) -> bool {
@@ -712,7 +779,7 @@ mod tests {
     };
     #[test]
     fn reports_preserve_typed_errors_and_classify_sources_in_operation_context() {
-        let cases: [(ErrorOperation, anyhow::Error, ErrorCode, ErrorSource); 4] = [
+        let cases: [(ErrorOperation, anyhow::Error, ErrorCode, ErrorSource); 5] = [
             (
                 ErrorOperation::Connect,
                 DomainError::validation(
@@ -734,8 +801,15 @@ mod tests {
             ),
             (
                 ErrorOperation::Status,
-                zbus::Error::Failure("arbitrary".into()).into(),
+                zbus::Error::from(std::io::Error::other("arbitrary")).into(),
                 ErrorCode::NetworkmanagerUnavailable,
+                ErrorSource::Dbus,
+            ),
+            // So zbus calls a message that it cannot read.
+            (
+                ErrorOperation::Status,
+                zbus::Error::Failure("arbitrary".into()).into(),
+                ErrorCode::InternalError,
                 ErrorSource::Dbus,
             ),
             (

@@ -89,13 +89,16 @@ pub enum ConnectStep {
         /// It took longer than a connect may, and the daemon ended it.
         timed_out: bool,
     },
+    /// NetworkManager went away, or began anew, before it came to an end. Nobody cancelled it,
+    /// and the daemon does not know what became of it: read how things are now.
+    Lost,
 }
 
 impl ConnectStep {
     pub const fn is_over(&self) -> bool {
         matches!(
             self,
-            Self::Connected(_) | Self::Failed(_) | Self::Cancelled { .. }
+            Self::Connected(_) | Self::Failed(_) | Self::Cancelled { .. } | Self::Lost
         )
     }
 }

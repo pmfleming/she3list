@@ -286,6 +286,17 @@ fn a_cleanup_whose_history_could_not_be_saved_is_shown_and_not_lost() {
         error,
         "The cleanup went through, but its record was not saved"
     );
+    // One that a person or its time has ended did not go through.
+    for (cancelled, timed_out) in [(true, false), (false, true)] {
+        let run = Run {
+            cancelled,
+            timed_out,
+            ..Run::begun("stopped".into(), Trigger::Manual, 1)
+        };
+        publish(&storage, Done::measured(Some(run), Ok(None)));
+        let error = storage.state().error.unwrap();
+        assert_eq!(error, "The cleanup has ended, but its record was not saved");
+    }
 }
 
 #[test]
@@ -312,6 +323,36 @@ fn what_could_not_be_saved_after_a_cleanup_does_not_look_like_a_cleanup_that_fai
         said.starts_with("The cleanup has ended, but only"),
         "{said}"
     );
+}
+
+// A policy, and a whole piece of work, make the room for a full disk anew. Who looks at it in
+// the middle of that sees something half made.
+#[tokio::test]
+async fn a_look_at_the_reserve_during_which_it_was_made_anew_says_nothing() {
+    let (_temp, config) = fixture();
+    let storage = Storage::new(config).unwrap();
+    let half = || Some("half made".to_owned());
+    assert_eq!(storage.state_with(half).no_reserve, half());
+    let during_a_policy = storage.state_with(|| {
+        assert!(storage.set_policy(automatic()).is_ok());
+        half()
+    });
+    assert_eq!(during_a_policy.no_reserve, None);
+    let during_work = storage.state_with(|| {
+        let work = Work {
+            doing: Doing::Inventory,
+            begun_by: BegunBy::Person,
+        };
+        let done = |_: &Storage, _: &Course| Done::measured(None, Ok(None));
+        storage.begin(&mut storage.view(), work, done);
+        // Also when it is over by then.
+        while storage.view().running.is_some() {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        half()
+    });
+    assert_eq!(during_work.no_reserve, None);
+    assert_eq!(storage.state_with(half).no_reserve, half());
 }
 
 #[tokio::test]
