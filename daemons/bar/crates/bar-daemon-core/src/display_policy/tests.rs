@@ -4,9 +4,13 @@ use std::{
 };
 
 use super::rules::*;
-use super::{Backend, DisplayPolicy, Output, Planner, observed_outputs, reconcile};
-use crate::state::StateStore;
+use super::{
+    Backend, DisplayPolicy, DisplayPolicyState, DockingState, NotChanged, Output, Planner,
+    ensure_docking_settled, observed_outputs, reconcile,
+};
+use crate::{activity::refusal::refused, state::StateStore};
 use anyhow::{Result, bail};
+use shelllist_daemon_core::socket::Refused;
 use std::time::{Duration, Instant};
 
 fn internal(disabled: bool) -> Output {
@@ -462,4 +466,21 @@ fn a_display_is_sent_with_what_a_caller_would_have_to_work_out() {
     assert_eq!(mode.id, desk.current_mode);
     assert_eq!((mode.width, mode.height, mode.rate), (3840, 2160, 59.94));
     assert_eq!(mode.size, "3840x2160");
+}
+
+/// A preference is saved before the displays follow it, and until they have nobody else may change
+/// them.
+#[tokio::test]
+async fn nothing_else_is_changed_until_the_displays_have_followed() {
+    let store = StateStore::default();
+    let mut state = DisplayPolicyState {
+        docking_state: DockingState::Applying,
+        ..DisplayPolicyState::default()
+    };
+    store.update_display_policy(state.clone()).await;
+    let waits = ensure_docking_settled(&store).await.unwrap_err();
+    assert_eq!(refused(waits), Refused::Said(NotChanged::Settling));
+    state.docking_state = DockingState::Failed;
+    store.update_display_policy(state).await;
+    ensure_docking_settled(&store).await.unwrap();
 }

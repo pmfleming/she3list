@@ -448,27 +448,17 @@ mod tests {
         let forwarder = tokio::spawn(forward_events(
             state.clone(),
             emitter.into(),
-            "geometry".into(),
-            vec![
-                protocol::stream::WORKAREA.into(),
-                protocol::stream::OSD_HARDWARE.into(),
-            ],
+            "keyboard".into(),
+            vec![protocol::stream::OSD_HARDWARE.into()],
         ));
-        for _ in 0..2 {
-            timeout(Duration::from_secs(2), signals.next())
-                .await
-                .unwrap()
-                .unwrap();
-        }
-        assert_eq!(*state.work_area_demand().borrow(), 1);
+        timeout(Duration::from_secs(2), signals.next())
+            .await
+            .unwrap()
+            .unwrap();
         assert_eq!(*state.osd_hardware_demand().borrow(), 1);
         forwarder.abort();
         assert!(forwarder.await.unwrap_err().is_cancelled());
-        assert_eq!(
-            *state.work_area_demand().borrow(),
-            0,
-            "owner cancellation releases demand and domain workers"
-        );
+
         assert_eq!(
             *state.osd_hardware_demand().borrow(),
             0,

@@ -37,7 +37,7 @@ use crate::{
     clippy::disallowed_types,
     clippy::disallowed_macros,
     clippy::disallowed_methods,
-    reason = "the compositor daemon lends workspaces in JSON, until it has left that (job 7), and the journal of the launches is JSON until it is in the store (job 12)"
+    reason = "the journal of the launches, a file that only this daemon reads, is JSON until it is in the store (job 12)"
 )]
 mod action;
 #[cfg(feature = "benchmarks")]
@@ -59,7 +59,7 @@ mod watcher;
     clippy::disallowed_types,
     clippy::disallowed_macros,
     clippy::disallowed_methods,
-    reason = "the compositor daemon lends workspaces in JSON, until it has left that (job 7), and the journal of the launches is JSON until it is in the store (job 12)"
+    reason = "the journal of the launches, a file that only this daemon reads, is JSON until it is in the store (job 12)"
 )]
 mod workspaces;
 use operations::OperationRegistry;
@@ -140,6 +140,7 @@ pub struct ApplicationService {
     operation_changes: broadcast::Sender<OperationResult>,
     operations: Mutex<OperationRegistry>,
     launch_journal: Mutex<workspaces::LaunchJournal>,
+    lender: workspaces::Lender,
     launch_locks: StdMutex<HashMap<String, std::sync::Weak<Mutex<()>>>>,
     resource_sampling: StdMutex<ResourceSamplingPolicy>,
     resource_demand_changed: Notify,
@@ -216,6 +217,7 @@ impl ApplicationService {
             publishing: Mutex::new(()),
             operation_changes,
             operations: Mutex::new(OperationRegistry::default()),
+            lender: workspaces::Lender::in_directory(runtime_dir.as_deref()),
             launch_journal: Mutex::new(workspaces::LaunchJournal::in_directory(runtime_dir)),
             launch_locks: StdMutex::new(HashMap::new()),
             resource_sampling: StdMutex::new(ResourceSamplingPolicy::default()),
@@ -629,7 +631,7 @@ impl ApplicationService {
             .as_ref()
             .and_then(ApplicationSettings::workspace);
         action::PreparedAction::new(catalog, params, preferred_workspace)
-            .capture(preferences.as_ref())
+            .capture(preferences.as_ref(), &self.lender)
             .await
     }
 

@@ -8,7 +8,7 @@ use std::{
 
 use bar_api::{
     API, Call, CallError, ClientMessage, ClientRequest, Component, Publication, Snapshot, State,
-    WireError, check_params, displays,
+    WireError, check_params,
     events::{Data, Event},
     examples, method_example, method_sockets, methods,
     publication::project,
@@ -21,12 +21,7 @@ use serde_json::{Value, json};
 use shelllist_daemon_core::wire::Gap;
 
 /// What has no type yet. The plan in `README.md` says when it gets one.
-const LATER_STREAMS: &[&str] = &[
-    stream::WORKSPACES,
-    stream::WORKAREA,
-    stream::COMPOSITOR,
-    stream::UPDATES,
-];
+const LATER_STREAMS: &[&str] = &[stream::UPDATES];
 
 #[test]
 fn every_stream_is_typed_or_planned() {
@@ -131,8 +126,7 @@ fn an_empty_state_arrives_as_it_was_sent() -> Result<(), WireError> {
     check::<status::brightness::BrightnessState>()?;
     check::<status::media::MediaState>()?;
     check::<status::osd_hardware::OsdHardwareState>()?;
-    check::<status::theme::ThemeRoles>()?;
-    check::<displays::DisplayPolicyState>()
+    check::<status::theme::ThemeRoles>()
 }
 
 #[test]
@@ -238,7 +232,7 @@ macro_rules! answers {
 fn every_answer_arrives_as_it_was_sent() {
     let states = examples::snapshot();
     let media = examples::media();
-    let displays = examples::display_policy();
+
     let audio = examples::audio();
     let brightness = examples::brightness();
     let names = answers! {
@@ -267,13 +261,7 @@ fn every_answer_arrives_as_it_was_sent() {
         status::SetInputMuted => [audio];
         status::AdjustBrightness => [brightness.clone()];
         status::SetBrightness => [brightness];
-        displays::EditProfiles => [displays.clone()];
-        displays::SetPolicy => [displays.clone()];
-        displays::SetFocus => [displays.clone()];
-        displays::ResetFocus => [displays.clone()];
-        displays::PreviewLayout => [displays.clone()];
-        displays::ConfirmLayout => [displays.clone()];
-        displays::RevertLayout => [displays];
+
     };
     let answered: BTreeSet<_> = names.into_iter().collect();
     assert_eq!(answered, methods().collect(), "an answer of every method");
@@ -314,20 +302,9 @@ fn a_call_is_read_as_it_was_written() {
         let example = method_example(C::NAME).expect(C::NAME);
         assert_eq!(called::<C>(&example), example, "{}", C::NAME);
     }
-    // One of each kind: a few fields, a list, a tagged choice, and a form.
+    // One of each kind: a few fields, and a list.
     example::<status::MediaOperation>();
     example::<snapshot::ReadSnapshot>();
-    example::<displays::EditProfiles>();
-    example::<displays::PreviewLayout>();
-    for change in [
-        json!({"operation": "update", "name": "Desk", "renamed": "Office", "required": ["DP-1"], "priority": 5, "plugged": true, "lid_closed": null}),
-        json!({"operation": "remove", "name": "Desk"}),
-        json!({"operation": "automatic", "enabled": true}),
-        json!({"operation": "fallback", "name": null}),
-        json!({"operation": "preview", "name": "Desk"}),
-    ] {
-        assert_eq!(called::<displays::EditProfiles>(&change), change);
-    }
 }
 
 #[test]
@@ -339,47 +316,4 @@ fn a_caller_may_leave_out_what_is_usual() {
     let params = json!({"streams": []});
     let params: snapshot::SnapshotParams = serde_json::from_value(params).unwrap();
     assert_eq!(params.streams, Some(vec![]), "nothing is not everything");
-}
-
-/// As a form has it: numbers as text, and what the daemon said about the display.
-fn draft(field: &str, value: Value) -> serde_json::Result<displays::layout::Preview> {
-    let mut output = json!({
-        "name": "DP-1", "mode": "3840x2160@120.00Hz", "x": "1536", "y": " -40 ", "scale": "1.5",
-        "transform": 1, "enabled": true, "mirror_of": "", "match_connector": true,
-        "relative": {"reference": "eDP-1", "side": "above", "alignment": "start", "gap": 0},
-        "advanced": {"vrr": false, "bit_depth": 8, "color": "srgb"},
-        "modes": [], "internal": false, "width": 3840, "height": 2160,
-    });
-    output[field] = value;
-    serde_json::from_value(json!({"baseline": "baseline-desk", "outputs": [output]}))
-}
-
-#[test]
-fn a_form_may_send_what_it_has() {
-    let preview = draft("relative", Value::Null).unwrap();
-    let [output] = &preview.outputs[..] else {
-        panic!("{preview:?}");
-    };
-    assert_eq!((output.x, output.y, output.scale), (1536, -40, 1.5));
-    assert_eq!(output.advanced.bit_depth, Some(8));
-    assert_eq!(output.relative, None);
-}
-
-#[test]
-fn a_form_is_refused_when_it_is_not_finished() {
-    for (field, value) in [
-        ("x", json!(0.5)),
-        ("scale", json!("")),
-        ("scale", json!("large")),
-        ("unknown", json!(true)),
-        (
-            "relative",
-            json!({"reference": "eDP-1", "side": "under", "alignment": "start", "gap": 0}),
-        ),
-        ("advanced", json!({"unknown": true})),
-    ] {
-        assert!(draft(field, value.clone()).is_err(), "{field} {value}");
-    }
-    let nothing = json!({"baseline": "baseline-desk", "outputs": []});
-    assert!(serde_json::from_value::<displays::layout::Preview>(nothing).is_err());
 }

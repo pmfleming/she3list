@@ -2,132 +2,34 @@
 mod handoff;
 mod journal;
 mod presentation;
-mod replies;
+mod refusal;
+mod shortcut;
 #[cfg(test)]
 mod tests;
 
-use anyhow::{Context as _, Result, bail, ensure};
-use journal::{CloseRecord, Entry, Journal, Reservation, Target};
-use serde_json::{Value, json};
-use shelllist_daemon_core::workspace_wire::{
-    self as wire, Context, Create, Lease, Placement, Purpose,
+use anyhow::{Context as _, Result, ensure};
+use bar_api::compositor::workspaces::{
+    CloseRecord, CloseStatus, Command, Done, FocusRequest, Here, NotDone, Recorded, Reservation,
+    ReservationStatus, Step, Target, Which,
+};
+use journal::{Entry, Journal};
+use refusal::{
+    need, no, not_guarded, not_ordered, not_seen, number_is_right, request_is_right, unconfirmed,
+};
+use shelllist_daemon_core::{
+    field_name,
+    socket::Rule,
+    workspace_wire::{self as wire, Context, Create, Lease, Placement, Purpose},
 };
 use shelllist_hyprland::{Client, workspace as compositor};
 use std::{path::PathBuf, sync::Arc, time::Duration};
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, MutexGuard};
 
-pub(crate) use presentation::View;
-use replies::{CommandReply, ContextReply, FocusReply, LeaseReply, RecordedReply};
+use crate::activity::refusal::{Cause, check};
+pub use shortcut::{CommandKind, run_command};
 
 fn enabled() -> bool {
     std::env::var("SHELLLIST_TEMPORARY_WORKSPACES").as_deref() != Ok("0")
-}
-
-#[derive(serde::Serialize, serde::Deserialize, schemars::JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct Command {
-    command: CommandKind,
-    #[serde(default)]
-    workspace_id: Option<i64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    workspace_position: Option<i64>,
-    #[serde(default)]
-    monitor: Option<String>,
-    #[serde(default)]
-    request_id: Option<String>,
-}
-
-#[derive(
-    Debug, Clone, Copy, serde::Serialize, serde::Deserialize, schemars::JsonSchema, clap::ValueEnum,
-)]
-#[serde(rename_all = "kebab-case")]
-pub enum CommandKind {
-    Create,
-    Close,
-    Next,
-    Previous,
-    Focus,
-    Move,
-}
-
-pub async fn run_command(
-    command: CommandKind,
-    monitor: Option<String>,
-    workspace_id: Option<i64>,
-    position: bool,
-) -> Result<()> {
-    let connection = crate::bus::session().await?;
-    let proxy = zbus::Proxy::new(
-        &connection,
-        crate::component::Component::Compositor.bus_name(),
-        crate::api::OBJECT_PATH,
-        crate::api::INTERFACE,
-    )
-    .await?;
-    let mut request = json!({"command":command, "monitor":monitor, "request_id":new_epoch()});
-    request[if position {
-        "workspace_position"
-    } else {
-        "workspace_id"
-    }] = workspace_id.into();
-    // A timeout is an unknown outcome; this CLI never retries an effect.
-    let reply: String = proxy
-        .call("Call", &("workspace.command", request.to_string()))
-        .await?;
-    let reply: Value = serde_json::from_str(&reply)?;
-    ensure!(
-        reply["ok"] == true,
-        "workspace command failed: {}",
-        reply["error"]
-    );
-    println!("{}", reply["data"]["workspace_operation"]);
-    Ok(())
-}
-
-pub(crate) fn policy(method: &str) -> shelllist_daemon_core::MethodPolicy {
-    use shelllist_daemon_core::{ExecutionMode, MethodPolicy, Sensitivity};
-    let read = matches!(method, "workspace.context" | "workspace.operation.get");
-    let mut policy = MethodPolicy::new(
-        if read {
-            ExecutionMode::Read
-        } else {
-            ExecutionMode::Effect
-        },
-        if read {
-            Sensitivity::SensitiveRead
-        } else {
-            Sensitivity::Effect
-        },
-        "workspaces",
-    );
-    policy.max_in_flight = 4;
-    policy.request_bytes = 16 * 1024;
-    policy
-}
-
-pub(crate) fn contract<P: schemars::JsonSchema>(method: &str) -> Value {
-    let mut contract = match method {
-        "workspace.context" => shelllist_daemon_core::method_schemas::<P, ContextReply>(),
-        "workspace.create" => shelllist_daemon_core::method_schemas::<P, Reservation>(),
-        "workspace.close" => shelllist_daemon_core::method_schemas::<P, CloseRecord>(),
-        "workspace.placement.apply" | "workspace.lease.release" => {
-            shelllist_daemon_core::method_schemas::<P, LeaseReply>()
-        }
-        "workspace.command" => shelllist_daemon_core::method_schemas::<P, replies::CommandReply>(),
-        "workspace.operation.get" => {
-            shelllist_daemon_core::method_schemas::<P, replies::RecordedReply>()
-        }
-        _ => unreachable!("unregistered workspace contract"),
-    };
-    if matches!(method, "workspace.command" | "workspace.operation.get") {
-        // Every variant requires status. Keep this common invariant at the
-        // union root as well as inside each generated variant schema.
-        contract["result_schema"]["required"] = json!(["status"]);
-    }
-    contract["name"] = method.into();
-    contract["response_key"] = "workspace_operation".into();
-    contract["policy"] = serde_json::to_value(policy(method)).unwrap();
-    contract
 }
 
 struct Loaded {
@@ -219,8 +121,9 @@ impl Service {
                 loaded
             }
         };
-        ensure!(
+        need!(
             loaded.journal.session == snapshot.session,
+            Changed,
             "compositor session changed"
         );
         Ok(loaded)
@@ -230,99 +133,122 @@ impl Service {
     // A failed or uncertain release is safe to retry: no new pins were admitted.
     async fn prepare_pins(&self, loaded: &mut Loaded) -> Result<()> {
         if !loaded.pins_cleaned {
-            compositor::execute(&self.client, &compositor::release_prefix(PIN_PREFIX)?).await?;
+            let cleaned =
+                compositor::execute(&self.client, &compositor::release_prefix(PIN_PREFIX)?).await;
+            cleaned.map_err(|error| not_ordered(error, NotDone::NoCompositor))?;
             loaded.pins_cleaned = true;
         }
         Ok(())
     }
 
-    pub async fn dispatch(self: &Arc<Self>, method: &str, params: Value) -> Value {
-        let result = self.call(method, params).await;
-        if !matches!(method, "workspace.context" | "workspace.operation.get") {
-            self.changed.notify_one();
-        }
-        match result {
-            Ok(value) => crate::protocol::success(json!({"workspace_operation": value})),
-            Err(error) => {
-                crate::protocol::error("workspace-operation-failed", format!("{error:#}"))
-            }
-        }
-    }
-
-    async fn call(self: &Arc<Self>, method: &str, params: Value) -> Result<Value> {
+    /// How the compositor is now, and what this daemon has of it. Nobody else has either
+    /// while the guard is there.
+    async fn look(&self) -> Result<(MutexGuard<'_, Option<Loaded>>, compositor::Snapshot)> {
         let mut guard = self.loaded.lock().await;
-        let snapshot = compositor::snapshot(&self.client).await?;
-        let loaded = self.initialize(&mut guard, &snapshot).await?;
-        match method {
-            "workspace.command" => {
-                self.command(loaded, &snapshot, serde_json::from_value(params)?)
-                    .await
-            }
-            "workspace.context" => {
-                let monitor = params.get("monitor").and_then(Value::as_str);
-                Ok(serde_json::to_value(ContextReply {
-                    version: wire::VERSION,
-                    context: invoking_context(&snapshot, monitor)?,
-                    request_id: new_epoch(),
-                })?)
-            }
-            "workspace.create" => {
-                self.create(loaded, &snapshot, serde_json::from_value(params)?)
-                    .await
-            }
-            "workspace.placement.apply" => {
-                self.place(loaded, &snapshot, serde_json::from_value(params)?)
-                    .await
-            }
-            "workspace.lease.release" => {
-                self.release(loaded, &snapshot, serde_json::from_value(params)?)
-                    .await
-            }
-            "workspace.operation.get" => {
-                let query: wire::Lookup = serde_json::from_value(params)?;
-                ensure!(query.session == snapshot.session, "stale session");
-                let journal = &loaded.journal;
-                if let Some(record) = journal.reservations.get(&query.request_id) {
-                    return Ok(serde_json::to_value(RecordedReply::Reservation(record))?);
-                }
-                if let Some(record) = journal.closes.get(&query.request_id) {
-                    return Ok(serde_json::to_value(RecordedReply::Close(record))?);
-                }
-                bail!("workspace operation not found")
-            }
-            "workspace.close" => {
-                self.close(loaded, &snapshot, serde_json::from_value(params)?)
-                    .await
-            }
-            _ => bail!("unsupported workspace method"),
-        }
+        let snapshot = compositor::snapshot(&self.client).await.map_err(not_seen)?;
+        self.initialize(&mut guard, &snapshot).await?;
+        Ok((guard, snapshot))
     }
 
-    async fn command(
+    /// Nothing of a reservation or a lease is looked at: it is what the user asked for.
+    pub async fn focus(&self, request: &FocusRequest) -> Result<()> {
+        number_is_right(request.workspace_id, field_name!("workspace_id"))?;
+        let (id, here) = (request.workspace_id, request.on_current_monitor);
+        let command = shelllist_hyprland::lua::focus_workspace(id, here)?;
+        let focused = shelllist_hyprland::lua::execute(&self.client, &command).await;
+        focused.map_err(|error| not_ordered(error, NotDone::NoCompositor))
+    }
+
+    pub async fn command(self: &Arc<Self>, command: Command) -> Result<Done> {
+        let result = async {
+            let (mut guard, snapshot) = self.look().await?;
+            self.run(ready(&mut guard)?, &snapshot, command).await
+        }
+        .await;
+        self.changed.notify_one();
+        result
+    }
+
+    pub async fn context(&self, monitor: Option<&str>) -> Result<Here> {
+        let (_guard, snapshot) = self.look().await?;
+        Ok(Here {
+            context: invoking_context(&snapshot, monitor)?,
+            request_id: new_epoch(),
+        })
+    }
+
+    pub async fn create(&self, request: Create) -> Result<Reservation> {
+        let result = async {
+            let (mut guard, snapshot) = self.look().await?;
+            self.reserve(ready(&mut guard)?, &snapshot, request).await
+        }
+        .await;
+        self.changed.notify_one();
+        result
+    }
+
+    pub async fn place(&self, request: Placement) -> Result<()> {
+        let result = async {
+            let (mut guard, snapshot) = self.look().await?;
+            self.bring(ready(&mut guard)?, &snapshot, request).await
+        }
+        .await;
+        self.changed.notify_one();
+        result
+    }
+
+    pub async fn release(&self, lease: Lease) -> Result<()> {
+        let result = async {
+            let (mut guard, snapshot) = self.look().await?;
+            self.give_back(ready(&mut guard)?, &snapshot, &lease).await
+        }
+        .await;
+        self.changed.notify_one();
+        result
+    }
+
+    pub async fn close(self: &Arc<Self>, request: wire::Close) -> Result<CloseRecord> {
+        let result = async {
+            let (mut guard, snapshot) = self.look().await?;
+            self.empty(ready(&mut guard)?, &snapshot, request).await
+        }
+        .await;
+        self.changed.notify_one();
+        result
+    }
+
+    pub async fn operation(&self, query: &wire::Lookup) -> Result<Recorded> {
+        let (mut guard, snapshot) = self.look().await?;
+        let journal = &ready(&mut guard)?.journal;
+        need!(
+            query.session == snapshot.session,
+            NoRequest,
+            "stale session"
+        );
+        if let Some(record) = journal.reservations.get(&query.request_id) {
+            return Ok(Recorded::Reservation(Box::new(record.clone())));
+        }
+        let close = journal.closes.get(&query.request_id).cloned();
+        close
+            .map(Recorded::Close)
+            .ok_or_else(|| no(NotDone::NoRequest, "workspace operation not found"))
+    }
+
+    async fn run(
         self: &Arc<Self>,
         loaded: &mut Loaded,
         snapshot: &compositor::Snapshot,
         command: Command,
-    ) -> Result<Value> {
-        let targeted = matches!(command.command, CommandKind::Focus | CommandKind::Move);
-        ensure!(
-            if targeted {
-                command.workspace_id.is_some() ^ command.workspace_position.is_some()
-            } else {
-                command.workspace_id.is_none() && command.workspace_position.is_none()
-            },
-            "only focus and move require exactly one workspace ID or bar position"
-        );
-        if let Some(record) = replay(&loaded.journal, &command)? {
-            return Ok(record);
+    ) -> Result<Done> {
+        if let Some(done) = replay(&loaded.journal, &command)? {
+            return Ok(done);
         }
         let context = invoking_context(snapshot, command.monitor.as_deref())?;
-        let request_id = command.request_id.clone().unwrap_or_else(new_epoch);
-        match command.command {
-            CommandKind::Focus | CommandKind::Move => {
-                self.select(loaded, snapshot, &command, &context).await
-            }
-            CommandKind::Create => {
+        let request_id = command.request_id.unwrap_or_else(new_epoch);
+        match command.step {
+            Step::Focus(which) => self.select(loaded, snapshot, which, false, &context).await,
+            Step::Move(which) => self.select(loaded, snapshot, which, true, &context).await,
+            Step::Create => {
                 let request = Create {
                     request_id,
                     context,
@@ -331,19 +257,19 @@ impl Service {
                     origin: "Workspace".into(),
                     icon: "workspace".into(),
                 };
-                self.create(loaded, snapshot, request).await
+                let made = self.reserve(loaded, snapshot, request).await?;
+                Ok(Done::Created(Box::new(made)))
             }
-            CommandKind::Close => {
+            Step::Close => {
                 let request = wire::Close {
                     request_id,
                     context,
                 };
-                self.close(loaded, snapshot, request).await
+                let closing = self.empty(loaded, snapshot, request).await?;
+                Ok(Done::Closing(closing))
             }
-            CommandKind::Next | CommandKind::Previous => {
-                let forward = matches!(command.command, CommandKind::Next);
-                self.step(loaded, snapshot, &context, forward).await
-            }
+            Step::Next => self.step(loaded, snapshot, &context, true).await,
+            Step::Previous => self.step(loaded, snapshot, &context, false).await,
         }
     }
 
@@ -352,29 +278,34 @@ impl Service {
         &self,
         loaded: &mut Loaded,
         snapshot: &compositor::Snapshot,
-        command: &Command,
+        which: Which,
+        moving: bool,
         context: &Context,
-    ) -> Result<Value> {
-        let moving = matches!(command.command, CommandKind::Move);
-        let id = match command.workspace_position {
-            Some(position) => {
-                let index = usize::try_from(position)
-                    .ok()
-                    .and_then(|position| position.checked_sub(1))
-                    .context("invalid workspace bar position")?;
-                *local_ids(&loaded.journal, snapshot, &context.monitor)
-                    .get(index)
-                    .context("workspace bar position does not exist on this monitor")?
+    ) -> Result<Done> {
+        let id = match which {
+            Which::Position(position) => {
+                let least = Rule::Range {
+                    least: 1,
+                    most: u32::MAX.into(),
+                };
+                let sentence = "positions begin with one";
+                check(position > 0, field_name!("step"), least, sentence)?;
+                let ids = local_ids(&loaded.journal, snapshot, &context.monitor);
+                let there = ids.get(position as usize - 1).copied();
+                there.ok_or_else(|| {
+                    no(
+                        NotDone::NoWorkspace,
+                        "workspace bar position does not exist on this monitor",
+                    )
+                })?
             }
-            None => command.workspace_id.context("invalid workspace ID")?,
+            Which::Id(id) => id,
         };
-        ensure!(
-            (1..=wire::MAX_WORKSPACE_ID).contains(&id),
-            "invalid workspace ID"
-        );
-        ensure!(!loaded.journal.closing(id), "workspace is closing");
-        ensure!(
+        number_is_right(id, field_name!("step"))?;
+        need!(!loaded.journal.closing(id), Closing, "workspace is closing");
+        need!(
             !on_other_monitor(snapshot, id, &context.monitor),
+            NoWorkspace,
             "workspace belongs to another monitor"
         );
         let retained = loaded
@@ -383,12 +314,13 @@ impl Service {
             .get(&id)
             .is_some_and(|e| e.keep_until_closed && e.monitor == context.monitor);
         let materialize = id <= 5 || retained;
-        ensure!(
+        need!(
             materialize
                 || snapshot
                     .workspaces
                     .iter()
                     .any(|w| w.id == Some(id) && w.monitor == context.monitor),
+            NoWorkspace,
             "workspace does not exist on this monitor"
         );
         let expression = compositor::select_local(
@@ -398,7 +330,7 @@ impl Service {
             moving,
             materialize,
         )?;
-        compositor::execute(&self.client, &expression).await?;
+        self.order(&expression).await?;
         if moving
             && !snapshot
                 .windows
@@ -409,9 +341,18 @@ impl Service {
             // Preserve the observed empty transition even if event
             // coalescing sees only the newly occupied destination.
             entry.cue_empty = true;
-            loaded.save().await?;
+            loaded.save().await.map_err(unconfirmed)?;
         }
-        focus_reply(if moving { "moved" } else { "focused" }, id)
+        Ok(if moving {
+            Done::Moved { workspace_id: id }
+        } else {
+            Done::Focused { workspace_id: id }
+        })
+    }
+
+    async fn order(&self, expression: &shelllist_hyprland::Lua) -> Result<()> {
+        let done = compositor::execute(&self.client, expression).await;
+        done.map_err(not_guarded)
     }
 
     /// Cycles through this monitor's bar order.
@@ -421,11 +362,11 @@ impl Service {
         snapshot: &compositor::Snapshot,
         context: &Context,
         forward: bool,
-    ) -> Result<Value> {
+    ) -> Result<Done> {
         let mut ids = local_ids(&loaded.journal, snapshot, &context.monitor);
         // Navigation never migrates a workspace from another monitor.
         ids.retain(|id| !on_other_monitor(snapshot, *id, &context.monitor));
-        ensure!(!ids.is_empty(), "no local workspace");
+        need!(!ids.is_empty(), NoWorkspace, "no local workspace");
         let position = ids
             .iter()
             .position(|id| *id == context.workspace_id)
@@ -438,75 +379,91 @@ impl Service {
         let target = ids[index];
         let expression =
             compositor::focus_local(&context.monitor, context.workspace_id, target, true)?;
-        compositor::execute(&self.client, &expression).await?;
-        focus_reply("focused", target)
+        self.order(&expression).await?;
+        Ok(Done::Focused {
+            workspace_id: target,
+        })
     }
 
-    async fn release(
+    async fn give_back(
         &self,
         loaded: &mut Loaded,
         snapshot: &compositor::Snapshot,
-        lease: Lease,
-    ) -> Result<Value> {
-        self.check_lease(loaded, &lease, false)?;
+        lease: &Lease,
+    ) -> Result<()> {
+        self.check_lease(loaded, lease, false)?;
         let reservation = loaded
             .journal
             .reservations
             .get_mut(&lease.request_id)
             .context("unknown lease")?;
         reservation.released = true;
-        if reservation.status != "unknown" {
-            reservation.status = "released".into();
+        if reservation.status != ReservationStatus::Unknown {
+            reservation.status = ReservationStatus::Released;
         }
         loaded.save().await?;
-        self.cleanup(loaded, snapshot).await?;
-        Ok(serde_json::to_value(LeaseReply {
-            status: "released".into(),
-            lease,
-        })?)
+        if let Err(error) = self.cleanup(loaded, snapshot).await {
+            // It is given back, and the daemon tidies up again whenever it looks.
+            tracing::warn!(error = %format_args!("{error:#}"), "the workspaces were not tidied up");
+        }
+        Ok(())
     }
 
-    async fn create(
+    async fn reserve(
         &self,
         loaded: &mut Loaded,
         snapshot: &compositor::Snapshot,
         request: Create,
-    ) -> Result<Value> {
-        ensure!(
+    ) -> Result<Reservation> {
+        request_is_right(&request.request_id)?;
+        need!(
             enabled() || (request.purpose == Purpose::Launch && request.workspace_id.is_some()),
+            SwitchedOff,
             "temporary workspace creation disabled"
         );
         if let Some(existing) = loaded.journal.reservations.get(&request.request_id) {
-            ensure!(
+            need!(
                 existing.request == request,
+                NameTaken,
                 "request key reused with different parameters"
             );
-            return Ok(serde_json::to_value(existing)?);
+            return Ok(existing.clone());
         }
         validate_context(
             snapshot,
             &request.context,
             request.purpose == Purpose::LandingPad,
         )?;
-        ensure!(
-            request.origin.len() <= 256 && request.icon.len() <= 256,
-            "origin exceeds limit"
-        );
+        let label = Rule::Length {
+            least: 0,
+            most: 256,
+        };
+        let short = |text: &str| text.len() <= 256;
+        check(
+            short(&request.origin),
+            field_name!("origin"),
+            label.clone(),
+            "origin exceeds limit",
+        )?;
+        check(
+            short(&request.icon),
+            field_name!("icon"),
+            label,
+            "icon exceeds limit",
+        )?;
         loaded
             .journal
             .admit(&request.request_id, crate::time::unix_ms())?;
         let id = match request.workspace_id {
             Some(id) => {
-                ensure!(
-                    (1..=wire::MAX_WORKSPACE_ID).contains(&id),
-                    "invalid workspace ID"
-                );
-                ensure!(
+                number_is_right(id, field_name!("workspace_id"))?;
+                need!(
                     id <= 5
                         || snapshot.workspaces.iter().any(|w| w.id == Some(id))
                         || loaded.journal.entries.get(&id).is_some_and(|entry| {
                             entry.keep_until_closed && entry.monitor == request.context.monitor
                         }),
+                    NoWorkspace,
                     "destination disappeared"
                 );
                 id
@@ -515,7 +472,11 @@ impl Service {
                 .journal
                 .allocate(snapshot.workspaces.iter().filter_map(|w| w.id))?,
         };
-        ensure!(!loaded.journal.closing(id), "destination is closing");
+        need!(
+            !loaded.journal.closing(id),
+            Closing,
+            "destination is closing"
+        );
         let generation = loaded
             .journal
             .entries
@@ -552,7 +513,7 @@ impl Service {
             released: request.purpose == Purpose::LandingPad,
             placed: false,
             placement: None,
-            status: "reserved".into(),
+            status: ReservationStatus::Reserved,
         };
         loaded
             .journal
@@ -574,69 +535,73 @@ impl Service {
                 .reservations
                 .get_mut(&request.request_id)
                 .context("reservation disappeared")?;
-            record.status = if result.is_ok() { "focused" } else { "unknown" }.into();
-            loaded.save().await?;
-            result?;
+            record.status = if result.is_ok() {
+                ReservationStatus::Focused
+            } else {
+                ReservationStatus::Unknown
+            };
+            // The workspace is there, whoever shows it.
+            loaded.save().await.and(result).map_err(unconfirmed)?;
         }
-        Ok(serde_json::to_value(
-            &loaded.journal.reservations[&request.request_id],
-        )?)
+        Ok(loaded.journal.reservations[&request.request_id].clone())
     }
 
     fn check_lease(&self, loaded: &Loaded, lease: &Lease, effect: bool) -> Result<()> {
-        ensure!(
+        need!(
             lease.session == loaded.journal.session,
+            Changed,
             "stale lease session"
         );
-        let record = loaded
-            .journal
-            .reservations
-            .get(&lease.request_id)
-            .context("unknown lease")?;
-        ensure!(&record.lease == lease, "stale lease identity");
+        let record = loaded.journal.reservations.get(&lease.request_id);
+        let record = record.ok_or_else(|| no(NotDone::NoRequest, "unknown lease"))?;
+        need!(&record.lease == lease, Changed, "stale lease identity");
         if effect {
-            ensure!(
+            need!(
                 !record.released && record.writer == self.writer,
+                Released,
                 "placement writer fenced"
             );
         }
         Ok(())
     }
 
-    async fn place(
+    async fn bring(
         &self,
         loaded: &mut Loaded,
         snapshot: &compositor::Snapshot,
         request: Placement,
-    ) -> Result<Value> {
+    ) -> Result<()> {
         self.check_lease(loaded, &request.lease, true)?;
         let key = request.lease.request_id.clone();
         let record = &loaded.journal.reservations[&key];
-        if record.placed {
-            ensure!(
-                record.placement.as_ref() == Some(&request),
-                "placement parameters changed"
-            );
-            return placed_reply(request.lease);
-        }
-        ensure!(
-            record.status == "reserved",
-            "placement outcome requires reconciliation; never replay"
+        need!(
+            record.placement.as_ref().is_none_or(|it| *it == request),
+            Placed,
+            "placement parameters changed"
         );
-        ensure!(
+        if record.placed {
+            return Ok(());
+        }
+        if record.status != ReservationStatus::Reserved {
+            return Err(Cause::Unconfirmed
+                .because("placement outcome requires reconciliation; never replay"));
+        }
+        need!(
             maps(snapshot, &request.window, request.window.workspace_id),
+            Changed,
             "stale placement candidate"
         );
-        ensure!(
+        need!(
             snapshot
                 .monitors
                 .iter()
                 .any(|m| m.name == record.request.context.monitor),
+            Changed,
             "destination monitor disappeared"
         );
         let context = record.request.context.clone();
         let id = request.lease.workspace_id;
-        ensure!(!loaded.journal.closing(id), "workspace is closing");
+        need!(!loaded.journal.closing(id), Closing, "workspace is closing");
         // A new explicit launch from an existing process supersedes any older
         // replacement intent for that process; observers must never compete.
         let superseded: Vec<_> = loaded
@@ -647,7 +612,8 @@ impl Service {
             .map(|(key, _)| key.clone())
             .collect();
         for key in superseded {
-            self.cancel_handoff(loaded, &key).await?;
+            let canceled = self.cancel_handoff(loaded, &key).await;
+            canceled.map_err(|error| not_ordered(error, NotDone::NoCompositor))?;
         }
         let handoff = handoff::Handoff::prepare(loaded, &request, snapshot);
         if let Some(handoff) = &handoff {
@@ -659,7 +625,7 @@ impl Service {
             .reservations
             .get_mut(&key)
             .context("unknown lease")?;
-        record.status = "placing".into();
+        record.status = ReservationStatus::Placing;
         record.placement = Some(request.clone());
         loaded.save().await?;
         let window = &request.window;
@@ -684,17 +650,18 @@ impl Service {
             )?);
         }
         let result = compositor::execute(&self.client, &expression).await;
-        let current = compositor::snapshot(&self.client).await?;
+        let current = compositor::snapshot(&self.client).await;
+        let current = current.map_err(unconfirmed)?;
         let verified = result.is_ok() && maps(&current, window, id);
         record_placement(&mut loaded.journal, &key, id, verified)?;
-        loaded.save().await?;
+        loaded.save().await.map_err(unconfirmed)?;
         if !verified {
-            self.cancel_handoff(loaded, &key).await?;
+            let canceled = self.cancel_handoff(loaded, &key).await;
+            canceled.map_err(unconfirmed)?;
+            return Err(
+                Cause::Unconfirmed.because("placement not observed; launch must not be replayed")
+            );
         }
-        ensure!(
-            verified,
-            "placement not observed; launch must not be replayed"
-        );
         if request.follow
             && validate_context(&current, &context, true).is_ok()
             && current
@@ -709,30 +676,34 @@ impl Service {
                 &context.monitor,
                 context.workspace_id,
             )?;
-            compositor::execute(&self.client, &follow).await?;
+            if let Err(error) = compositor::execute(&self.client, &follow).await {
+                // The user went somewhere else in the meantime. The window is where it has to be.
+                tracing::debug!(%error, "a placed window was not followed");
+            }
         }
-        placed_reply(request.lease)
+        Ok(())
     }
 
-    async fn close(
+    async fn empty(
         self: &Arc<Self>,
         loaded: &mut Loaded,
         snapshot: &compositor::Snapshot,
         request: wire::Close,
-    ) -> Result<Value> {
+    ) -> Result<CloseRecord> {
+        request_is_right(&request.request_id)?;
         if let Some(record) = loaded.journal.closes.get(&request.request_id) {
-            ensure!(
+            need!(
                 record.request == request,
+                NameTaken,
                 "request key reused with different parameters"
             );
-            return Ok(serde_json::to_value(record)?);
+            return Ok(record.clone());
         }
         validate_context(snapshot, &request.context, true)?;
         if let Some(record) = loaded.journal.closes.values().find(|r| {
-            r.request.context.workspace_id == request.context.workspace_id
-                && matches!(r.status.as_str(), "dispatching" | "waiting")
+            r.request.context.workspace_id == request.context.workspace_id && !r.status.is_over()
         }) {
-            return Ok(serde_json::to_value(record)?);
+            return Ok(record.clone());
         }
         loaded
             .journal
@@ -745,7 +716,15 @@ impl Service {
             request.context.workspace_id,
             &prefix,
         )
-        .await?;
+        .await
+        .map_err(|error| {
+            if error.is::<shelllist_hyprland::IpcError>() {
+                not_guarded(error)
+            } else {
+                // It looked itself, and the display shows something else now.
+                no(NotDone::Changed, error.to_string())
+            }
+        })?;
         let targets: Vec<_> = snapshot
             .windows
             .iter()
@@ -768,7 +747,7 @@ impl Service {
             CloseRecord {
                 request,
                 targets: targets.clone(),
-                status: "dispatching".into(),
+                status: CloseStatus::Dispatching,
                 error: None,
             },
         );
@@ -776,7 +755,7 @@ impl Service {
         loaded.save().await?;
         for (index, target) in targets.iter().enumerate() {
             close_record(&mut loaded.journal, &key)?.targets[index].attempted = true;
-            loaded.save().await?;
+            loaded.save().await.map_err(unconfirmed)?;
             let w = &target.window;
             let release = compositor::release_window(&target.token)?;
             if let Err(error) = compositor::execute(
@@ -789,14 +768,14 @@ impl Service {
             }
             let _ = compositor::execute(&self.client, &release).await;
         }
-        close_record(&mut loaded.journal, &key)?.status = "waiting".into();
-        loaded.save().await?;
+        close_record(&mut loaded.journal, &key)?.status = CloseStatus::Waiting;
+        loaded.save().await.map_err(unconfirmed)?;
         let service = Arc::clone(self);
         let observe_key = key.clone();
         tokio::spawn(async move {
             service.observe_close(&observe_key).await;
         });
-        Ok(serde_json::to_value(&loaded.journal.closes[&key])?)
+        Ok(loaded.journal.closes[&key].clone())
     }
 
     async fn observe_close(&self, key: &str) {
@@ -818,13 +797,12 @@ impl Service {
             });
             if snapshot.is_err() || !remaining || attempt == 25 {
                 record.status = if snapshot.is_err() {
-                    "unknown"
+                    CloseStatus::Unknown
                 } else if remaining {
-                    "still-open"
+                    CloseStatus::StillOpen
                 } else {
-                    "closed"
-                }
-                .into();
+                    CloseStatus::Closed
+                };
                 if loaded.save().await.is_ok()
                     && let Ok(snapshot) = snapshot
                 {
@@ -1019,21 +997,26 @@ impl Service {
             let snapshot = compositor::snapshot(&self.client).await?;
             let loaded = self.initialize(&mut guard, &snapshot).await?;
             self.cleanup(loaded, &snapshot).await?;
-            let mut view = presentation::view(&loaded.journal, state);
-            view.available &= enabled();
-            Ok::<_, anyhow::Error>(view)
+            let mut strip = presentation::strip(&loaded.journal, state);
+            strip.available &= enabled();
+            Ok::<_, anyhow::Error>(strip)
         }
         .await;
-        state.lifecycle = match result {
-            Ok(view) => view,
+        state.strip = match result {
+            Ok(strip) => strip,
             Err(error) => {
-                let mut view = presentation::view(&Journal::empty(String::new()), state);
-                view.available = false;
-                view.error = Some(error.to_string());
-                view
+                let mut strip = presentation::strip(&Journal::empty(String::new()), state);
+                strip.available = false;
+                strip.error = Some(error.to_string());
+                strip
             }
         };
     }
+}
+
+/// [`Service::look`] has put it there.
+fn ready(slot: &mut Option<Loaded>) -> Result<&mut Loaded> {
+    slot.as_mut().context("no workspace journal")
 }
 
 fn validate_context(
@@ -1041,17 +1024,16 @@ fn validate_context(
     context: &Context,
     active: bool,
 ) -> Result<()> {
-    ensure!(
+    need!(
         context.session == snapshot.session && context.workspace_id > 0,
+        Changed,
         "stale or unsupported workspace context"
     );
-    let monitor = snapshot
-        .monitors
-        .iter()
-        .find(|m| m.name == context.monitor)
-        .context("monitor disappeared")?;
-    ensure!(
-        !active || monitor.active_workspace.id == Some(context.workspace_id),
+    let mut monitors = snapshot.monitors.iter();
+    let monitor = monitors.find(|m| m.name == context.monitor);
+    need!(
+        monitor.is_some_and(|it| !active || it.active_workspace.id == Some(context.workspace_id)),
+        Changed,
         "workspace context changed"
     );
     Ok(())
@@ -1063,45 +1045,44 @@ fn new_epoch() -> String {
 
 /// The named, or else focused, monitor and its ordinary active workspace.
 fn invoking_context(snapshot: &compositor::Snapshot, monitor: Option<&str>) -> Result<Context> {
-    let monitor = snapshot
-        .monitors
-        .iter()
+    let mut monitors = snapshot.monitors.iter();
+    let monitor = monitors
         .find(|m| monitor.map_or(m.focused, |name| m.name == name))
-        .context("invoking monitor unavailable")?;
+        .ok_or_else(|| no(NotDone::NoWorkspace, "invoking monitor unavailable"))?;
+    let shown = monitor.active_workspace.id.filter(|id| *id > 0);
     Ok(Context {
         session: snapshot.session.clone(),
         monitor: monitor.name.clone(),
-        workspace_id: monitor
-            .active_workspace
-            .id
-            .filter(|id| *id > 0)
-            .context("ordinary workspace required")?,
+        workspace_id: shown
+            .ok_or_else(|| no(NotDone::NoWorkspace, "ordinary workspace required"))?,
     })
 }
 
 /// A command whose request key was already recorded returns that record,
 /// provided it is the same kind of command.
-fn replay(journal: &Journal, command: &Command) -> Result<Option<Value>> {
+fn replay(journal: &Journal, command: &Command) -> Result<Option<Done>> {
     let Some(key) = &command.request_id else {
         return Ok(None);
     };
+    request_is_right(key)?;
     let same_monitor = |monitor: &str| command.monitor.as_deref().is_none_or(|m| m == monitor);
     if let Some(record) = journal.reservations.get(key) {
-        ensure!(
-            matches!(command.command, CommandKind::Create)
+        need!(
+            command.step == Step::Create
                 && record.request.purpose == Purpose::LandingPad
                 && same_monitor(&record.request.context.monitor),
+            NameTaken,
             "request key reused with different command"
         );
-        return Ok(Some(serde_json::to_value(record)?));
+        return Ok(Some(Done::Created(Box::new(record.clone()))));
     }
     if let Some(record) = journal.closes.get(key) {
-        ensure!(
-            matches!(command.command, CommandKind::Close)
-                && same_monitor(&record.request.context.monitor),
+        need!(
+            command.step == Step::Close && same_monitor(&record.request.context.monitor),
+            NameTaken,
             "request key reused with different command"
         );
-        return Ok(Some(serde_json::to_value(record)?));
+        return Ok(Some(Done::Closing(record.clone())));
     }
     Ok(None)
 }
@@ -1124,13 +1105,6 @@ fn on_other_monitor(snapshot: &compositor::Snapshot, id: i64, monitor: &str) -> 
         .any(|w| w.id == Some(id) && w.monitor != monitor)
 }
 
-fn focus_reply(status: &str, workspace_id: i64) -> Result<Value> {
-    Ok(serde_json::to_value(CommandReply::Focus(FocusReply {
-        status: status.into(),
-        workspace_id,
-    }))?)
-}
-
 /// Moves each monitor's active ordinary workspace to the front of its history.
 fn record_history(journal: &mut Journal, snapshot: &compositor::Snapshot) -> bool {
     let mut changed = false;
@@ -1149,13 +1123,6 @@ fn record_history(journal: &mut Journal, snapshot: &compositor::Snapshot) -> boo
     changed
 }
 
-fn placed_reply(lease: Lease) -> Result<Value> {
-    Ok(serde_json::to_value(LeaseReply {
-        status: "placed".into(),
-        lease,
-    })?)
-}
-
 /// The window is mapped on workspace `id`.
 fn maps(snapshot: &compositor::Snapshot, window: &wire::WindowIdentity, id: i64) -> bool {
     snapshot.windows.iter().any(|w| {
@@ -1168,7 +1135,11 @@ fn maps(snapshot: &compositor::Snapshot, window: &wire::WindowIdentity, id: i64)
 fn record_placement(journal: &mut Journal, key: &str, id: i64, verified: bool) -> Result<()> {
     let record = journal.reservations.get_mut(key).context("unknown lease")?;
     record.placed = verified;
-    record.status = if verified { "placed" } else { "unknown" }.into();
+    record.status = if verified {
+        ReservationStatus::Placed
+    } else {
+        ReservationStatus::Unknown
+    };
     if !verified {
         return Ok(());
     }
@@ -1212,7 +1183,7 @@ fn retire_for_close(journal: &mut Journal, id: i64) {
         .filter(|r| r.lease.workspace_id == id && !r.released)
     {
         reservation.released = true;
-        reservation.status = "released".into();
+        reservation.status = ReservationStatus::Released;
     }
     if let Some(entry) = journal.entries.get_mut(&id) {
         entry.landing_pad = false;

@@ -28,6 +28,8 @@ serde_json = "1"
 # Co-development invariant: every daemon uses the framework in this workspace.
 # Never vendor or revision-pin these crates; test changes across all consumers.
 app-api = { path = "../../api/app" }
+# `compositor-daemon` lends the workspaces that applications start on.
+bar-api = { path = "../../api/bar" }
 shelllist-daemon-core = { path = "../../framework/crates/shelllist-daemon-core" }
 shelllist-daemon-tokio = { path = "../../framework/crates/shelllist-daemon-tokio" }
 shelllist-hyprland = { path = "../../framework/crates/shelllist-hyprland" }

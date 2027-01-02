@@ -21,6 +21,7 @@ use shelllist_daemon_core::{
     api::Daemon as _,
     socket::{Ended, Event, Fingerprint, Mismatch, Opening, Refused},
 };
+use std::sync::atomic::Ordering;
 use tokio::time::{Duration, sleep};
 
 /// A launch whose sender comes again with the same key.
@@ -112,15 +113,6 @@ async fn an_operation_is_followed_to_its_end_and_has_a_state_after_it() -> Resul
     session.shutdown().await
 }
 
-/// Whoever makes temporary workspaces, in a build that cannot.
-struct WorkspaceOwner;
-#[zbus::interface(name = "org.laufan.BarDaemon2")]
-impl WorkspaceOwner {
-    fn call(&self, _method: &str, _params: &str) -> &str {
-        r#"{"ok":false,"error":{"code":"unsupported-method"}}"#
-    }
-}
-
 /// A caller whose connection broke sends the same request again on another one, also after
 /// the daemon was killed. It is done once.
 #[tokio::test]
@@ -131,11 +123,7 @@ async fn a_request_that_is_sent_again_with_its_key_is_done_once() -> Result<()> 
     // Nobody can say where it would go, so it is not begun.
     let early = peer.call::<Execute>(&keyed("ok.desktop", "early")).await?;
     assert_eq!(early, Err(Refused::Said(NotBegun::NoWorkspace)));
-    let bus = session.other_connection().await?;
-    bus.object_server()
-        .at("/org/laufan/BarDaemon", WorkspaceOwner)
-        .await?;
-    bus.request_name("org.laufan.BarCompositorDaemon").await?;
+    let lender = session.lender().await?;
     // What was refused was not done, and is not done when it comes again either.
     let stale = ExecuteParams {
         expected_revision: Some(1),
@@ -198,6 +186,13 @@ async fn a_request_that_is_sent_again_with_its_key_is_done_once() -> Result<()> 
     assert_eq!((again.status, again.id), (last.status, last.id));
     assert_eq!(session.pid("handoff.pid").await?, pid);
     assert!(!arguments.exists(), "nothing was launched a second time");
+    // What a launch had borrowed it gives back, also after it was killed.
+    assert_eq!(lender.books.reserved.lock().unwrap().len(), 3);
+    support::within(async || {
+        let released = lender.books.released.load(Ordering::SeqCst);
+        Ok((released >= 3).then_some(()))
+    })
+    .await?;
     session.shutdown().await
 }
 

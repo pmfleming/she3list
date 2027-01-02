@@ -3,7 +3,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use anyhow::Context;
+use anyhow::Context as _;
 
 use tokio::time;
 
@@ -23,6 +23,7 @@ use super::{
 };
 use crate::ownership::Snapshot as OwnershipSnapshot;
 use app_api::refusals::NotBegun;
+use bar_api::compositor::workspaces::{Context, Create, Place, Placement, Purpose, WindowIdentity};
 use shelllist_daemon_core::{
     field_name,
     socket::{Refused, Rule},
@@ -37,7 +38,7 @@ mod close;
 pub(super) struct PreparedAction {
     catalog: Arc<Catalog>,
     params: ExecuteParams,
-    context: Option<shelllist_daemon_core::workspace_wire::Context>,
+    context: Option<Context>,
 }
 
 impl PreparedAction {
@@ -62,6 +63,7 @@ impl PreparedAction {
     pub(super) async fn capture(
         mut self,
         settings: Option<&crate::settings::ApplicationSettings>,
+        lender: &super::workspaces::Lender,
     ) -> anyhow::Result<Self> {
         let regular = self
             .catalog
@@ -80,17 +82,7 @@ impl PreparedAction {
             return Ok(self);
         }
         let desktop_action = self.params.action == ApplicationAction::DesktopAction;
-        let Some(context) = super::workspaces::capture().await? else {
-            anyhow::ensure!(
-                self.params.launch_target == LaunchTarget::Default
-                    && (desktop_action || !settings.is_some_and(|s| s.new_workspace)),
-                say(
-                    NotBegun::NoWorkspace,
-                    "matching workspace owner required for this launch target"
-                )
-            );
-            return Ok(self);
-        };
+        let context = lender.context().await?;
         self.params.workspace_id = super::workspaces::destination(
             self.params.launch_target.clone(),
             settings,
@@ -208,7 +200,7 @@ impl ActionOutcome {
 struct LaunchProgress<'a> {
     service: &'a super::ApplicationService,
     operation_id: &'a str,
-    context: Option<&'a shelllist_daemon_core::workspace_wire::Context>,
+    context: Option<&'a Context>,
 }
 
 impl LaunchProgress<'_> {
@@ -353,7 +345,7 @@ async fn launch_on_workspace(
     if !entry.launch_only {
         launch.placement = reservation
             .as_ref()
-            .map(|r| r.0.workspace_id.to_string())
+            .map(|it| it.lease.workspace_id.to_string())
             .or_else(|| params.workspace_id.clone())
             .map(|workspace_id| WorkspacePlacement {
                 workspace_id,
@@ -395,10 +387,10 @@ impl LaunchProgress<'_> {
         let Some(context) = self.context else {
             return Ok(None);
         };
-        let request = shelllist_daemon_core::workspace_wire::Create {
+        let request = Create {
             request_id: self.operation_id.into(),
             context: context.clone(),
-            purpose: shelllist_daemon_core::workspace_wire::Purpose::Launch,
+            purpose: Purpose::Launch,
             workspace_id: params
                 .workspace_id
                 .as_ref()
@@ -413,10 +405,7 @@ impl LaunchProgress<'_> {
             .await
             .reserve(self.operation_id, request.clone())
             .await?;
-        let reply = super::workspaces::call("workspace.create", request).await?;
-        Ok(Some(super::workspaces::Reservation(
-            serde_json::from_value(reply["lease"].clone())?,
-        )))
+        self.service.lender.reserve(request).await.map(Some)
     }
 
     async fn journal_baseline(
@@ -527,24 +516,18 @@ async fn place_launched_window(
         return Ok(false);
     };
     if let Some(reservation) = reservation {
-        super::workspaces::call(
-            "workspace.placement.apply",
-            shelllist_daemon_core::workspace_wire::Placement {
-                lease: reservation.0.clone(),
-                window: shelllist_daemon_core::workspace_wire::WindowIdentity {
-                    address: window.address.clone(),
-                    pid: window.pid,
-                    workspace_id: window
-                        .workspace
-                        .id
-                        .context("ordinary workspace required for reserved placement")?,
-                },
-                follow: focus
-                    || params.launch_target
-                        != shelllist_daemon_core::workspace_wire::LaunchTarget::Default,
+        let workspace = window.workspace.id;
+        let placement = Placement {
+            lease: reservation.lease.clone(),
+            window: WindowIdentity {
+                address: window.address.clone(),
+                pid: window.pid,
+                workspace_id: workspace
+                    .context("ordinary workspace required for reserved placement")?,
             },
-        )
-        .await?;
+            follow: focus || params.launch_target != LaunchTarget::Default,
+        };
+        service.lender.call::<Place>(placement).await?;
         set_placement(launch, PlacementStatus::Placed, None);
         return Ok(true);
     }

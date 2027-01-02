@@ -229,8 +229,7 @@ async fn a_subscriber_gets_every_state_and_every_change() -> Result<(), WireErro
         .await?;
     let media = snapshot.media.as_deref();
     assert_eq!(media, Some(&examples::media()));
-    let displays = &snapshot.display_policy.as_ref().unwrap().layout;
-    assert_eq!(*displays, examples::display_policy().layout);
+
     for (stream, state) in states(snapshot) {
         let event = &events[&stream];
         assert_eq!(event.subscription_id, id);
@@ -291,17 +290,6 @@ async fn a_snapshot_has_the_streams_that_were_asked_for() -> Result<(), WireErro
     Ok(())
 }
 
-/// The refusal of parameters that are not those of the method. Two families have a code
-/// of their own for everything.
-fn refusal_of_parameters(method: &str) -> ErrorCode {
-    match method.split('.').next().unwrap() {
-        // These are not looked at where displays are not managed.
-        "displayLayout" | "displayProfiles" => ErrorCode::DisplayLayoutFailed,
-        "displayFocus" => ErrorCode::DisplayFocusFailed,
-        _ => ErrorCode::ValidationError,
-    }
-}
-
 #[tokio::test]
 async fn wrong_parameters_are_refused_with_the_code_of_the_method() {
     let mut world = World::new().await;
@@ -322,7 +310,7 @@ async fn wrong_parameters_are_refused_with_the_code_of_the_method() {
             }
             let text = peer.send(method, &wrong).await;
             let refusal = read_body::<Value>(API, &text).unwrap_err();
-            let expected = refusal_of_parameters(method).as_str();
+            let expected = ErrorCode::ValidationError.as_str();
             assert_eq!(code(&refusal), expected, "{method} {wrong}");
         }
     }
@@ -352,12 +340,7 @@ async fn a_refusal_says_by_its_code_why() {
         ("audio.adjust", json!({"delta_percent": 100_000}), ErrorCode::ValidationError),
         ("audio.adjust", json!({"delta_percent": 5}), ErrorCode::UnsupportedDomain),
         ("brightness.set", json!({"percent": 256}), ErrorCode::ValidationError),
-        // Where displays are not managed.
-        ("displayPolicy.set", json!({"prefer_external": true}), ErrorCode::DisplayPolicyFailed),
-        ("displayFocus.reset", json!({}), ErrorCode::DisplayFocusFailed),
-        ("displayLayout.confirm", json!({"id": "x"}), ErrorCode::DisplayLayoutFailed),
     ];
-    assert!(!crate::display_policy::enabled());
     for (method, params, expected) in calls {
         let text = peer.send(method, &params).await;
         let refusal = read_body::<Value>(API, &text).expect_err(method);
@@ -489,44 +472,32 @@ async fn a_search_answers_from_the_newest_catalog_of_its_owner() {
     socket.shutdown().await;
 }
 
-/// Every typed method, at each daemon that its declaration names. One that takes any
-/// parameters acts when it is sent, such as `displayFocus.reset`; for these it is only
-/// looked up who would serve them.
+/// Every typed method that is still lines of JSON. One that takes any parameters acts when it is
+/// sent; for these it is only looked up who would serve them.
 #[tokio::test]
 async fn a_daemon_answers_every_method_that_its_types_give_it() {
     let unreadable = json!("text");
-    // The methods of the others are not lines of JSON any more.
-    let mut lines = Component::ALL.to_vec();
-    lines.retain(|it| {
-        !matches!(
-            it,
-            Component::Power | Component::Activity | Component::Notifications
-        )
-    });
-    for component in lines {
-        let state = StateStore::for_component(component);
-        let api = ApiService::without_audio(
-            state.clone(),
-            MediaService::default(),
-            crate::brightness::BrightnessService::new(state.clone()),
-        );
-        let daemon = BarDaemon::new(api.serving(component), state.clone());
-        let socket = TestSocket::serve(Arc::new(TextService(Served(daemon)))).await;
-        let mut peer = Peer::connect(&socket).await;
-        for method in bar_api::methods() {
-            let named = bar_api::method_sockets(method).contains(&component.name());
-            assert_eq!(state.owns_method(method), named, "{method}");
-            let served = Route::find(component, method).is_some();
-            assert_eq!(served, named, "{method} at {}", component.name());
-            let harmless = bar_api::check_params(method, unreadable.clone()).is_err();
-            if harmless {
-                let reply = peer.send(method, &unreadable).await;
-                let refusal = read_body::<Value>(API, &reply).expect_err(method);
-                let unsupported = code(&refusal) == ErrorCode::UnsupportedMethod.as_str();
-                assert_eq!(unsupported, !named, "{method}: {refusal}");
-            }
+    let component = Component::Bar;
+    let state = StateStore::for_component(component);
+    let api = ApiService::new(
+        state.clone(),
+        MediaService::default(),
+        crate::brightness::BrightnessService::new(state.clone()),
+    );
+    let daemon = BarDaemon::new(api.serving(component), state.clone());
+    let socket = TestSocket::serve(Arc::new(TextService(Served(daemon)))).await;
+    let mut peer = Peer::connect(&socket).await;
+    for method in bar_api::methods() {
+        assert_eq!(bar_api::method_sockets(method), [component.name()]);
+        assert!(state.owns_method(method), "{method}");
+        assert!(Route::find(component, method).is_some(), "{method}");
+        if bar_api::check_params(method, unreadable.clone()).is_err() {
+            let reply = peer.send(method, &unreadable).await;
+            let refusal = read_body::<Value>(API, &reply).expect_err(method);
+            let unsupported = code(&refusal) == ErrorCode::UnsupportedMethod.as_str();
+            assert!(!unsupported, "{method}: {refusal}");
         }
-        drop(peer);
-        socket.shutdown().await;
     }
+    drop(peer);
+    socket.shutdown().await;
 }

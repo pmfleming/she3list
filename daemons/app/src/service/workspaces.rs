@@ -5,73 +5,79 @@ use crate::{
 };
 use anyhow::{Context as _, Result, ensure};
 use app_api::refusals::NotBegun;
+use bar_api::{
+    CompositorDaemon,
+    compositor::workspaces::{
+        Context, Create, CreateWorkspace, Lease, Lookup, ReadContext, ReadOperation, Recorded,
+        ReleaseLease,
+    },
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use shelllist_daemon_core::{
-    AtomicFilePolicy, read_bytes_bounded,
-    workspace_wire::{self as wire, Context, Create, LaunchTarget, Lease},
+    AtomicFilePolicy, BlockingCaller,
+    api::{CallTo, Daemon as _},
+    read_bytes_bounded,
+    workspace_wire::LaunchTarget,
 };
 use shelllist_daemon_tokio::frames::say;
-use std::{collections::BTreeMap, path::PathBuf, time::Duration};
+use std::{
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+    time::Duration,
+};
 
-#[derive(Debug)]
-struct UnsupportedWorkspaceProtocol;
-impl std::fmt::Display for UnsupportedWorkspaceProtocol {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str("workspace owner lacks lifecycle protocol")
+/// The compositor is asked several times for some of it.
+const PATIENCE: Duration = Duration::from_secs(10);
+
+/// The daemon that lends workspaces.
+#[derive(Clone)]
+pub(super) struct Lender {
+    socket: Option<PathBuf>,
+}
+
+impl Lender {
+    pub(super) fn in_directory(runtime_dir: Option<&Path>) -> Self {
+        let name = format!("{}.sock", CompositorDaemon::SOCKET);
+        Self {
+            socket: runtime_dir.map(|it| it.join(name)),
+        }
     }
-}
-impl std::error::Error for UnsupportedWorkspaceProtocol {}
 
-fn decode_reply(value: Value) -> Result<Value> {
-    if value["ok"] == false && value["error"]["code"] == "unsupported-method" {
-        return Err(UnsupportedWorkspaceProtocol.into());
+    /// Without an answer nobody knows whether it was done, and it is not done again.
+    pub(super) async fn call<C>(&self, params: C::Params) -> Result<C::Result>
+    where
+        C: CallTo<CompositorDaemon>,
+        C::Params: Send + 'static,
+        C::Result: Send + 'static,
+        C::Refused: std::fmt::Debug + Send + Sync + 'static,
+    {
+        let socket = self.socket.clone().context("runtime directory required")?;
+        let asked = tokio::task::spawn_blocking(move || {
+            let mut daemon = BlockingCaller::connect(CompositorDaemon, &socket, PATIENCE)?;
+            anyhow::Ok(daemon.call::<C>(&params, PATIENCE)?)
+        });
+        asked.await?
     }
-    ensure!(
-        value["ok"] == true,
-        "workspace owner rejected request: {}",
-        value["error"]
-    );
-    value["data"]
-        .get("workspace_operation")
-        .cloned()
-        .context("workspace owner returned malformed lifecycle reply")
-}
 
-pub(super) async fn call(method: &str, params: impl Serialize) -> Result<Value> {
-    tokio::time::timeout(Duration::from_secs(10), async {
-        let connection = zbus::Connection::session().await?;
-        let proxy = zbus::Proxy::new(
-            &connection,
-            "org.laufan.BarCompositorDaemon",
-            "/org/laufan/BarDaemon",
-            "org.laufan.BarDaemon2",
-        )
-        .await?;
-        let reply: String = proxy
-            .call("Call", &(method, serde_json::to_string(&params)?))
-            .await?;
-        decode_reply(serde_json::from_str(&reply)?)
-    })
-    .await
-    .context("workspace owner outcome unknown; do not replay effects")?
-}
-
-pub(super) async fn capture() -> Result<Option<Context>> {
-    let response = match call("workspace.context", json!({})).await {
-        Ok(response) => response,
-        Err(error) if error.is::<UnsupportedWorkspaceProtocol>() => return Ok(None),
-        Err(error) => {
-            return Err(say(
+    /// Where the user is now.
+    pub(super) async fn context(&self) -> Result<Context> {
+        let here = self.call::<ReadContext>(None).await.map_err(|error| {
+            say(
                 NotBegun::NoWorkspace,
                 format!("the workspace owner does not answer: {error:#}"),
-            ));
-        }
-    };
-    if response["version"] != wire::VERSION {
-        return Ok(None);
+            )
+        })?;
+        Ok(here.context)
     }
-    Ok(Some(serde_json::from_value(response["context"].clone())?))
+
+    pub(super) async fn reserve(&self, request: Create) -> Result<Reservation> {
+        let made = self.call::<CreateWorkspace>(request).await?;
+        Ok(Reservation {
+            lease: made.lease,
+            lender: self.clone(),
+        })
+    }
 }
 
 pub(super) fn destination(
@@ -96,13 +102,17 @@ pub(super) fn destination(
     }
 }
 
-pub(super) struct Reservation(pub Lease);
+pub(super) struct Reservation {
+    pub(super) lease: Lease,
+    lender: Lender,
+}
+
 impl Drop for Reservation {
     fn drop(&mut self) {
-        let lease = self.0.clone();
+        let (lender, lease) = (self.lender.clone(), self.lease.clone());
         if let Ok(runtime) = tokio::runtime::Handle::try_current() {
             runtime.spawn(async move {
-                let _ = call("workspace.lease.release", lease).await;
+                let _ = lender.call::<ReleaseLease>(lease).await;
             });
         }
     }
@@ -159,7 +169,7 @@ struct Journal {
 }
 
 impl Journal {
-    fn read(path: &std::path::Path, session: &str) -> Result<Self> {
+    fn read(path: &Path, session: &str) -> Result<Self> {
         let mut journal: Self = match read_bytes_bounded(path, 16 * 1024 * 1024)? {
             Some(bytes) => serde_json::from_slice(&bytes)?,
             None => Self {
@@ -396,7 +406,7 @@ impl LaunchJournal {
         self.save().await
     }
 
-    pub async fn recover(&mut self) -> Result<()> {
+    pub async fn recover(&mut self, lender: &Lender) -> Result<()> {
         let requests: Vec<_> = self
             .load()?
             .records
@@ -408,17 +418,13 @@ impl LaunchJournal {
             .collect();
         self.save().await?;
         for request in requests {
-            if let Ok(value) = call(
-                "workspace.operation.get",
-                wire::Lookup {
-                    session: request.context.session,
-                    request_id: request.request_id,
-                },
-            )
-            .await
-                && let Some(lease) = value.get("lease")
-            {
-                let _ = call("workspace.lease.release", lease).await;
+            let which = Lookup {
+                session: request.context.session,
+                request_id: request.request_id,
+            };
+            let recorded = lender.call::<ReadOperation>(which).await;
+            if let Ok(Recorded::Reservation(reservation)) = recorded {
+                let _ = lender.call::<ReleaseLease>(reservation.lease).await;
             }
         }
         Ok(())
@@ -428,23 +434,6 @@ impl LaunchJournal {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn only_explicit_unsupported_reply_permits_legacy_compatibility() {
-        let unsupported =
-            decode_reply(json!({"ok":false,"error":{"code":"unsupported-method"}})).unwrap_err();
-        assert!(unsupported.is::<UnsupportedWorkspaceProtocol>());
-        for reply in [
-            json!({"ok":false,"error":{"code":"outcome-unknown"}}),
-            json!({"ok":true,"data":{}}),
-        ] {
-            assert!(
-                !decode_reply(reply)
-                    .unwrap_err()
-                    .is::<UnsupportedWorkspaceProtocol>()
-            );
-        }
-    }
 
     fn journal(path: PathBuf) -> LaunchJournal {
         let loaded = Journal::read(&path, "test-session").unwrap();

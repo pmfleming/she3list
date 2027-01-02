@@ -1,8 +1,9 @@
 //! Demand-owned geometry cache: events plus slow reconciliation while connected,
 //! fast recovery when disconnected. Idle caches survive until invalidated.
 use crate::{model::WorkAreaState, state::StateStore};
+use bar_api::compositor::Insets;
 use futures::FutureExt;
-use shelllist_hyprland::work_area::Insets;
+use shelllist_hyprland::work_area::Insets as Observed;
 use std::{collections::BTreeMap, future::Future, time::Duration};
 use tokio::{sync::watch, time::Instant};
 
@@ -61,12 +62,21 @@ impl RefreshPolicy {
     }
 }
 
-fn observed_state(result: anyhow::Result<BTreeMap<String, Insets>>) -> WorkAreaState {
+fn observed_state(result: anyhow::Result<BTreeMap<String, Observed>>) -> WorkAreaState {
+    let insets = |it: Observed| Insets {
+        left: it.left,
+        top: it.top,
+        right: it.right,
+        bottom: it.bottom,
+    };
     match result {
         Ok(monitors) => WorkAreaState {
             available: true,
-            monitors,
-            ..Default::default()
+            monitors: monitors
+                .into_iter()
+                .map(|(name, it)| (name, insets(it)))
+                .collect(),
+            error: None,
         },
         Err(error) => WorkAreaState {
             error: Some(error.to_string()),
@@ -82,7 +92,7 @@ pub(crate) async fn monitor(store: StateStore) {
 async fn monitor_with<F, Fut>(store: StateStore, fetch: F)
 where
     F: Fn() -> Fut,
-    Fut: Future<Output = anyhow::Result<BTreeMap<String, Insets>>>,
+    Fut: Future<Output = anyhow::Result<BTreeMap<String, Observed>>>,
 {
     let mut demand = store.work_area_demand();
     let mut policy = RefreshPolicy::new(Instant::now());

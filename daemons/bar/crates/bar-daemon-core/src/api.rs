@@ -1,16 +1,7 @@
-pub(crate) use crate::protocol::{decode_request, error, success, unsupported_method};
+pub(crate) use crate::protocol::{error, success, unsupported_method};
 use crate::{component::Component, media::MediaService, protocol, state::StateStore};
-use bar_api::{SnapshotParams, displays, status, stream};
+use bar_api::{SnapshotParams, status, stream};
 use serde_json::Value;
-
-macro_rules! request {
-    ($params:expr, $request:ty, $method:literal) => {
-        match super::decode_request::<$request>($params, $method) {
-            Ok(request) => request,
-            Err(response) => return response,
-        }
-    };
-}
 
 /// Serves a method that a module of `bar-api` declares.
 macro_rules! answer {
@@ -23,7 +14,6 @@ macro_rules! answer {
     }};
 }
 
-mod display;
 mod effects;
 #[cfg(test)]
 mod tests;
@@ -51,19 +41,6 @@ impl ApiService {
     ) -> Self {
         Self {
             effects: DesktopEffects::new(state.clone(), media, brightness),
-
-            owner: None,
-            state,
-        }
-    }
-
-    pub(crate) fn without_audio(
-        state: StateStore,
-        media: MediaService,
-        brightness: crate::brightness::BrightnessService,
-    ) -> Self {
-        Self {
-            effects: DesktopEffects::without_audio(state.clone(), media, brightness),
 
             owner: None,
             state,
@@ -154,14 +131,6 @@ impl ApiService {
             Route::Status => answer!(status, &self.effects, method, params),
             Route::RefreshUpdates => self.effects.updates_refresh().await,
             Route::Updates => updates::dispatch(method, params).await,
-            Route::FocusWorkspace => self.effects.focus_workspace(params).await,
-            Route::Workspace => {
-                self.state
-                    .workspace_lifecycle
-                    .dispatch(method, params)
-                    .await
-            }
-            Route::Displays => display::answer(&self.state, method, params).await,
         }
     }
 }
@@ -173,9 +142,6 @@ pub(crate) enum Route {
     Status,
     RefreshUpdates,
     Updates,
-    FocusWorkspace,
-    Workspace,
-    Displays,
 }
 
 impl Route {
@@ -188,9 +154,6 @@ impl Route {
             Component::Bar if is(status::METHODS) => Self::Status,
             Component::Bar if method == "updates.refresh" => Self::RefreshUpdates,
             Component::Bar if is(updates::METHODS) => Self::Updates,
-            Component::Compositor if method == "workspace.focus" => Self::FocusWorkspace,
-            Component::Compositor if method.starts_with("workspace.") => Self::Workspace,
-            Component::Compositor if is(displays::METHODS) => Self::Displays,
 
             _ => return None,
         })

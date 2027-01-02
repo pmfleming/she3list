@@ -18,7 +18,6 @@
   };
   compositor-daemon = {
     role = "compositor";
-    bus = "org.laufan.BarCompositorDaemon";
     description = "Compositor integration and display policy";
   };
   activity-daemon = {

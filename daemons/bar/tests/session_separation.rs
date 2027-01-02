@@ -2,6 +2,8 @@
 use anyhow::{Context, Result, ensure};
 #[path = "session/activity.rs"]
 mod activity;
+#[path = "session/compositor.rs"]
+mod compositor;
 #[path = "session/notifications.rs"]
 mod notifications;
 #[path = "session/power.rs"]
@@ -9,6 +11,7 @@ mod power;
 mod support;
 use bar_api::{
     activity::{self as agenda, ActivityDaemon, location::TimezoneChanged},
+    compositor::{CompositorDaemon, Snapshot as WorkspaceSnapshot},
     notifications::NotificationDaemon,
     power::{PowerDaemon, Snapshot},
 };
@@ -127,34 +130,15 @@ async fn power_remains_available_after_notification_owner_dies() -> Result<()> {
 }
 
 #[tokio::test]
-async fn compositor_owner_rejects_foreign_calls_and_its_death_leaves_power_available() -> Result<()>
-{
+async fn power_remains_available_after_the_compositor_daemon_dies() -> Result<()> {
     let session = Session::new().await?;
     let mut compositor = session.start(Path::new(env!("CARGO_BIN_EXE_compositor-daemon")))?;
     let mut power = session.start(Path::new(env!("CARGO_BIN_EXE_power-daemon")))?;
-    session.ready("org.laufan.BarCompositorDaemon").await?;
+    let mut workspaces = session.peer(CompositorDaemon).await?;
     let mut panel = session.peer(PowerDaemon).await?;
-    let state = session.snapshot("org.laufan.BarCompositorDaemon").await?;
-    ensure!(
-        state["data"]["snapshot"]
-            .as_object()
-            .context("compositor snapshot")?
-            .len()
-            == 4
-    );
-    let proxy = zbus::Proxy::new(
-        &session.connection,
-        "org.laufan.BarCompositorDaemon",
-        "/org/laufan/BarDaemon",
-        "org.laufan.BarDaemon2",
-    )
-    .await?;
-    let reply: String = proxy
-        .call("Call", &("media.operation", "{\"operation\":\"pause\"}"))
-        .await?;
-    ensure!(serde_json::from_str::<serde_json::Value>(&reply)?["ok"] == false);
-    let reply: String = proxy.call("Subscribe", &(vec!["audio.changed"],)).await?;
-    ensure!(serde_json::from_str::<serde_json::Value>(&reply)?["ok"] == false);
+    assert_no_audio_controller(&compositor)?;
+    let state = workspaces.call::<WorkspaceSnapshot>(&()).await?;
+    ensure!(!state.map_err(no)?.workspaces.available);
     compositor.kill().await?;
     panel.call::<Snapshot>(&()).await?.map_err(no)?;
     ensure!(power.try_wait()?.is_none());

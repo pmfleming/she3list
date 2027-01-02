@@ -17,7 +17,7 @@ mod measure;
     clippy::disallowed_types,
     clippy::disallowed_macros,
     clippy::disallowed_methods,
-    reason = "the answers of Hyprland and of the daemon that lends workspaces are JSON"
+    reason = "the answers of Hyprland are JSON"
 )]
 mod ownership;
 #[path = "session/payload.rs"]
@@ -29,7 +29,7 @@ mod persistence;
     clippy::disallowed_types,
     clippy::disallowed_macros,
     clippy::disallowed_methods,
-    reason = "the answers of Hyprland and of the daemon that lends workspaces are JSON"
+    reason = "the answers of Hyprland are JSON"
 )]
 mod placement;
 #[path = "session/socket.rs"]
@@ -44,7 +44,7 @@ mod socket;
     clippy::disallowed_types,
     clippy::disallowed_macros,
     clippy::disallowed_methods,
-    reason = "the answers of Hyprland and of the daemon that lends workspaces are JSON"
+    reason = "the answers of Hyprland are JSON"
 )]
 mod support;
 

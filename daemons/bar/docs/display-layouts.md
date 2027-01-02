@@ -43,29 +43,25 @@ Workspace rules remain ordinary declarative Hyprland configuration. This editor
 supports extended and mirrored content, including the advanced attributes below.
 Workspace rules remain outside this editor.
 
-API additions (bar-api v1, existing `display-policy.changed` stream):
+The methods are `displayLayout.preview` with a `baseline` and a setting for every display,
+`displayLayout.confirm` and `displayLayout.revert` with the id of the trial. Each answers with the
+state that it led to, and `display-policy.changed` tells it to everybody. What cannot be is refused
+with its `Problem`, before anything is written down.
 
-- `displayLayout.preview {baseline, outputs: [{name, mode, x, y, scale, transform, enabled, mirror_of}]}` (optional `relative`, `match_connector`, `advanced`)
-- `displayLayout.confirm {id}`
-- `displayLayout.revert {id}`
-
-Snapshot `display_policy.outputs` contains current compositor outputs and
-advertised modes. Each output also publishes `supported`, `internal`,
-`current_mode`, `modes: [{id, width, height, rate, size}]`, and `mirror_of`.
+`outputs` in that state are the displays that are here, each with its modes, and with `supported`,
+`internal`, `current_mode` and `mirror_of`.
 Mode IDs preserve exact advertised strings; the closest matching refresh within
 0.1 Hz wins. A valid unadvertised observed mode is included in the catalog;
 disabled outputs without geometry select the first valid advertised mode.
 Missing/invalid modes produce an empty ID/catalog rather than invented geometry.
 Mirror IDs resolve against the same snapshot; unresolved nonempty references
 stay nonempty so they cannot masquerade as independent outputs. Disabled outputs
-publish an empty mirror source. Raw compositor fields remain for older clients,
-but new frontends must not reparse them. Normalization shares the mutation
-validator's mode and connector rules and is applied to snapshots, events and
-mutation acknowledgements alike. Rendering, local drafts and snapping stay in
+publish an empty mirror source. Normalization shares the mutation
+validator's mode and connector rules and is applied to every state that is told. Rendering, local drafts and snapping stay in
 Shelllist; preview/confirm validation and rollback remain authoritative here.
 
 Optional nonempty `description` supplies the compositor's human
-readable monitor name; connectors remain request identity. `display_policy.layout` contains `saved` and an optional
+readable monitor name; connectors remain request identity. `layout` contains `saved` and an optional
 `trial` with its opaque confirmation ID and `expires_at` Unix timestamp.
 The additive `manual_enablement` flag defaults to false for older saved documents.
 Confirming enable/disable or mirror/extend changes sets it: manual choices then override automatic
@@ -115,8 +111,8 @@ whose projected source is disabled are promoted, never used to re-enable that
 source. Emergency/policy enablement retains saved mode, scale, position and
 rotation even when the saved laptop entry was disabled; it clears mirroring.
 
-The additive `display_policy.docking_state` is `applying`, `settled` or `failed`.
-A preference-save reply reports `applying`: persistence is not hardware readback.
+`docking_state` is `Applying`, `Settled` or `Failed`.
+A preference-save reply reports `Applying`: persistence is not hardware readback.
 The daemon publishes `settled` only after the requested enablement is observed
 against the same internal identities and usable external signature. External
 stabilization and saved-layout recovery remain applying; sleep does not declare

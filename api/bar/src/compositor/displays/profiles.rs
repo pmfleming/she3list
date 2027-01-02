@@ -1,6 +1,6 @@
 //! Layouts with a name, chosen by the user or by what is connected.
 //!
-//! Closed like [`super::layout`], for the same reason.
+//! [`Catalog`] is closed like [`super::layout`], for the same reason.
 use serde::{Deserialize, Serialize};
 
 use super::layout::Layout;
@@ -39,7 +39,6 @@ pub struct Context {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "operation", rename_all = "camelCase", deny_unknown_fields)]
 pub enum Request {
     Capture {
         name: String,

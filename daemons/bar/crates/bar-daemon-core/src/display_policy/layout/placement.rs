@@ -1,11 +1,16 @@
 //! Resolve a bounded dependency graph in logical pixels before validation/application.
-use super::mode;
-use crate::display_policy::rules::*;
+use super::{NotChanged, Problem, mode, need};
+use crate::display_policy::{
+    refusal::{MOST_GAP, MOST_OUTPUTS, impossible},
+    rules::*,
+};
 use anyhow::{Context, Result, ensure};
-use bar_api::displays::layout::{Alignment, Layout, Side};
+use bar_api::compositor::displays::layout::{Alignment, Layout, Side};
+
+const BESIDE: NotChanged = NotChanged::Impossible(Problem::Beside);
 
 pub(super) fn resolve(layout: &mut Layout) -> Result<()> {
-    ensure!(layout.outputs.len() <= 16, "Too many displays");
+    ensure!(layout.outputs.len() <= MOST_OUTPUTS, "Too many displays");
     let mut visited = vec![0u8; layout.outputs.len()];
     for index in 0..layout.outputs.len() {
         visit(layout, index, &mut visited)?;
@@ -22,8 +27,9 @@ fn size(s: &super::Setting) -> Result<(i32, i32)> {
     ))
 }
 fn visit(layout: &mut Layout, index: usize, visited: &mut [u8]) -> Result<()> {
-    ensure!(
+    need!(
         visited[index] != 1,
+        BESIDE,
         "Relative display placement contains a cycle"
     );
     if visited[index] == 2 {
@@ -32,23 +38,26 @@ fn visit(layout: &mut Layout, index: usize, visited: &mut [u8]) -> Result<()> {
     visited[index] = 1;
     if let Some(relative) = layout.outputs[index].relative.clone() {
         ensure!(
-            relative.gap <= 4096,
+            relative.gap <= MOST_GAP,
             "Display gap exceeds 4096 logical pixels"
         );
         let own = &layout.outputs[index];
         // Disabled displays retain their relationship for the next enablement.
         if own.enabled {
-            ensure!(
+            need!(
                 own.mirror_of.is_empty(),
+                BESIDE,
                 "Mirrors cannot have relative placement"
             );
+            let missing = || impossible(Problem::Beside, "Relative display anchor is missing");
             let target = layout
                 .outputs
                 .iter()
                 .position(|s| s.name == relative.reference)
-                .context("Relative display anchor is missing")?;
-            ensure!(
+                .ok_or_else(missing)?;
+            need!(
                 layout.outputs[target].enabled && layout.outputs[target].mirror_of.is_empty(),
+                BESIDE,
                 "Relative anchor must be enabled and independent"
             );
             visit(layout, target, visited)?;
@@ -69,7 +78,8 @@ fn visit(layout: &mut Layout, index: usize, visited: &mut [u8]) -> Result<()> {
             };
             layout.outputs[index].x = x;
             layout.outputs[index].y = y;
-            layout.outputs[index].validate()?;
+            let placed = layout.outputs[index].validate();
+            placed.map_err(|error| impossible(Problem::Beside, error.to_string()))?;
         }
     }
     visited[index] = 2;

@@ -4,7 +4,7 @@
 //! without a new version.
 use serde::{Deserialize, Serialize};
 
-use super::{draft, profiles::Catalog};
+use super::profiles::Catalog;
 
 /// One display in a layout.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -21,9 +21,9 @@ pub struct Setting {
     #[serde(default)]
     pub mirror_of: String,
     /// Which screen it is, whatever connector it is on. Only the daemon sets it.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     pub identity: Option<Identity>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     pub relative: Option<Relative>,
     /// For screens that cannot be told apart: use the connector, and not the screen.
     #[serde(default)]
@@ -73,15 +73,10 @@ pub enum Alignment {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Advanced {
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub vrr: Option<bool>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub bit_depth: Option<u8>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub color: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub sdr_brightness: Option<f64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub sdr_saturation: Option<f64>,
 }
 
@@ -119,19 +114,16 @@ pub struct Document {
     pub trial: Option<Trial>,
 }
 
-/// A layout to try. Of an output, a form may also send back `modes`, `internal`, `width`
-/// and `height`, and numbers as text; the daemon ignores the first and reads the second.
+/// A layout to try, of from 1 to 16 displays. What is in [`Setting::identity`] is not read.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct Preview {
+    /// [`super::DisplayPolicyState::baseline`].
     pub baseline: String,
-    #[serde(deserialize_with = "draft::decode")]
     pub outputs: Vec<Setting>,
 }
 
 /// The [`Trial::id`] that is on the screen.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct Token {
     pub id: String,
 }

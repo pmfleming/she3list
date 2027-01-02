@@ -11,6 +11,10 @@ pub mod stream {
     pub use bar_api::stream::*;
     use bar_api::{
         activity::{ActivityChanged, location::TimezoneChanged},
+        compositor::{
+            PreferencesChanged, WorkAreaChanged, displays::DisplaysChanged,
+            workspaces::WorkspacesChanged,
+        },
         notifications::{active::NotificationActiveChanged, settings::NotificationsChanged},
         power::{
             battery::BatteryChanged,
@@ -22,6 +26,10 @@ pub mod stream {
 
     pub const ACTIVITY: &str = ActivityChanged::NAME;
     pub const TIMEZONE: &str = TimezoneChanged::NAME;
+    pub const WORKSPACES: &str = WorkspacesChanged::NAME;
+    pub const WORKAREA: &str = WorkAreaChanged::NAME;
+    pub const COMPOSITOR: &str = PreferencesChanged::NAME;
+    pub const DISPLAY_POLICY: &str = DisplaysChanged::NAME;
     pub const NOTIFICATIONS: &str = NotificationsChanged::NAME;
     pub const NOTIFICATION_ACTIVE: &str = NotificationActiveChanged::NAME;
     pub const BATTERY: &str = BatteryChanged::NAME;
@@ -53,11 +61,6 @@ impl Refusal {
     }
 }
 
-/// Has the whole chain of causes in its message.
-pub(crate) fn failed(code: ErrorCode) -> impl FnOnce(anyhow::Error) -> Refusal {
-    move |error| Refusal::new(code, format!("{error:#}"))
-}
-
 /// The answer to a method that `bar-api` declares.
 pub(crate) fn answer(result: Result<impl serde::Serialize, Refusal>) -> Value {
     match result {
@@ -66,23 +69,17 @@ pub(crate) fn answer(result: Result<impl serde::Serialize, Refusal>) -> Value {
     }
 }
 
-/// The answer to a call that is no request of `bar-api`. Some families have a code of their
-/// own for everything.
+/// The answer to a call that is no request of `bar-api`.
 pub(crate) fn refuse(method: &str, error: CallError) -> Value {
     let CallError::Params(error) = error else {
         return unsupported_method(method);
     };
-    let code = match method.split('.').next() {
-        Some("displayLayout" | "displayProfiles") => ErrorCode::DisplayLayoutFailed,
-        Some("displayFocus") => ErrorCode::DisplayFocusFailed,
-        _ => ErrorCode::ValidationError,
-    };
-    invalid_params(method, code, &error)
+    invalid_params(method, &error)
 }
 
-fn invalid_params(method: &str, code: ErrorCode, error: &serde_json::Error) -> Value {
+fn invalid_params(method: &str, error: &serde_json::Error) -> Value {
     let message = format!("{method} parameters are invalid: {error}");
-    bar_api::replies::error(code, message)
+    bar_api::replies::error(ErrorCode::ValidationError, message)
 }
 
 /// Serialize typed wire DTOs at the protocol boundary, not in transport handlers.
@@ -90,27 +87,17 @@ pub(crate) fn serialized_success(data: impl serde::Serialize) -> Value {
     success(serde_json::to_value(data).expect("serializable bar reply"))
 }
 
-pub(crate) fn decode_request<T: serde::de::DeserializeOwned>(
-    params: Value,
-    method: &str,
-) -> Result<T, Value> {
-    serde_json::from_value(params)
-        .map_err(|error| invalid_params(method, ErrorCode::ValidationError, &error))
-}
-
 /// Malformed parameter text, reported before any method decodes it.
 pub(crate) fn invalid_params_json(error: &serde_json::Error) -> Value {
     self::error("validation-error", format!("invalid params JSON: {error}"))
 }
 
-/// `decode_request` for parameters still in their text: they are read straight from it,
-/// never through a value tree.
+/// The parameters are read straight from their text, never through a value tree.
 pub(crate) fn decode_request_text<T: serde::de::DeserializeOwned>(
     params_json: &str,
     method: &str,
 ) -> Result<T, Value> {
-    serde_json::from_str(params_json)
-        .map_err(|error| invalid_params(method, ErrorCode::ValidationError, &error))
+    serde_json::from_str(params_json).map_err(|error| invalid_params(method, &error))
 }
 
 pub(crate) fn error(code: &str, message: impl Into<String>) -> Value {
@@ -131,27 +118,12 @@ pub const METHODS: &[&str] = &[
     "theme.configure",
     "theme.resolve",
     "bar.snapshot",
-    "workspace.focus",
-    "workspace.context",
-    "workspace.command",
-    "workspace.create",
-    "workspace.close",
-    "workspace.placement.apply",
-    "workspace.lease.release",
-    "workspace.operation.get",
     "media.operation",
     "audio.adjust",
     "audio.setMuted",
     "audio.setInputMuted",
     "brightness.adjust",
     "brightness.set",
-    "displayProfiles.set",
-    "displayPolicy.set",
-    "displayFocus.set",
-    "displayFocus.reset",
-    "displayLayout.preview",
-    "displayLayout.confirm",
-    "displayLayout.revert",
     "updates.refresh",
     "updates.queryHistory",
     "updates.getOverview",
@@ -172,19 +144,7 @@ pub(crate) fn method_policy(name: &str) -> Option<shelllist_daemon_core::MethodP
         policy.request_bytes = 32 * 1024 * 1024;
         return Some(policy);
     }
-    if let Some(policy) = bar_api::method_policy(name) {
-        return Some(policy);
-    }
-    match name {
-        "workspace.context"
-        | "workspace.command"
-        | "workspace.create"
-        | "workspace.close"
-        | "workspace.placement.apply"
-        | "workspace.lease.release"
-        | "workspace.operation.get" => Some(crate::workspace::policy(name)),
-        _ => None,
-    }
+    bar_api::method_policy(name)
 }
 
 /// Returns machine-readable method and stream metadata.
@@ -199,27 +159,14 @@ pub fn registry() -> Value {
             method_entry("theme.configure"),
             method_entry("theme.resolve"),
             method_entry("bar.snapshot"),
-            { "name": "workspace.focus", "params": { "workspace_id": 1, "on_current_monitor": false }, "result": "operation" },
-            crate::workspace::contract::<Value>("workspace.context"),
-            crate::workspace::contract::<crate::workspace::Command>("workspace.command"),
-            crate::workspace::contract::<shelllist_daemon_core::workspace_wire::Create>("workspace.create"),
-            crate::workspace::contract::<shelllist_daemon_core::workspace_wire::Close>("workspace.close"),
-            crate::workspace::contract::<shelllist_daemon_core::workspace_wire::Placement>("workspace.placement.apply"),
-            crate::workspace::contract::<shelllist_daemon_core::workspace_wire::Lease>("workspace.lease.release"),
-            crate::workspace::contract::<shelllist_daemon_core::workspace_wire::Lookup>("workspace.operation.get"),
+
             method_entry("media.operation"),
             method_entry("audio.adjust"),
             method_entry("audio.setMuted"),
             method_entry("audio.setInputMuted"),
             method_entry("brightness.adjust"),
             method_entry("brightness.set"),
-            method_entry("displayProfiles.set"),
-            method_entry("displayPolicy.set"),
-            method_entry("displayFocus.set"),
-            method_entry("displayFocus.reset"),
-            method_entry("displayLayout.preview"),
-            method_entry("displayLayout.confirm"),
-            method_entry("displayLayout.revert"),
+
             { "name": "updates.refresh", "params": {}, "result": "updates" },
             { "name": "updates.queryHistory", "params": { "query": "", "cursor": null, "run_id": null, "limit": 50, "lane": null, "outcome": null, "anchor_ids": [] }, "result": "history" },
             { "name": "updates.getOverview", "params": {}, "result": "overview" },
@@ -244,7 +191,7 @@ mod tests {
     use std::collections::BTreeSet;
 
     /// What has no type yet, see `api/bar/README.md`.
-    const LATER: &[&str] = &["search.", "updates.", "workspace."];
+    const LATER: &[&str] = &["search.", "updates."];
 
     #[test]
     fn every_method_has_a_type_or_is_of_a_family_that_is_still_to_move() {

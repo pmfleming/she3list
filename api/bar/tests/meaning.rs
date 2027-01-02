@@ -1,6 +1,11 @@
 //! What the types on the socket say beyond their fields.
 use bar_api::{
     activity::{self, ActivityDaemon, agenda, calendar, location},
+    compositor::{
+        self, CompositorDaemon,
+        displays::{self, DisplaysChanged, layout, profiles},
+        workspaces,
+    },
     notifications::{
         self, NotificationDaemon,
         active::{NotificationActiveChanged, NotificationActiveState, ToastDeck},
@@ -23,6 +28,7 @@ fn the_socket_is_that_of_the_daemon_and_the_name_that_of_the_messages() {
     assert_eq!(PowerDaemon::SOCKET, "power-daemon");
     assert_eq!(ActivityDaemon::SOCKET, "activity-daemon");
     assert_eq!(NotificationDaemon::SOCKET, "notification-daemon");
+    assert_eq!(CompositorDaemon::SOCKET, "compositor-daemon");
     assert_eq!(PowerDaemon::OPENING.name.as_str(), "bar-api");
 }
 
@@ -221,4 +227,73 @@ fn every_view_and_every_pause_is_read_as_it_was_written() {
     }
     let minutes = [Pause::QuarterHour, Pause::Hour, Pause::WhileSharing].map(Pause::minutes);
     assert_eq!(minutes, [Some(15), Some(60), None]);
+}
+
+/// A change goes on when its caller goes away.
+#[test]
+fn every_method_of_the_compositor_daemon_says_what_it_does() {
+    let reads = [
+        "compositor.snapshot",
+        "workspace.context",
+        "workspace.operation.get",
+    ];
+    let of = |name: &'static str, policy: Option<shelllist_daemon_core::MethodPolicy>| {
+        let read = policy.expect("a policy").execution == ExecutionMode::Read;
+        assert_eq!(read, reads.contains(&name), "{name}");
+    };
+    for method in compositor::Method::ALL {
+        of(method.name(), method.policy());
+    }
+    for method in workspaces::Method::ALL {
+        of(method.name(), method.policy());
+    }
+    for method in displays::Method::ALL {
+        of(method.name(), method.policy());
+    }
+}
+
+/// 32 profiles of 16 displays, and each display with more modes than there are.
+#[test]
+fn the_most_displays_fit_their_event_and_their_answers() {
+    let mut all = compositor::examples::snapshot();
+    let state = &mut all.displays.state;
+    let mut output = state.outputs[0].clone();
+    output.modes = vec![output.modes[0].clone(); 512];
+    state.outputs = vec![output; 16];
+    let settings = vec![compositor::examples::setting(); 16];
+    let layout = layout::Layout {
+        outputs: settings.clone(),
+    };
+    let profile = profiles::Profile {
+        layout,
+        ..state.layout.profiles.items[0].clone()
+    };
+    state.layout.profiles.items = vec![profile; 32];
+    state.configured_outputs = settings;
+    let event = DisplaysChanged::write_state(&all.displays).unwrap();
+    assert!(event.length() < DisplaysChanged::MOST_EVENT / 2);
+    let answer = displays::ResetFocus::write_answer(&Ok(all.displays.state.clone())).unwrap();
+    assert!(answer.length() < displays::ResetFocus::MOST_ANSWER / 2);
+    let answer = compositor::Snapshot::write_answer(&Ok(all)).unwrap();
+    assert!(answer.length() < compositor::Snapshot::MOST_ANSWER / 2);
+}
+
+/// The journal and the files of the daemon have these names, whatever the socket has.
+#[test]
+fn what_the_compositor_daemon_keeps_is_read_as_before() {
+    let status = |name| serde_json::from_value::<workspaces::CloseStatus>(name);
+    let still_open = status(serde_json::json!("still-open")).unwrap();
+    assert_eq!(still_open, workspaces::CloseStatus::StillOpen);
+    assert!(still_open.is_over());
+    assert!(!status(serde_json::json!("waiting")).unwrap().is_over());
+    // Of an older daemon, which did not know most of it.
+    let setting = serde_json::json!({
+        "name": "DP-1", "mode": "1920x1080@60", "x": 0, "y": 0, "scale": 1, "transform": 0,
+        "enabled": true, "advanced": {"vrr": null},
+    });
+    let setting: layout::Setting = serde_json::from_value(setting).unwrap();
+    assert_eq!(setting.relative, None);
+    let mut more = serde_json::to_value(&setting).unwrap();
+    more["brightness"] = 3.into();
+    assert!(serde_json::from_value::<layout::Setting>(more).is_err());
 }

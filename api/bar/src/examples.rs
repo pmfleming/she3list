@@ -2,16 +2,8 @@
 //!
 //! Every field is written out, without `..Default::default()`: a state that gets a field
 //! has to get it here too, and so goes through the tests of this crate and of the daemons.
-use serde_json::json;
-
 use crate::{
     Publication, Published, Snapshot,
-    displays::{
-        DisplayPolicy, DisplayPolicyState, DockingState, focus,
-        layout::{Advanced, Alignment, Document, Identity, Layout, Relative, Setting, Side, Trial},
-        output::{Hardware, Mode, Observed, Options, Output},
-        profiles,
-    },
     status::{
         audio::AudioState,
         brightness::BrightnessState,
@@ -112,158 +104,6 @@ pub fn osd_hardware() -> OsdHardwareState {
     }
 }
 
-fn setting() -> Setting {
-    Setting {
-        name: "DP-1".into(),
-        mode: "3840x2160@120.00Hz".into(),
-        x: 1536,
-        y: -40,
-        scale: 1.5,
-        transform: 1,
-        enabled: true,
-        mirror_of: "HDMI-A-1".into(),
-        identity: Some(Identity {
-            make: "Example".into(),
-            model: "Desk 27".into(),
-            serial: "DESK-1".into(),
-            description: "Example Desk 27".into(),
-        }),
-        relative: Some(Relative {
-            reference: "eDP-1".into(),
-            side: Side::Right,
-            alignment: Alignment::Center,
-            gap: 8,
-        }),
-        match_connector: true,
-        advanced: advanced(),
-    }
-}
-
-fn advanced() -> Advanced {
-    Advanced {
-        vrr: Some(true),
-        bit_depth: Some(10),
-        color: Some("hdr".into()),
-        sdr_brightness: Some(1.2),
-        sdr_saturation: Some(0.9),
-    }
-}
-
-fn layout() -> Layout {
-    Layout {
-        outputs: vec![setting()],
-    }
-}
-
-pub fn display_policy() -> DisplayPolicyState {
-    DisplayPolicyState {
-        available: true,
-        baseline: "baseline-desk".into(),
-        policy: DisplayPolicy {
-            prefer_external: true,
-        },
-        status: "layout-preview".into(),
-        docking_state: DockingState::Failed,
-        error: error(),
-        outputs: vec![Output {
-            observed: Observed {
-                id: 1,
-                name: "DP-1".into(),
-                description: "Example Desk 27".into(),
-                make: "Example".into(),
-                model: "Desk 27".into(),
-                serial: "DESK-1".into(),
-                width: 3840,
-                height: 2160,
-                disabled: true,
-                focused: true,
-                scale: 1.5,
-                refresh_rate: 119.88,
-                x: 1537,
-                y: -41,
-                transform: 3,
-                available_modes: vec!["3840x2160@119.88Hz".into()],
-                mirror_of: "2".into(),
-                vrr: Some(true),
-                current_format: Some("XRGB2101010".into()),
-                color_management_preset: Some("hdr".into()),
-                sdr_brightness: Some(1.1),
-                sdr_saturation: Some(0.8),
-                hardware_details: Hardware {
-                    hdr: Some(true),
-                    bt2020: Some(false),
-                    chroma: Some(true),
-                    vrr_capable: Some(true),
-                },
-            },
-            supported: true,
-            internal: true,
-            current_mode: "3840x2160@119.88Hz".into(),
-            modes: vec![Mode {
-                id: "3840x2160@119.88Hz".into(),
-                width: 3840,
-                height: 2160,
-                rate: 119.88,
-                size: "3840 × 2160".into(),
-            }],
-            mirror_of: "HDMI-A-1".into(),
-            advanced_observed: advanced(),
-            advanced_options: Options {
-                vrr: vec![false, true],
-                bit_depth: vec![8, 10],
-                color: vec!["srgb".into(), "hdr".into()],
-                sdr_brightness: true,
-                sdr_saturation: true,
-            },
-        }],
-        layout: Document {
-            profiles: profiles::Catalog {
-                items: vec![profiles::Profile {
-                    name: "Desk".into(),
-                    layout: layout(),
-                    required: vec!["DP-1".into()],
-                    priority: -10,
-                    plugged: Some(true),
-                    lid_closed: Some(false),
-                }],
-                automatic: true,
-                active: Some("Desk".into()),
-                fallback: Some("Travel".into()),
-                revision: 4,
-                attempted: Some("Office".into()),
-                error: error(),
-            },
-            manual_enablement: true,
-            saved: layout(),
-            trial: Some(Trial {
-                profile: Some("Desk".into()),
-                automatic: true,
-                id: "trial-desk".into(),
-                expires_at: 2_147_483_647,
-                proposed: layout(),
-                previous: layout(),
-            }),
-        },
-        focus: focus::State {
-            available: true,
-            values: [
-                ("cursor:no_warps".into(), json!(true)),
-                ("input:follow_mouse".into(), json!(2)),
-            ]
-            .into(),
-            saved: [("cursor:no_warps".into(), json!(false))].into(),
-            error: error(),
-        },
-        configured_outputs: vec![setting()],
-        profile_context: profiles::Context {
-            plugged: Some(true),
-            lid_closed: Some(false),
-        },
-        profile_reason: "Matched: Desk (priority -10, 1 required displays)".into(),
-        profile_bindings: [("DP-1".into(), "DP-2".into())].into(),
-    }
-}
-
 /// The state of every stream that has a type.
 pub fn snapshot() -> Snapshot {
     fn published<T>(revision: u64, state: T) -> Option<Published<T>> {
@@ -277,7 +117,6 @@ pub fn snapshot() -> Snapshot {
     Snapshot {
         audio: published(2, audio()),
         brightness: published(4, brightness()),
-        display_policy: published(5, display_policy()),
         media: published(6, media()),
         osd_hardware: published(9, osd_hardware()),
         theme: published(13, ThemeRoles::default()),

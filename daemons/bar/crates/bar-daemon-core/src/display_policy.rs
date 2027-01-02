@@ -5,7 +5,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, bail};
 use shelllist_daemon_core::XdgRoot;
 use tokio::sync::Mutex;
 
@@ -14,14 +14,18 @@ use crate::{
     paths::{data_file, load_json_or_default, save_json_atomic},
     state::StateStore,
 };
-use bar_api::displays::{self as wire, layout::Preview};
-pub(crate) use bar_api::displays::{DisplayPolicy, DockingState, output::Observed as Output};
+use bar_api::compositor::displays::{self as wire, NotChanged, layout::Preview};
+pub(crate) use bar_api::compositor::displays::{DisplayPolicy, DockingState};
+pub(crate) use output::Output;
 use planner::Planner;
+use refusal::{need, no, not_ordered, not_seen, unconfirmed};
 
 pub(crate) mod focus;
 pub(crate) mod layout;
+mod output;
 mod planner;
 pub(crate) mod profiles;
+mod refusal;
 mod schedule;
 mod transition;
 use transition::Transition;
@@ -94,14 +98,12 @@ async fn load() -> Result<DisplayPolicy> {
 }
 
 pub(crate) async fn set(policy: DisplayPolicy, store: &StateStore) -> Result<DisplayPolicyState> {
-    if !enabled() {
-        bail!("Enable programs.shelllist.displays.enable to manage laptop displays");
-    }
+    ensure_enabled()?;
     let _guard = POLICY_WRITE.lock().await;
     ensure_docking_settled(store).await?;
     layout::ensure_policy_change_allowed().await?;
     save_json_atomic(&policy_path(), &policy).await?;
-    let layout = layout::use_docking_policy().await?;
+    let layout = layout::use_docking_policy().await.map_err(unconfirmed)?;
     let mut state = DisplayPolicyState {
         available: true,
         policy,
@@ -130,6 +132,9 @@ pub(crate) async fn layout_action(
     store: &StateStore,
 ) -> Result<DisplayPolicyState> {
     ensure_enabled()?;
+    if let LayoutAction::Preview(proposed) = &action {
+        refusal::settings_are_right(&proposed.outputs)?;
+    }
     let _guard = POLICY_WRITE.lock().await;
     // Also wake after failed/timed-out mutations: they may have left a durable
     // trial that needs recovery while the healthy timer would otherwise sleep.
@@ -143,10 +148,11 @@ pub(crate) async fn layout_action(
         }
     })
     .await
-    .context("Display layout request timed out; unconfirmed changes will revert")??;
+    .context("Display layout request timed out; unconfirmed changes will revert")
+    .map_err(unconfirmed)??;
     let mut state = store.read(|s| s.display_policy.clone()).await;
     state.layout = document;
-    state.outputs = backend.outputs().await?;
+    state.outputs = backend.outputs().await.map_err(unconfirmed)?;
     state.configured_outputs = state
         .layout
         .saved
@@ -171,6 +177,7 @@ pub(crate) async fn profile_action(
     store: &StateStore,
 ) -> Result<DisplayPolicyState> {
     ensure_enabled()?;
+    profiles::request_is_right(&request)?;
     let _guard = POLICY_WRITE.lock().await;
     store.display_changed.notify_one();
     let backend = HyprlandClient::default();
@@ -179,10 +186,11 @@ pub(crate) async fn profile_action(
         layout::profile_action(&backend, request, store),
     )
     .await
-    .context("Display profile request timed out; refresh before retrying")??;
+    .context("Display profile request timed out; refresh before retrying")
+    .map_err(unconfirmed)??;
     let mut state = store.read(|s| s.display_policy.clone()).await;
     state.layout = document;
-    state.outputs = backend.outputs().await?;
+    state.outputs = backend.outputs().await.map_err(unconfirmed)?;
     bind_profiles(&mut state);
     state.configured_outputs = state
         .layout
@@ -197,19 +205,22 @@ pub(crate) async fn profile_action(
 }
 
 async fn ensure_docking_settled(store: &StateStore) -> Result<()> {
-    ensure!(
+    need!(
         store
             .read(|s| s.display_policy.docking_state != DockingState::Applying)
             .await,
+        NotChanged::Settling,
         "Wait for the docking change to finish before changing display settings"
     );
     Ok(())
 }
 
 pub(crate) fn ensure_enabled() -> Result<()> {
-    if !enabled() {
-        bail!("Enable programs.shelllist.displays.enable to manage displays")
-    }
+    need!(
+        enabled(),
+        NotChanged::NotManaged,
+        "Enable programs.shelllist.displays.enable to manage displays"
+    );
     Ok(())
 }
 
@@ -230,16 +241,21 @@ impl Backend for HyprlandClient {
         let active: bool = session.get_property("Active").await?;
         let remote: bool = session.get_property("Remote").await?;
         let kind: String = session.get_property("Type").await?;
-        if !active || remote || kind != "wayland" {
-            bail!("display control is waiting for the active local Wayland session");
-        }
+        need!(
+            active && !remote && kind == "wayland",
+            NotChanged::NotActive,
+            "display control is waiting for the active local Wayland session"
+        );
         Ok(())
     }
     async fn outputs(&self) -> Result<Vec<Output>> {
-        observed_outputs(&self.request("j/monitors all").await?)
+        let seen = self.request("j/monitors all").await;
+        seen.and_then(|json| observed_outputs(&json))
+            .map_err(not_seen)
     }
     async fn configure(&self, setting: &layout::Setting) -> Result<()> {
-        self.execute(&setting.command()?).await
+        let done = self.execute(&setting.command()?).await;
+        done.map_err(not_ordered)
     }
     async fn apply(&self, output: &Output, disable: bool) -> Result<()> {
         if !disable
@@ -292,9 +308,10 @@ async fn ensure_no_legacy_owner() -> Result<()> {
     .await?;
     let active: String = unit.get_property("ActiveState").await?;
     if !matches!(active.as_str(), "inactive" | "failed") {
-        bail!(
-            "hypr-monitor-auto.service still owns display policy; remove the old service before enabling daemon control"
-        );
+        return Err(no(
+            NotChanged::NotManaged,
+            "hypr-monitor-auto.service still owns display policy; remove the old service before enabling daemon control",
+        ));
     }
     Ok(())
 }

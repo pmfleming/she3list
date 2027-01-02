@@ -41,11 +41,7 @@ codes! {
     MediaOperationFailed = "media-operation-failed",
     AudioOperationFailed = "audio-operation-failed",
     BrightnessOperationFailed = "brightness-operation-failed",
-    /// Of `displayLayout.*` and `displayProfiles.set`, also when the parameters are wrong.
-    DisplayLayoutFailed = "display-layout-failed",
-    /// Of `displayFocus.*`, also when the parameters are wrong.
-    DisplayFocusFailed = "display-focus-failed",
-    DisplayPolicyFailed = "display-policy-failed",
+
     /// It may have been done or not. Read the state before trying again.
     OutcomeUnknown = "outcome-unknown",
 }

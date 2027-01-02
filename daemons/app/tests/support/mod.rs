@@ -29,6 +29,7 @@ pub const DEADLINE: Duration = Duration::from_secs(20);
 /// While other builds fill the disk, a new database can take ten seconds.
 const OPENING: Duration = Duration::from_secs(60);
 
+pub mod lender;
 #[path = "../../../../framework/crates/shelllist-daemon-tokio/tests/support/peer.rs"]
 pub mod peer;
 pub mod private_bus;
@@ -50,7 +51,7 @@ impl Session {
     }
 
     /// The daemon writes its launches down, as it does on a desktop with temporary
-    /// workspaces. Nobody is there to make one.
+    /// workspaces. Nobody is there to lend one, until there is a [`lender::Lender`].
     pub async fn start_recording_launches() -> Result<Self> {
         Self::start_with(true, 2, true).await
     }

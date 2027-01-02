@@ -4,10 +4,9 @@ The messages of the five session daemons of `daemons/bar`, as types. Each has a 
 own, and they are built and changed together. So this is one crate with a module for each
 daemon, and what they share is beside the modules.
 
-`power-daemon`, `activity-daemon` and `notification-daemon` are on the binary socket, as
-[`app`](../app) is: their modules have one table for each subject, and nothing of them is JSON.
-The other two still share one protocol, `bar-api` version 2, one list of methods and one kind of
-event, and move one after the other.
+Four of them are on the binary socket, as [`app`](../app) is: their modules have one table for each
+subject, and nothing of them is JSON. `bar-daemon` itself still speaks `bar-api` version 2, with
+one list of methods and one kind of event, and moves last.
 
 The general pattern is in [`../README.md`](../README.md). This file has what is
 particular to `bar`: the plan, how far it is, and what does not fit.
@@ -29,15 +28,15 @@ had before the row moved.
 | 5 | Battery | `power-daemon` | `power.snapshot`, `battery.*` (11) | `battery.changed`, `battery.operation` | | binary socket |
 | 6 | Power profile | `power-daemon` | `powerProfile.*` (4) | `power-profile.changed` | | binary socket |
 | 7 | Sleep | `power-daemon` | `powerSleep.*` (8) | `power-sleep.changed`, `sleep-policy.changed` | | binary socket |
-| 8 | Displays | `compositor-daemon` | `displayPolicy.set`, `displayFocus.*` (2), `displayLayout.*` (3), `displayProfiles.set` | `display-policy.changed` | outer types yes; outputs, layouts and focus values are JSON of the compositor | done |
+| 8 | Displays | `compositor-daemon` | `compositor.snapshot`, `displayPolicy.set`, `displayFocus.*` (2), `displayLayout.*` (3), `displayProfiles.set` | `display-policy.changed` | outer types yes; outputs, layouts and focus values are JSON of the compositor | binary socket |
 | 9 | Notifications | `notification-daemon` | `notifications.*` (21) | `notifications.changed`, `notifications.active.changed` | | binary socket |
-| 10 | Workspaces | `compositor-daemon` | `workspace.*` (8) | `workspaces.changed`, `workarea.changed`, `compositor.changed` | yes; requests are in `shelllist-daemon-core` | planned |
+| 10 | Workspaces | `compositor-daemon` | `workspace.*` (8) | `workspaces.changed`, `workarea.changed`, `compositor.changed` | yes; requests are in `shelllist-daemon-core` | binary socket |
 | 11 | Theme | `bar-daemon` | `theme.*` (2) | `theme.changed` | yes | done |
 | 12 | Search | `bar-daemon` | `search.*` (3) | | requests yes, replies with `json!` | planned |
 | 13 | Updates | `bar-daemon` | `updates.refresh`; 8 more that it only passes on | `updates.changed` | state in `shelllist-update-status` | planned |
 
-83 methods and 15 streams are done: all that the panels Media, Time and weather and Displays
-read or call, and all that the daemons say about audio, battery, calendar and
+All but the last two rows are done: all that the panels Media, Time and weather and Displays
+read or call, and all that the daemons say about audio, battery, calendar, workspaces and
 notifications. What a panel needs and no daemon says yet is not in this plan; it would be a
 new message.
 
@@ -47,11 +46,6 @@ A method or stream without a type still works as before; `methods()` and `State:
 do not have it. `LATER_STREAMS` in `tests/messages.rs` names the streams that are left, and
 a test in `protocol.rs` of the daemon the methods. In this order:
 
-**10. Workspaces**, for the bar itself. The parameters are in `workspace_wire` of
-`shelllist-daemon-core`, because `app-daemon` sends them too. That is
-the last JSON that it sends to another daemon. Move them here and let `app-daemon` depend on
-this crate.
-`WorkspaceState.lifecycle` (`workspace::View`) is made by the code that has the lock.
 
 **13. Updates.** `updates.changed` and `updates.refresh` belong to `bar-daemon`. The other
 eight methods are passed on, unread, to the update daemon, which has the same protocol
@@ -78,14 +72,15 @@ answers with the types from here. What is in them is made up.
 |---|---|---|
 | `status` | `bar-daemon` | `media`, `audio`, `brightness`, `osd_hardware`, `theme` |
 | `activity` | `activity-daemon` | `location`, `weather`, `sky`, `calendar`, `agenda` |
-| `displays` | `compositor-daemon` | `output`, `layout`, `profiles`, `focus` |
+| `compositor` | `compositor-daemon` | `workspaces`, `displays` with `output`, `layout`, `profiles` and `focus` |
 | `notifications` | `notification-daemon` | `active`, `history`, `center`, `settings` |
 | `power` | `power-daemon` | `battery`, `operations`, `profile`, `sleep` |
-| `published` | the three on the binary socket | the number of a state, and which start of the daemon it belongs to |
-| `snapshot`, `events`, `stream`, `publication`, `replies`, `component` | the other two | what they share |
+| `published` | the four on the binary socket | the number of a state, and which start of the daemon it belongs to |
+| `snapshot`, `events`, `stream`, `publication`, `replies`, `component` | `bar-daemon` | its envelopes |
 
 A module has one `declare_api!` for what one part of its daemon answers, so `power` and
-`notifications` have five and `activity` four.
+`notifications` have five, `activity` four and `compositor` three. The words of a launch that
+`app-daemon` also keeps, such as `Lease`, are in `workspace_wire` of `shelllist-daemon-core`.
 In the daemon, the part implements `Handler`, `api.rs` finds it with `Route` and sends the call
 there with `answer!`, and the codes and texts of refusals are in `protocol.rs` and `protocol/`.
 
@@ -95,7 +90,7 @@ codes in `replies.rs`; the module in `modules!`; an answer of each method in `an
 family goes out of `LATER` in the tests of `protocol.rs`, the entry there becomes `method_entry("…")`, and a new table gets a line in `Route::find` of `api.rs`.
 A test asks each daemon who serves every method of its tables. It also sends those that refuse
 wrong parameters before they do anything. The others it does not send, because most of them would
-act, such as `displayFocus.reset`.
+act.
 
 ## The other small crates of `bar`
 
@@ -111,22 +106,16 @@ act, such as `displayFocus.reset`.
   not follow from the types: examples that lack fields, results with a sentence in them.
   So most methods have `registry:` in `declare_api!`. Remove it when the contract may
   change; what the macro makes is better.
-* **The code of wrong parameters differs by family.** `displayLayout.*`,
-  `displayProfiles.*` and `displayFocus.*` have a code of their own for everything; the
-  others answer `validation-error`. See `protocol::refuse` in the daemon.
+
 * **States beside replies.** When a reply has a field called like a stream, the daemon adds
   `snapshot` with the published state. `replies::read_snapshot` reads it.
 * **The policy of the theme** in the contract has the domain `power-profile`, and the daemon
   does not enforce it. Kept in the entry, not in `method_policy`.
 * **`MediaPlayer::owner`** is the bus name of the player, needed inside the daemon and never
   sent (`#[serde(skip)]`). A caller always sees it empty.
-* **A state that is not kept as it is sent.** An output of a display has seven fields that only
-  a caller needs. So `DisplayPolicyState` has a parameter: the daemon keeps it with
-  `output::Observed`, which is also what it reads from Hyprland, and `published` makes the
-  `output::Output` from it. A reply with the wrong one does not compile.
-* **Parameters from a form.** `displayLayout.preview` takes numbers as text, and what the
-  daemon said about the display before. `displays/draft.rs` reads that; what a caller
-  writes with `Preview` is plain.
+* **A state that is not kept as it is sent.** The daemon keeps a display as Hyprland describes it,
+  and makes `output::Output` from that. So `DisplayPolicyState` has a parameter, and an answer
+  with the wrong one does not compile.
 * **Types that are closed.** The sleep policy, and layouts and profiles of displays, are also
   files with `deny_unknown_fields`. They cannot get a field without a new version. A theme can
   only get colours.

@@ -1,20 +1,19 @@
 # bar-daemon
 
 The session service is split into independently restartable processes. Each has a socket of
-its own and accepts only its own methods and streams. `power-daemon`, `activity-daemon` and
-`notification-daemon` are on the binary socket ([below](#the-sockets)). The other two still speak
-bar-api version 2, lines of JSON, with the existing object path and interface; there
-`bar.snapshot {}` returns that owner's state.
+its own and accepts only its own methods and streams. All but one are on the binary socket
+([below](#the-sockets)). `bar-daemon` still speaks bar-api version 2, lines of JSON, with the
+existing object path and interface; there `bar.snapshot {}` returns its state.
 
 | Executable / user service | Responsibilities | Session bus name |
 | --- | --- | --- |
 | `bar-daemon` | Media, audio, brightness, hardware OSD, theme, updates, search | `org.laufan.BarStatusDaemon` |
 | `notification-daemon` | Notification server, history, privacy and toast routing | `org.freedesktop.Notifications`, for all programs |
 | `power-daemon` | Battery, profiles, sleep, lid and critical-battery policy | none |
-| `compositor-daemon` | Workspace lifecycle, display policy, geometry and preferences | `org.laufan.BarCompositorDaemon` |
+| `compositor-daemon` | Workspace lifecycle, display policy, geometry and preferences | none |
 | `activity-daemon` | Agenda, locations, weather, clocks and timezone | none of its own |
 
-Each executable supports `daemon`, and those with lines of JSON also `client`. Each owns a
+Each executable supports `daemon`, and `bar-daemon` also `client`. Each owns a
 correspondingly named socket in `XDG_RUNTIME_DIR`. Shelllist connects directly to each owner. Enabling
 `services.bar-daemon.enable` installs and starts all five services under the
 configured session target, with separate failure/restart lifetimes. A service
@@ -155,11 +154,11 @@ JSONL example:
 
 ```json
 {"op":"call","id":"snapshot","method":"bar.snapshot","params":{}}
-{"op":"subscribe","id":"subscribe","streams":["workspaces.changed","media.changed"]}
+{"op":"subscribe","id":"subscribe","streams":["audio.changed","media.changed"]}
 {"op":"call","id":"media","method":"media.operation","params":{"operation":"play-pause"}}
 {"op":"call","id":"media-cycle","method":"media.operation","params":{"operation":"cycle"}}
 {"op":"call","id":"media-rewind","method":"media.operation","params":{"operation":"seek","offset_seconds":-30}}
-{"op":"call","id":"focus","method":"workspace.focus","params":{"workspace_id":2,"on_current_monitor":true}}
+
 {"op":"shutdown","id":"shutdown"}
 ```
 
@@ -193,16 +192,17 @@ selecting it and restarting. See [the recovery runbook and isolated checks](test
 
 ## The sockets
 
-`power-daemon`, `activity-daemon` and `notification-daemon` listen on a socket of their name in
-`$XDG_RUNTIME_DIR`, such as `power-daemon.sock`, and speak the frames of the framework, see
+`power-daemon`, `activity-daemon`, `notification-daemon` and `compositor-daemon` listen on a socket
+of their name in `$XDG_RUNTIME_DIR`, such as `power-daemon.sock`, and speak the frames of the
+framework, see
 [how both sides behave](../../framework/contracts/socket-connection.md). The folder and the socket
 must be private (`0700`), and a caller must have the same user id. If it cannot listen, the daemon
 ends. A second daemon ends too, before it has touched anything. Both ends are the same build, and
 another one is turned away at the opening. The daemon does not start by being called: the target of
 the session starts it.
 
-`power.snapshot`, `activity.snapshot` and `notifications.snapshot` have the state of all streams of
-their daemon, read at one moment. Every state has a `publication`, an `epoch` and a `revision`: a
+`power.snapshot`, `activity.snapshot`, `notifications.snapshot` and `compositor.snapshot` have the
+state of all streams of their daemon, read at one moment. Every state has a `publication`, an `epoch` and a `revision`: a
 higher revision of the same epoch is newer, and another epoch is another start of the daemon. A
 watch begins with the whole state. Of the battery and of sleep every step is told, and a caller that
 is too slow hears how many it has missed; of the others it gets the newest.
@@ -216,9 +216,17 @@ its caller goes away, and the daemon waits for it before it ends. When nobody ca
 made, the answer is `Unconfirmed`. Then ask `agenda.receipt` with the name of the change, or
 `location.status`; of the notifications, read the state or the history again.
 
+It is the same for the workspaces and the displays. Ask `workspace.operation.get` with the name of a
+launch or of a close, and read the state of the displays again. A workspace that was lent stays so
+until `workspace.lease.release`, also when its caller goes away. A layout that is being tried goes
+back by itself when nobody keeps it in time, also after a crash. The work areas are only looked for
+while somebody watches `workarea.changed`. `compositor-daemon` belongs to one session of the
+compositor: when that is gone, the daemon ends with an error, and the next one is for the next
+session.
+
 ## Direct Unix JSONL ingress
 
-What follows is about the two daemons that are not on the binary socket yet.
+What follows is about `bar-daemon`, which is not on the binary socket yet.
 
 The shared listener serves `$XDG_RUNTIME_DIR/bar-daemon.sock`. Runtime directory
 and socket must be private `0700`, canonical and owned by this UID; the framework
@@ -229,7 +237,7 @@ state monitors. Event destinations are transport-neutral and each subscription
 retains its existing independent domain workers and bounded/coalesced sources.
 
 Ownership follows socket lifetime, never a frontend-supplied string. Subscription
-loss releases work-area demand and forwarders only for that owner. D-Bus ownership uses the
+loss releases the demand for the hardware state and forwarders only for that owner. D-Bus ownership uses the
 shared connection monitor.
 
 Shelllist independently selects this listener with `SHELLLIST_BAR_SOCKET=1`.
@@ -242,7 +250,7 @@ installed-session and OS-process-crash acceptance remain open.
 
 Private producer tests exercise actual Unix/D-Bus dispatch and validation parity,
 mixed subscriptions, unrelated audio bursts, foreign cancellation and independent
-work-area lifetime cleanup. These are not tests of the full desktop.
+cleanup of what is only observed on demand. These are not tests of the full desktop.
 
 ## Atomic state publications
 

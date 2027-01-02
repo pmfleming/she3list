@@ -1,6 +1,6 @@
-//! Whether a layout from a form is possible. Reading it is `bar_api::displays::layout::Preview`.
-use super::{Layout, Setting, mode};
-use anyhow::{Context, Result, ensure};
+//! Whether the displays of a layout stand beside each other.
+use super::{Layout, NotChanged, Problem, Setting, mode, need};
+use anyhow::{Context, Result};
 
 fn rect(setting: &Setting) -> Result<(i64, i64, i64, i64)> {
     let (w, h, _) = mode(&setting.mode).context("Invalid display mode")?;
@@ -35,8 +35,9 @@ pub(super) fn validate_arrangement(next: &Layout, previous: &Layout) -> Result<(
                         .find(|old| old.name == current.name)
                         .is_some_and(|old| rect(old).ok() == rect(current).ok())
                 };
-                ensure!(
+                need!(
                     unchanged(a) && unchanged(b),
+                    NotChanged::Impossible(Problem::Overlap),
                     "{} overlaps {} · arrange displays before previewing",
                     a.name,
                     b.name
@@ -50,37 +51,71 @@ pub(super) fn validate_arrangement(next: &Layout, previous: &Layout) -> Result<(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use bar_api::displays::layout::Preview;
-    use serde_json::{Value, json};
+    use crate::display_policy::refusal::settings_are_right;
+    use bar_api::compositor::displays::layout::{Alignment, Relative, Side};
+    use shelllist_daemon_core::socket::Refused;
 
-    fn setting(value: Value) -> serde_json::Result<Setting> {
-        let preview = json!({"baseline": "", "outputs": [value]});
-        serde_json::from_value(preview).map(|mut it: Preview| it.outputs.remove(0))
+    fn setting() -> Setting {
+        Setting {
+            name: "eDP-1".into(),
+            mode: "1920x1080@60".into(),
+            x: 0,
+            y: 0,
+            scale: 1.0,
+            transform: 0,
+            enabled: true,
+            mirror_of: String::new(),
+            identity: None,
+            relative: None,
+            match_connector: false,
+            advanced: Default::default(),
+        }
     }
 
     #[test]
-    fn raw_drafts_preserve_numbers_and_reject_truncation_or_unknown_fields() {
-        let base = json!({"name":"eDP-1","mode":"1920x1080@60","x":"-12","y":0,"scale":"1.25","transform":0,"enabled":true,"modes":[{"id":"untrusted"}],"width":999});
-        let parsed = setting(base.clone()).unwrap();
-        assert_eq!(parsed.x, -12);
-        assert_eq!(parsed.scale, 1.25);
-        for (key, value) in [
-            ("x", json!("")),
-            ("x", json!(1.5)),
-            ("x", json!(32769)),
-            ("scale", json!("Infinity")),
-            ("enabled", json!(1)),
-            ("mirror_of", json!(null)),
-            ("unexpected", json!(true)),
-        ] {
-            let mut bad = base.clone();
-            bad[key] = value;
-            assert!(setting(bad).is_err());
+    fn a_setting_that_no_display_can_have_is_refused_by_its_field() {
+        let refused = |change: &dyn Fn(&mut Setting)| {
+            let mut setting = setting();
+            change(&mut setting);
+            let error = settings_are_right(&[setting]).unwrap_err();
+            match crate::activity::refusal::refused::<NotChanged>(error) {
+                Refused::Invalid { field, .. } => format!("{field:?}"),
+                other => panic!("{other:?}"),
+            }
+        };
+        assert!(settings_are_right(&[setting()]).is_ok());
+        assert!(settings_are_right(&[]).is_err());
+        assert!(settings_are_right(&vec![setting(); 17]).is_err());
+        assert_eq!(refused(&|it| it.name = "VGA".into()), "outputs.name");
+        assert_eq!(refused(&|it| it.mode = "1920x1080".into()), "outputs.mode");
+        assert_eq!(refused(&|it| it.x = 32_769), "outputs.x");
+        assert_eq!(refused(&|it| it.y = i32::MIN), "outputs.y");
+        for scale in [0.0, 4.1, f64::NAN, f64::INFINITY] {
+            assert_eq!(refused(&|it| it.scale = scale), "outputs.scale");
         }
+        assert_eq!(refused(&|it| it.transform = 8), "outputs.transform");
+        assert_eq!(
+            refused(&|it| it.mirror_of = "x\" }".into()),
+            "outputs.mirror_of"
+        );
+        let far = Relative {
+            reference: "DP-1".into(),
+            side: Side::Left,
+            alignment: Alignment::Start,
+            gap: 4_097,
+        };
+        assert_eq!(
+            refused(&|it| it.relative = Some(far.clone())),
+            "outputs.relative.gap"
+        );
+        assert_eq!(
+            refused(&|it| it.advanced.bit_depth = Some(9)),
+            "outputs.advanced"
+        );
     }
     #[test]
     fn only_unchanged_observed_overlaps_are_permitted() {
-        let a = setting(json!({"name":"eDP-1","mode":"1920x1080@60","x":0,"y":0,"scale":1,"transform":0,"enabled":true})).unwrap();
+        let a = setting();
         let mut b = a.clone();
         b.name = "DP-1".into();
         let old = Layout {

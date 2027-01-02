@@ -38,14 +38,14 @@ immediately and display the acknowledged value until the request completes.
 
 ## Protocol and persistence
 
-The existing `display-policy.changed` stream and `display_policy` snapshot gain
-`focus: {available, values, saved, error}`. `values` is observed state; `saved` is
-only the subset explicitly overridden by the user. Monitor outputs additionally
-expose `focused`. Focus telemetry does not invalidate a pending geometry draft.
+`focus` in the state of the displays has `available`, `values`, `saved` and `error`. `values` is
+observed state; `saved` is only the subset explicitly overridden by the user. Every display says
+whether it is `focused`. Focus telemetry does not invalidate a pending geometry draft.
 
-- `displayFocus.set {"values": {"misc:mouse_move_focuses_monitor": false}}`
-  patches one or more allowlisted values. It is not an arbitrary config/IPC API.
-- `displayFocus.reset {}` restores the values captured before each setting's
+- `displayFocus.set` patches one or more allowlisted values, such as
+  `misc:mouse_move_focuses_monitor` with `Switch(false)`. A switch, a whole number and a fraction
+  are three kinds, and a value has the kind of its setting. It is not an arbitrary config/IPC API.
+- `displayFocus.reset` restores the values captured before each setting's
   **first** edit and removes all Shelllist focus overrides. It does not guess
   factory defaults or reload the compositor configuration.
 

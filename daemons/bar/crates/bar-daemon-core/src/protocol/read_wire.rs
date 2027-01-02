@@ -101,17 +101,10 @@ pub(crate) fn project(stream: &Stream, snapshot: &BarSnapshot) -> Value {
             }
         };
     }
-    if stream.name == stream::DISPLAY_POLICY {
-        return bar_api::publication::project(
-            &crate::display_policy::published(snapshot.display_policy.clone()),
-            publication(stream, snapshot).as_ref(),
-        );
-    }
+
     states! {
         THEME => theme,
-        WORKSPACES => workspaces,
-        WORKAREA => workarea,
-        COMPOSITOR => compositor,
+
         MEDIA => media,
         AUDIO => audio,
         BRIGHTNESS => brightness,
@@ -172,8 +165,6 @@ mod tests {
             }
         }
         assert_eq!(initial.theme, crate::theme::ThemeRoles::default());
-        // The store counts these itself.
-        assert_eq!((now.workarea.revision, now.compositor.revision), (1, 1));
     }
 
     #[test]

@@ -87,7 +87,7 @@ impl Component {
 
     pub fn owns_method(self, name: &str) -> bool {
         match name {
-            "bar.snapshot" => matches!(self, Self::Bar | Self::Compositor),
+            "bar.snapshot" => self == Self::Bar,
             _ => Self::method_owner(name) == self,
         }
     }
@@ -113,9 +113,7 @@ macro_rules! targets {
     };
 }
 
-// A connection to one of them takes its own methods and no others. The others
-// speak no lines any more, and have their type beside their messages.
+// The others speak no lines any more, and have their type beside their messages.
 targets! {
     BarDaemon is Bar;
-    CompositorDaemon is Compositor;
 }

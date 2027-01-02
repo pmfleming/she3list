@@ -1,6 +1,16 @@
 //! Real Qt replacement windows on an isolated compositor and session bus.
 use anyhow::{Context, Result, ensure};
-use serde_json::{Value, json};
+use bar_api::{
+    CompositorDaemon,
+    compositor::{
+        Snapshot,
+        workspaces::{
+            Command as Order, Create, CreateWorkspace, Done, Item, Place, Placement, Purpose,
+            ReadContext, ReleaseLease, Run, Step, Which, WindowIdentity,
+        },
+    },
+};
+use shelllist_daemon_core::api::Daemon as _;
 use shelllist_hyprland::{Client, workspace};
 use std::{
     fs,
@@ -9,6 +19,11 @@ use std::{
     process::{Child, Command},
     time::Duration,
 };
+
+#[path = "../../../framework/crates/shelllist-daemon-tokio/tests/support/peer.rs"]
+#[expect(dead_code, reason = "nothing is watched here")]
+mod peer;
+type Peer = peer::Peer<CompositorDaemon>;
 
 struct Process(Child);
 impl Drop for Process {
@@ -66,22 +81,37 @@ fn spawn(
     ))
 }
 
-async fn call(bus: &zbus::Connection, method: &str, params: Value) -> Result<Value> {
-    let proxy = zbus::Proxy::new(
-        bus,
-        "org.laufan.BarCompositorDaemon",
-        "/org/laufan/BarDaemon",
-        "org.laufan.BarDaemon2",
-    )
-    .await?;
-    let reply: String = tokio::time::timeout(
-        Duration::from_secs(10),
-        proxy.call("Call", &(method, params.to_string())),
-    )
-    .await??;
-    let value: Value = serde_json::from_str(&reply)?;
-    ensure!(value["ok"] == true, "{method}: {value}");
-    Ok(value["data"].clone())
+fn no<E: std::fmt::Debug>(refused: E) -> anyhow::Error {
+    anyhow::anyhow!("refused: {refused:?}")
+}
+
+async fn order(daemon: &mut Peer, step: Step, key: Option<&str>) -> Result<Done> {
+    let order = Order {
+        step,
+        monitor: None,
+        request_id: key.map(Into::into),
+    };
+    daemon.call::<Run>(&order).await?.map_err(no)
+}
+
+async fn make(daemon: &mut Peer, key: &str) -> Result<i64> {
+    let done = order(daemon, Step::Create, Some(key)).await?;
+    let Done::Created(made) = done else {
+        anyhow::bail!("{done:?}");
+    };
+    Ok(made.lease.workspace_id)
+}
+
+/// What the bars show, one for each display.
+async fn strips(daemon: &mut Peer) -> Result<Vec<Vec<Item>>> {
+    let state = daemon.call::<Snapshot>(&()).await?.map_err(no)?;
+    Ok(state
+        .workspaces
+        .state
+        .strip
+        .monitors
+        .into_values()
+        .collect())
 }
 
 async fn window(client: &Client, pid: u32, workspace: Option<i64>) -> Result<workspace::Window> {
@@ -101,26 +131,11 @@ async fn window(client: &Client, pid: u32, workspace: Option<i64>) -> Result<wor
     anyhow::bail!("Qt window did not appear on {workspace:?}")
 }
 
-async fn workspace_icon(bus: &zbus::Connection, id: i64, expected: &str) -> Result<()> {
+async fn workspace_icon(daemon: &mut Peer, id: i64, expected: &str) -> Result<()> {
     for _ in 0..80 {
-        let state = call(
-            bus,
-            "bar.snapshot",
-            json!({"streams":["workspaces.changed"]}),
-        )
-        .await?;
-        if state["snapshot"]["workspaces"]["lifecycle"]["monitors"]
-            .as_object()
-            .is_some_and(|monitors| {
-                monitors.values().any(|items| {
-                    items.as_array().is_some_and(|items| {
-                        items
-                            .iter()
-                            .any(|item| item["id"] == id && item["icon"] == expected)
-                    })
-                })
-            })
-        {
+        let strips = strips(daemon).await?;
+        let mut items = strips.iter().flatten();
+        if items.any(|item| item.id == id && item.icon == expected) {
             return Ok(());
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
@@ -128,28 +143,11 @@ async fn workspace_icon(bus: &zbus::Connection, id: i64, expected: &str) -> Resu
     anyhow::bail!("workspace {id} did not adopt icon {expected}")
 }
 
-async fn workspace_order(bus: &zbus::Connection, expected: &[i64]) -> Result<()> {
+async fn workspace_order(daemon: &mut Peer, expected: &[i64]) -> Result<()> {
     for _ in 0..100 {
-        let state = call(
-            bus,
-            "bar.snapshot",
-            json!({"streams":["workspaces.changed"]}),
-        )
-        .await?;
-        if state["snapshot"]["workspaces"]["lifecycle"]["monitors"]
-            .as_object()
-            .is_some_and(|monitors| {
-                monitors.values().any(|items| {
-                    items.as_array().is_some_and(|items| {
-                        items
-                            .iter()
-                            .filter_map(|item| item["id"].as_i64())
-                            .collect::<Vec<_>>()
-                            == expected
-                    })
-                })
-            })
-        {
+        let strips = strips(daemon).await?;
+        let mut orders = strips.iter().map(|it| it.iter().map(|item| item.id));
+        if orders.any(|it| it.eq(expected.iter().copied())) {
             return Ok(());
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
@@ -254,9 +252,6 @@ async fn qt_login_replacement_retains_workspace_and_respects_cancellation() -> R
         }
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
-    let bus = zbus::connection::Builder::address(address.as_str())
-        .build()
-        .await?;
     let qml = PathBuf::from(std::env::var("WORKSPACE_TEST_QML")?);
     let imports = qml.parent().unwrap().parent().unwrap().join("lib/qt-6/qml");
     let qml = qt_runner(&root, &qml)?;
@@ -313,34 +308,34 @@ async fn qt_login_replacement_retains_workspace_and_respects_cancellation() -> R
             ),
         )?;
     }
-    let _bar = spawn(
+    let _daemon = spawn(
         Path::new(env!("CARGO_BIN_EXE_compositor-daemon")),
         &["daemon"],
         &root,
         &display,
         &signature,
-        "bar.log",
+        "compositor-daemon.log",
     )?;
+    let socket = root.join(format!("{}.sock", CompositorDaemon::SOCKET));
+    let mut answering = None;
     for _ in 0..150 {
-        if call(&bus, "workspace.context", json!({})).await.is_ok() {
+        if let Ok(mut peer) = Peer::open(CompositorDaemon, &socket).await
+            && peer.call::<ReadContext>(&None).await?.is_ok()
+        {
+            answering = Some(peer);
             break;
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
+    let mut daemon = answering.context("the daemon does not answer")?;
     workspace::execute(
         &client,
         &workspace::focus_window(&first.address, first.pid, first.workspace.id.unwrap())?,
     )
     .await?;
-    for command in ["focus", "move"] {
+    for step in [Step::Focus(Which::Id(6)), Step::Move(Which::Id(6))] {
         ensure!(
-            call(
-                &bus,
-                "workspace.command",
-                json!({"command":command,"workspace_id":6})
-            )
-            .await
-            .is_err(),
+            order(&mut daemon, step, None).await.is_err(),
             "absent destination accepted"
         );
         ensure!(
@@ -353,45 +348,22 @@ async fn qt_login_replacement_retains_workspace_and_respects_cancellation() -> R
         );
         window(&client, qt.0.id(), first.workspace.id).await?;
     }
-    call(
-        &bus,
-        "workspace.command",
-        json!({"command":"focus","workspace_id":5}),
-    )
-    .await?;
-    let manual = call(
-        &bus,
-        "workspace.command",
-        json!({"command":"create","request_id":"numeric-manual"}),
-    )
-    .await?;
-    let destination = manual["workspace_operation"]["lease"]["workspace_id"]
-        .as_i64()
-        .unwrap();
+    order(&mut daemon, Step::Focus(Which::Id(5)), None).await?;
+    let destination = make(&mut daemon, "numeric-manual").await?;
     ensure!(
         destination == 6,
         "rejected shortcuts consumed an allocation"
     );
-    call(
-        &bus,
-        "workspace.command",
-        json!({"command":"focus","workspace_id":first.workspace.id.unwrap()}),
+    order(
+        &mut daemon,
+        Step::Focus(Which::Id(first.workspace.id.unwrap())),
+        None,
     )
     .await?;
-    call(
-        &bus,
-        "workspace.command",
-        json!({"command":"move","workspace_id":destination}),
-    )
-    .await?;
+    order(&mut daemon, Step::Move(Which::Id(destination)), None).await?;
     window(&client, qt.0.id(), Some(destination)).await?;
-    workspace_icon(&bus, destination, "fixture-first").await?;
-    call(
-        &bus,
-        "workspace.command",
-        json!({"command":"move","workspace_id":1}),
-    )
-    .await?;
+    workspace_icon(&mut daemon, destination, "fixture-first").await?;
+    order(&mut daemon, Step::Move(Which::Id(1)), None).await?;
     tokio::time::sleep(Duration::from_millis(200)).await;
     ensure!(
         !workspace::snapshot(&client)
@@ -402,24 +374,9 @@ async fn qt_login_replacement_retains_workspace_and_respects_cancellation() -> R
         "fixture did not release empty compositor workspace"
     );
     // Both commands can rematerialize a retained logical destination.
-    call(
-        &bus,
-        "workspace.command",
-        json!({"command":"focus","workspace_id":destination}),
-    )
-    .await?;
-    call(
-        &bus,
-        "workspace.command",
-        json!({"command":"focus","workspace_id":1}),
-    )
-    .await?;
-    call(
-        &bus,
-        "workspace.command",
-        json!({"command":"move","workspace_id":destination}),
-    )
-    .await?;
+    order(&mut daemon, Step::Focus(Which::Id(destination)), None).await?;
+    order(&mut daemon, Step::Focus(Which::Id(1)), None).await?;
+    order(&mut daemon, Step::Move(Which::Id(destination)), None).await?;
     window(&client, qt.0.id(), Some(destination)).await?;
     let snapshot = workspace::snapshot(&client).await?;
     ensure!(
@@ -441,53 +398,28 @@ async fn qt_login_replacement_retains_workspace_and_respects_cancellation() -> R
         &workspace::focus_window(&second.address, second.pid, 1)?,
     )
     .await?;
-    call(
-        &bus,
-        "workspace.command",
-        json!({"command":"move","workspace_id":destination}),
-    )
-    .await?;
+    order(&mut daemon, Step::Move(Which::Id(destination)), None).await?;
     window(&client, second.pid, Some(destination)).await?;
-    workspace_icon(&bus, destination, "fixture-first").await?;
-    call(
-        &bus,
-        "workspace.command",
-        json!({"command":"move","workspace_id":1}),
-    )
-    .await?;
+    workspace_icon(&mut daemon, destination, "fixture-first").await?;
+    order(&mut daemon, Step::Move(Which::Id(1)), None).await?;
     workspace::execute(
         &client,
         &workspace::focus_window(&first.address, first.pid, destination)?,
     )
     .await?;
-    call(
-        &bus,
-        "workspace.command",
-        json!({"command":"move","workspace_id":1}),
-    )
-    .await?;
+    order(&mut daemon, Step::Move(Which::Id(1)), None).await?;
     workspace::execute(
         &client,
         &workspace::focus_window(&second.address, second.pid, 1)?,
     )
     .await?;
-    call(
-        &bus,
-        "workspace.command",
-        json!({"command":"move","workspace_id":destination}),
-    )
-    .await?;
-    workspace_icon(&bus, destination, "fixture-second").await?;
-    workspace_icon(&bus, 1, "terminal").await?;
+    order(&mut daemon, Step::Move(Which::Id(destination)), None).await?;
+    workspace_icon(&mut daemon, destination, "fixture-second").await?;
+    workspace_icon(&mut daemon, 1, "terminal").await?;
     eprintln!(
         "Workspace icon scenarios passed: first occupant, stable while occupied, new icon after empty, fixed standard icon"
     );
-    call(
-        &bus,
-        "workspace.command",
-        json!({"command":"close","request_id":"numeric-close"}),
-    )
-    .await?;
+    order(&mut daemon, Step::Close, Some("numeric-close")).await?;
     drop(qt);
     drop(second_qt);
     eprintln!(
@@ -496,44 +428,27 @@ async fn qt_login_replacement_retains_workspace_and_respects_cancellation() -> R
 
     // Real Qt focus/move through gapped bar positions. Retire IDs 7 and 8,
     // retain empty 9, and select ID 10 as the seventh bar destination.
-    workspace_order(&bus, &[1, 2, 3, 4, 5]).await?;
+    workspace_order(&mut daemon, &[1, 2, 3, 4, 5]).await?;
     let mut destinations = Vec::new();
     for index in 0..4 {
-        let created = call(
-            &bus,
-            "workspace.command",
-            json!({
-                "command":"create","request_id":format!("position-create-{index}")
-            }),
-        )
-        .await?;
-        let id = created["workspace_operation"]["lease"]["workspace_id"]
-            .as_i64()
-            .unwrap();
+        let id = make(&mut daemon, &format!("position-create-{index}")).await?;
         destinations.push(id);
         if index < 2 {
-            call(
-                &bus,
-                "workspace.command",
-                json!({
-                    "command":"close","request_id":format!("position-close-{index}")
-                }),
+            order(
+                &mut daemon,
+                Step::Close,
+                Some(&format!("position-close-{index}")),
             )
             .await?;
-            workspace_order(&bus, &[1, 2, 3, 4, 5]).await?;
+            workspace_order(&mut daemon, &[1, 2, 3, 4, 5]).await?;
         }
     }
     ensure!(
         destinations == [7, 8, 9, 10],
         "unexpected positional fixture IDs"
     );
-    workspace_order(&bus, &[1, 2, 3, 4, 5, 9, 10]).await?;
-    call(
-        &bus,
-        "workspace.command",
-        json!({"command":"focus","workspace_id":1}),
-    )
-    .await?;
+    workspace_order(&mut daemon, &[1, 2, 3, 4, 5, 9, 10]).await?;
+    order(&mut daemon, Step::Focus(Which::Id(1)), None).await?;
     let position_control = root.join("position-command");
     fs::write(&position_control, "")?;
     let position_qt = spawn(
@@ -592,17 +507,13 @@ async fn qt_login_replacement_retains_workspace_and_respects_cancellation() -> R
             )
             .await?;
         }
-        let reply = call(
-            &bus,
-            "workspace.command",
-            json!({
-                "command":"move","workspace_position":position
-            }),
-        )
-        .await?;
+        let reply = order(&mut daemon, Step::Move(Which::Position(position)), None).await?;
         let expected = if position == 7 { 10 } else { 1 };
         ensure!(
-            reply["workspace_operation"]["workspace_id"] == expected,
+            reply
+                == Done::Moved {
+                    workspace_id: expected
+                },
             "wrong position destination"
         );
         window(&client, position_window.pid, Some(expected)).await?;
@@ -615,30 +526,15 @@ async fn qt_login_replacement_retains_workspace_and_respects_cancellation() -> R
             "positional move did not follow"
         );
     }
-    call(
-        &bus,
-        "workspace.command",
-        json!({"command":"focus","workspace_position":6}),
-    )
-    .await?;
-    call(
-        &bus,
-        "workspace.command",
-        json!({"command":"close","request_id":"position-close-retained"}),
-    )
-    .await?;
-    workspace_order(&bus, &[1, 2, 3, 4, 5, 10]).await?;
-    for command in ["focus", "move"] {
+    order(&mut daemon, Step::Focus(Which::Position(6)), None).await?;
+    order(&mut daemon, Step::Close, Some("position-close-retained")).await?;
+    workspace_order(&mut daemon, &[1, 2, 3, 4, 5, 10]).await?;
+    for step in [
+        Step::Focus(Which::Position(7)),
+        Step::Move(Which::Position(7)),
+    ] {
         ensure!(
-            call(
-                &bus,
-                "workspace.command",
-                json!({
-                    "command":command,"workspace_position":7
-                })
-            )
-            .await
-            .is_err(),
+            order(&mut daemon, step, None).await.is_err(),
             "missing position accepted"
         );
     }
@@ -647,27 +543,15 @@ async fn qt_login_replacement_retains_workspace_and_respects_cancellation() -> R
         &workspace::focus_window(&position_window.address, position_window.pid, 1)?,
     )
     .await?;
-    let moved = call(
-        &bus,
-        "workspace.command",
-        json!({
-            "command":"move","workspace_position":6
-        }),
-    )
-    .await?;
+    let moved = order(&mut daemon, Step::Move(Which::Position(6)), None).await?;
     ensure!(
-        moved["workspace_operation"]["workspace_id"] == 10,
+        moved == Done::Moved { workspace_id: 10 },
         "position did not shift after close"
     );
     window(&client, position_window.pid, Some(10)).await?;
-    call(
-        &bus,
-        "workspace.command",
-        json!({"command":"close","request_id":"position-close-final"}),
-    )
-    .await?;
+    order(&mut daemon, Step::Close, Some("position-close-final")).await?;
     drop(position_qt);
-    workspace_order(&bus, &[1, 2, 3, 4, 5]).await?;
+    workspace_order(&mut daemon, &[1, 2, 3, 4, 5]).await?;
     ensure!(
         !workspace::snapshot(&client)
             .await?
@@ -704,31 +588,33 @@ async fn qt_login_replacement_retains_workspace_and_respects_cancellation() -> R
             &format!("qt-{index}.log"),
         )?;
         let first = window(&client, qt.0.id(), None).await?;
-        let context =
-            call(&bus, "workspace.context", json!({})).await?["workspace_operation"]["context"]
-                .clone();
-        let reservation = call(
-            &bus,
-            "workspace.create",
-            json!({"request_id":format!("handoff-{index}"),"context":context,
-            "purpose":"launch","workspace_id":null,"origin":"Qt handoff","icon":"test"}),
-        )
-        .await?["workspace_operation"]
-            .clone();
-        let destination = reservation["lease"]["workspace_id"].as_i64().unwrap();
-        call(
-            &bus,
-            "workspace.placement.apply",
-            json!({"lease":reservation["lease"],"window":{"address":first.address,
-            "pid":first.pid,"workspace_id":first.workspace.id.unwrap()},"follow":true}),
-        )
-        .await?;
-        call(
-            &bus,
-            "workspace.lease.release",
-            reservation["lease"].clone(),
-        )
-        .await?;
+        let context = daemon
+            .call::<ReadContext>(&None)
+            .await?
+            .map_err(no)?
+            .context;
+        let request = Create {
+            request_id: format!("handoff-{index}"),
+            context,
+            purpose: Purpose::Launch,
+            workspace_id: None,
+            origin: "Qt handoff".into(),
+            icon: "test".into(),
+        };
+        let reserved = daemon.call::<CreateWorkspace>(&request).await?;
+        let lease = reserved.map_err(no)?.lease;
+        let destination = lease.workspace_id;
+        let placement = Placement {
+            lease: lease.clone(),
+            window: WindowIdentity {
+                address: first.address.clone(),
+                pid: first.pid,
+                workspace_id: first.workspace.id.unwrap(),
+            },
+            follow: true,
+        };
+        daemon.call::<Place>(&placement).await?.map_err(no)?;
+        daemon.call::<ReleaseLease>(&lease).await?.map_err(no)?;
         window(&client, qt.0.id(), Some(destination)).await?;
         // A user's login can take arbitrarily long; the grace starts at unmap.
         if mode == "stay" {
@@ -764,12 +650,7 @@ async fn qt_login_replacement_retains_workspace_and_respects_cancellation() -> R
         }
         ensure!(unmapped, "Qt fixture did not unmap its login window");
         if mode == "close" {
-            call(
-                &bus,
-                "workspace.command",
-                json!({"command":"close","request_id":format!("close-{index}")}),
-            )
-            .await?;
+            order(&mut daemon, Step::Close, Some(&format!("close-{index}"))).await?;
         }
         tokio::time::sleep(Duration::from_millis(gap + 300)).await;
         let expected = if matches!(mode, "stay" | "background") {
@@ -796,20 +677,10 @@ async fn qt_login_replacement_retains_workspace_and_respects_cancellation() -> R
         }
         fs::write(&control, "exit")?;
         tokio::time::sleep(Duration::from_millis(2500)).await;
-        let state = call(
-            &bus,
-            "bar.snapshot",
-            json!({"streams":["workspaces.changed"]}),
-        )
-        .await?;
-        let monitors = state["snapshot"]["workspaces"]["lifecycle"]["monitors"]
-            .as_object()
-            .context("workspace projection unavailable")?;
+        let strips = strips(&mut daemon).await?;
         ensure!(
-            !monitors.values().any(|items| items
-                .as_array()
-                .is_some_and(|items| items.iter().any(|item| item["id"] == destination))),
-            "workspace did not retire after Qt exited: {state}"
+            !strips.iter().flatten().any(|item| item.id == destination),
+            "workspace did not retire after Qt exited: {strips:?}"
         );
         drop(qt);
         eprintln!("Qt handoff scenario passed: {mode}, gap={gap}ms");

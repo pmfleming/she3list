@@ -92,7 +92,8 @@ async fn rejects_self_missing_disabled_and_chained_sources_before_mutation() {
             "chain" => proposed.outputs[2].mirror_of = "DP-1".into(),
             _ => unreachable!(),
         }
-        assert!(f.preview(proposed).await.is_err(), "{invalid}");
+        let refused = impossible(f.preview(proposed).await);
+        assert_eq!(refused, Problem::Mirror, "{invalid}");
         assert!(f.backend.calls.borrow().is_empty());
         assert!(f.document().await.trial.is_none());
     }

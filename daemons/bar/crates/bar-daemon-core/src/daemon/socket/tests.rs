@@ -35,7 +35,7 @@ async fn request(peer: &mut BufReader<UnixStream>, value: Value, events: &mut Ve
 async fn demand(state: &StateStore, expected: usize) {
     timeout(DEADLINE, async {
         loop {
-            if *state.work_area_demand().borrow() == expected {
+            if *state.osd_hardware_demand().borrow() == expected {
                 break;
             }
             tokio::task::yield_now().await;
@@ -225,14 +225,14 @@ async fn direct_dispatch_mixed_streams_and_connection_lifetimes_share_the_servic
     }
     let owned = request(
         &mut a,
-        json!({"id":"a-sub", "op":"subscribe", "streams":["audio.changed","workarea.changed"]}),
+        json!({"id":"a-sub", "op":"subscribe", "streams":["audio.changed","osd-hardware.changed"]}),
         &mut events,
     )
     .await;
     let foreign = owned["data"]["subscription"]["id"].as_str().unwrap();
     let other = request(
         &mut b,
-        json!({"id":"b-sub", "op":"subscribe", "streams":["brightness.changed","workarea.changed"]}),
+        json!({"id":"b-sub", "op":"subscribe", "streams":["brightness.changed","osd-hardware.changed"]}),
         &mut events,
     )
     .await;

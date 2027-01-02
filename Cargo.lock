@@ -333,6 +333,7 @@ dependencies = [
  "allocation-counter",
  "anyhow",
  "app-api",
+ "bar-api",
  "clap",
  "freedesktop-desktop-entry",
  "futures",

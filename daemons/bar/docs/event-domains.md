@@ -6,7 +6,8 @@ There is no shared all-domain event ring. `StateStore` keeps a source for each
 registered stream. Subscribers register only their requested sources, under the
 same snapshot lock used by commits, before receiving initial state. Duplicate
 stream names are deduplicated. Owner cancellation drops the forwarding JoinSet
-and all its domain receivers (including the work-area demand token).
+and all its domain receivers. A watch of the work areas holds the token of their demand, and lets
+go of it when it ends.
 
 * Battery, power-sleep and hardware OSD retain bounded 128-entry broadcasts:
   operation phases and hardware edges can matter. A lag signal names only that

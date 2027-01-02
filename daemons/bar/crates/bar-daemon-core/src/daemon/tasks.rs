@@ -20,7 +20,7 @@ use crate::{
     timezone, updates,
 };
 
-/// What an owner's monitors may consume; each owner takes only its share.
+/// What the monitors of `bar-daemon` need.
 pub(super) struct Inputs {
     pub(super) state: StateStore,
     pub(super) media: MediaService,
@@ -96,7 +96,6 @@ impl MonitorTasks {
             state,
             media,
             brightness,
-            ..
         }: Inputs,
     ) -> Self {
         let tasks = Self::empty(state.clone());
@@ -137,7 +136,7 @@ impl MonitorTasks {
         );
         tasks
     }
-    pub(super) fn compositor(Inputs { state, .. }: Inputs) -> Self {
+    pub(super) fn compositor(state: StateStore) -> Self {
         let tasks = Self::empty(state.clone());
         tasks.add("hyprland", &[WORKSPACES], hyprland::monitor(state.clone()));
         tasks.add(

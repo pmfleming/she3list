@@ -1,4 +1,7 @@
 use super::*;
+use crate::activity::refusal::refused;
+use serde_json::{Value, json};
+use shelllist_daemon_core::socket::{Refused, Unknown};
 use std::os::unix::fs::PermissionsExt;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -20,40 +23,95 @@ fn reference_cleanup(request: &str) -> bool {
     request == format!("eval {}", compositor::release_prefix(PIN_PREFIX).unwrap())
 }
 
-/// Nothing is made, closed or placed for a caller that did not say where.
-#[test]
-fn a_request_without_its_parameters_is_refused() {
-    fn refused<P: serde::de::DeserializeOwned>(method: &str) {
-        let read = crate::protocol::decode_request::<P>(json!({}), method);
-        assert!(read.is_err(), "{method}");
+const WAYS: [fn(Which) -> Step; 2] = [Step::Focus, Step::Move];
+
+fn command(step: Step) -> Command {
+    Command {
+        step,
+        monitor: None,
+        request_id: None,
     }
-    refused::<Command>("workspace.command");
-    refused::<Create>("workspace.create");
-    refused::<wire::Close>("workspace.close");
-    refused::<Placement>("workspace.placement.apply");
-    refused::<Lease>("workspace.lease.release");
-    refused::<wire::Lookup>("workspace.operation.get");
+}
+
+/// The same with a name.
+fn named(step: Step, key: &str) -> Command {
+    Command {
+        request_id: Some(key.into()),
+        ..command(step)
+    }
+}
+
+/// Where it led to.
+async fn went(service: &Arc<Service>, step: Step) -> i64 {
+    match service.command(command(step)).await.unwrap() {
+        Done::Focused { workspace_id } | Done::Moved { workspace_id } => workspace_id,
+        other => panic!("{other:?}"),
+    }
+}
+
+/// What a caller gets for it.
+fn why<T: std::fmt::Debug>(result: Result<T>) -> Refused<NotDone> {
+    refused(result.unwrap_err())
+}
+
+fn said<T: std::fmt::Debug>(result: Result<T>) -> NotDone {
+    match why(result) {
+        Refused::Said(why) => why,
+        other => panic!("{other:?}"),
+    }
+}
+
+fn close(key: &str, workspace_id: i64) -> wire::Close {
+    wire::Close {
+        request_id: key.into(),
+        context: Context {
+            session: "test".into(),
+            monitor: "DP-1".into(),
+            workspace_id,
+        },
+    }
+}
+
+fn lookup(key: &str) -> wire::Lookup {
+    wire::Lookup {
+        session: "test".into(),
+        request_id: key.into(),
+    }
+}
+
+async fn reservation(service: &Service, key: &str) -> Reservation {
+    match service.operation(&lookup(key)).await.unwrap() {
+        Recorded::Reservation(it) => *it,
+        other => panic!("{other:?}"),
+    }
+}
+
+fn placement(lease: &Lease, pid: u32, follow: bool) -> Placement {
+    Placement {
+        lease: lease.clone(),
+        window: wire::WindowIdentity {
+            address: "0x123".into(),
+            pid,
+            workspace_id: 1,
+        },
+        follow,
+    }
 }
 
 #[tokio::test]
 async fn reads_skip_capabilities_and_pin_cleanup_retries_before_admission() {
     let fixture = Fixture::new().await;
     fixture.state.lock().await["reject_cleanup"] = true.into();
-    for method in ["workspace.context", "workspace.operation.get"] {
-        let params = if method == "workspace.context" {
-            json!({"monitor":"DP-1"})
-        } else {
-            json!({"request_id":"absent"})
-        };
-        // A missing operation is a domain error, not a capability error.
-        let _ = fixture.service.call(method, params).await;
-    }
+    fixture.service.context(Some("DP-1")).await.unwrap();
+    // A missing operation is a domain error, not a capability error.
+    let absent = fixture.service.operation(&lookup("absent")).await;
+    assert_eq!(said(absent), NotDone::NoRequest);
     let mut state = crate::model::WorkspaceState {
         available: true,
         ..Default::default()
     };
     fixture.service.project(&mut state).await;
-    assert!(state.lifecycle.error.is_none());
+    assert!(state.strip.error.is_none());
     assert_ne!(fixture.state.lock().await["capabilities_requested"], true);
     assert!(
         fixture
@@ -64,14 +122,9 @@ async fn reads_skip_capabilities_and_pin_cleanup_retries_before_admission() {
             .all(|r| r.starts_with("[[BATCH]]j/"))
     );
 
-    let request = json!({"request_id":"close", "context":Fixture::request("close").context});
-    assert!(
-        fixture
-            .service
-            .call("workspace.close", request.clone())
-            .await
-            .is_err()
-    );
+    let request = close("close", 1);
+    let unclean = fixture.service.close(request.clone()).await;
+    assert_eq!(said(unclean), NotDone::NoCompositor);
     assert!(
         !fixture
             .service
@@ -91,11 +144,7 @@ async fn reads_skip_capabilities_and_pin_cleanup_retries_before_admission() {
             .any(|r| r.starts_with("[[BATCH]]eval "))
     );
     fixture.state.lock().await["reject_cleanup"] = false.into();
-    fixture
-        .service
-        .call("workspace.close", request)
-        .await
-        .unwrap();
+    fixture.service.close(request).await.unwrap();
     assert!(
         fixture
             .service
@@ -143,10 +192,7 @@ async fn new_owner_cleans_once_before_first_handoff_pin() {
         1
     );
     let restarted = Fixture::service(fixture.root.path());
-    restarted
-        .call("workspace.context", json!({"monitor":"DP-1"}))
-        .await
-        .unwrap();
+    restarted.context(Some("DP-1")).await.unwrap();
     assert_eq!(
         fixture
             .requests
@@ -191,35 +237,15 @@ async fn bar_positions_resolve_gaps_retained_entries_and_monitor_ownership() -> 
             json!({"id":10,"monitor":"DP-1","windows":1}),
             json!({"id":20,"monitor":"other","windows":1}),
         ]);
-    for command in ["focus", "move"] {
-        let reply = fixture
-            .service
-            .call(
-                "workspace.command",
-                json!({
-                    "command":command,"workspace_position":7,"monitor":"DP-1"
-                }),
-            )
-            .await
-            .unwrap();
-        assert_eq!(reply["workspace_id"], 10);
+    for way in WAYS {
+        assert_eq!(went(&fixture.service, way(Which::Position(7))).await, 10);
     }
     fixture.state.lock().await["workspaces"]
         .as_array_mut()
         .unwrap()
         .extend([30, 40, 50].map(|id| json!({"id":id,"monitor":"DP-1","windows":1})));
-    for command in ["focus", "move"] {
-        let reply = fixture
-            .service
-            .call(
-                "workspace.command",
-                json!({
-                    "command":command,"workspace_position":10
-                }),
-            )
-            .await
-            .unwrap();
-        assert_eq!(reply["workspace_id"], 50);
+    for way in WAYS {
+        assert_eq!(went(&fixture.service, way(Which::Position(10))).await, 50);
     }
     fixture.state.lock().await["workspaces"]
         .as_array_mut()
@@ -230,44 +256,15 @@ async fn bar_positions_resolve_gaps_retained_entries_and_monitor_ownership() -> 
         .as_array_mut()
         .unwrap()
         .retain(|w| w["id"] != 6);
-    let reply = fixture
-        .service
-        .call(
-            "workspace.command",
-            json!({
-                "command":"focus","workspace_position":6
-            }),
-        )
-        .await
-        .unwrap();
-    assert_eq!(reply["workspace_id"], 10);
-    let manual = fixture
-        .service
-        .call(
-            "workspace.command",
-            json!({
-                "command":"create","request_id":"positional-manual"
-            }),
-        )
-        .await
-        .unwrap();
-    let id = manual["lease"]["workspace_id"].as_i64().unwrap();
+    let sixth = Step::Focus(Which::Position(6));
+    assert_eq!(went(&fixture.service, sixth).await, 10);
+    let id = fixture.manual("positional-manual").await.lease.workspace_id;
     fixture.state.lock().await["workspaces"]
         .as_array_mut()
         .unwrap()
         .retain(|w| w["id"] != id);
-    for command in ["focus", "move"] {
-        let reply = fixture
-            .service
-            .call(
-                "workspace.command",
-                json!({
-                    "command":command,"workspace_position":7
-                }),
-            )
-            .await
-            .unwrap();
-        assert_eq!(reply["workspace_id"], id);
+    for way in WAYS {
+        assert_eq!(went(&fixture.service, way(Which::Position(7))).await, id);
     }
     // The bar always shows standard categories, but selection must not pull one
     // away from another monitor. A stale retained entry also follows live ownership.
@@ -279,21 +276,16 @@ async fn bar_positions_resolve_gaps_retained_entries_and_monitor_ownership() -> 
             json!({"id":id,"monitor":"other","windows":0}),
         ]);
     let high = journal(&fixture.service).await.high;
-    for command in ["focus", "move"] {
-        for position in [0, -1, 2, 7, 8, i64::MAX] {
+    for way in WAYS {
+        for position in [0, 2, 7, 8, u32::MAX] {
             fixture.requests.lock().await.clear();
-            assert!(
-                fixture
-                    .service
-                    .call(
-                        "workspace.command",
-                        json!({
-                            "command":command,"workspace_position":position
-                        })
-                    )
-                    .await
-                    .is_err()
-            );
+            let step = way(Which::Position(position));
+            let refused = why(fixture.service.command(command(step)).await);
+            if position == 0 {
+                assert!(matches!(refused, Refused::Invalid { .. }), "{refused:?}");
+            } else {
+                assert_eq!(refused, Refused::Said(NotDone::NoWorkspace), "{position}");
+            }
             assert!(
                 !fixture
                     .requests
@@ -303,41 +295,15 @@ async fn bar_positions_resolve_gaps_retained_entries_and_monitor_ownership() -> 
                     .any(|s| s.starts_with("eval ") && !reference_cleanup(s))
             );
         }
-        assert!(
-            fixture
-                .service
-                .call(
-                    "workspace.command",
-                    json!({
-                        "command":command,"workspace_position":1,"workspace_id":1
-                    })
-                )
-                .await
-                .is_err()
-        );
     }
     // Cycling skips foreign standards and stale retained entries, in both directions.
-    for (command, current, expected) in [("next", 1, 3), ("previous", 3, 1), ("next", 10, 1)] {
+    for (step, current, expected) in [
+        (Step::Next, 1, 3),
+        (Step::Previous, 3, 1),
+        (Step::Next, 10, 1),
+    ] {
         fixture.state.lock().await["monitors"][0]["activeWorkspace"]["id"] = current.into();
-        let reply = fixture
-            .service
-            .call("workspace.command", json!({"command":command}))
-            .await?;
-        assert_eq!(reply["workspace_id"], expected);
-    }
-    for command in ["create", "close", "next", "previous"] {
-        assert!(
-            fixture
-                .service
-                .call(
-                    "workspace.command",
-                    json!({
-                        "command":command,"workspace_position":1
-                    })
-                )
-                .await
-                .is_err()
-        );
+        assert_eq!(went(&fixture.service, step).await, expected);
     }
     assert_eq!(journal(&fixture.service).await.high, high);
     Ok(())
@@ -350,19 +316,15 @@ async fn numeric_commands_reject_absent_foreign_and_invalid_destinations_without
         .as_array_mut()
         .unwrap()
         .push(json!({"id":7,"monitor":"other","windows":1}));
-    for command in ["focus", "move"] {
+    for way in WAYS {
         for id in [0, -1, 6, 7, i64::MAX] {
             fixture.requests.lock().await.clear();
-            assert!(
-                fixture
-                    .service
-                    .call(
-                        "workspace.command",
-                        json!({"command":command,"workspace_id":id})
-                    )
-                    .await
-                    .is_err()
-            );
+            let refused = why(fixture.service.command(command(way(Which::Id(id)))).await);
+            if matches!(id, 6 | 7) {
+                assert_eq!(refused, Refused::Said(NotDone::NoWorkspace), "{id}");
+            } else {
+                assert!(matches!(refused, Refused::Invalid { .. }), "{refused:?}");
+            }
             assert!(
                 !fixture
                     .requests
@@ -372,24 +334,7 @@ async fn numeric_commands_reject_absent_foreign_and_invalid_destinations_without
                     .any(|s| s.starts_with("eval ") && !reference_cleanup(s))
             );
         }
-        assert!(
-            fixture
-                .service
-                .call("workspace.command", json!({"command":command}))
-                .await
-                .is_err()
-        );
     }
-    assert!(
-        fixture
-            .service
-            .call(
-                "workspace.command",
-                json!({"command":"create","workspace_id":6})
-            )
-            .await
-            .is_err()
-    );
     assert!(journal(&fixture.service).await.entries.is_empty());
 }
 
@@ -399,49 +344,20 @@ async fn numeric_commands_allow_standard_existing_and_retained_destinations() {
     fixture
         .apply_focus
         .store(true, std::sync::atomic::Ordering::Relaxed);
-    fixture
-        .service
-        .call(
-            "workspace.command",
-            json!({"command":"focus","workspace_id":5}),
-        )
-        .await
-        .unwrap();
+    went(&fixture.service, Step::Focus(Which::Id(5))).await;
     fixture.state.lock().await["workspaces"]
         .as_array_mut()
         .unwrap()
         .push(json!({"id":8,"monitor":"DP-1","windows":1}));
-    fixture
-        .service
-        .call(
-            "workspace.command",
-            json!({"command":"focus","workspace_id":8}),
-        )
-        .await
-        .unwrap();
-    let created = fixture
-        .service
-        .call(
-            "workspace.command",
-            json!({"command":"create","request_id":"manual-numeric"}),
-        )
-        .await
-        .unwrap();
-    let id = created["lease"]["workspace_id"].as_i64().unwrap();
+    went(&fixture.service, Step::Focus(Which::Id(8))).await;
+    let id = fixture.manual("manual-numeric").await.lease.workspace_id;
     fixture.state.lock().await["workspaces"]
         .as_array_mut()
         .unwrap()
         .retain(|w| w["id"] != id);
     fixture.state.lock().await["monitors"][0]["activeWorkspace"]["id"] = 1.into();
-    for command in ["focus", "move"] {
-        fixture
-            .service
-            .call(
-                "workspace.command",
-                json!({"command":command,"workspace_id":id}),
-            )
-            .await
-            .unwrap();
+    for way in WAYS {
+        went(&fixture.service, way(Which::Id(id))).await;
     }
     let calls = fixture.requests.lock().await;
     assert!(
@@ -607,25 +523,17 @@ impl Fixture {
             "{requests:?}"
         );
     }
-    async fn create(&self, key: &str) -> Value {
-        self.service
-            .call(
-                "workspace.create",
-                serde_json::to_value(Self::request(key)).unwrap(),
-            )
-            .await
-            .unwrap()
+    async fn create(&self, key: &str) -> Reservation {
+        self.service.create(Self::request(key)).await.unwrap()
     }
-    async fn manual(&self, key: &str) -> Value {
+    async fn manual(&self, key: &str) -> Reservation {
         self.apply_focus
             .store(true, std::sync::atomic::Ordering::Relaxed);
-        self.service
-            .call(
-                "workspace.command",
-                json!({"command":"create","request_id":key}),
-            )
-            .await
-            .unwrap()
+        let made = self.service.command(named(Step::Create, key)).await;
+        match made.unwrap() {
+            Done::Created(it) => *it,
+            other => panic!("{other:?}"),
+        }
     }
 }
 
@@ -689,9 +597,8 @@ async fn manual_workspace_survives_switching_away_becoming_empty_and_restart_unt
 {
     let fixture = Fixture::new().await;
     let created = fixture.manual("manual").await;
-    assert_eq!(created["status"], "focused");
-    assert_eq!(created["lease"]["workspace_id"], 6);
-    let generation = created["lease"]["generation"].clone();
+    assert_eq!(created.status, ReservationStatus::Focused);
+    assert_eq!(created.lease.workspace_id, 6);
     let mut projection = crate::model::WorkspaceState {
         available: true,
         monitors: vec![crate::model::MonitorState {
@@ -713,7 +620,7 @@ async fn manual_workspace_survives_switching_away_becoming_empty_and_restart_unt
     let restored = Fixture::service(fixture.root.path());
     restored.project(&mut projection).await;
     assert!(
-        projection.lifecycle.monitors["DP-1"]
+        projection.strip.monitors["DP-1"]
             .iter()
             .any(|item| item.id == 6)
     );
@@ -721,15 +628,12 @@ async fn manual_workspace_survives_switching_away_becoming_empty_and_restart_unt
         let journal = journal(&restored).await;
         let entry = &journal.entries[&6];
         assert!(entry.keep_until_closed);
-        assert_eq!(serde_json::to_value(&entry.generation).unwrap(), generation);
+        assert_eq!(entry.generation, created.lease.generation);
     }
     // Retained destinations can still receive a new launch reservation.
     let mut request = Fixture::request("into-manual");
     request.workspace_id = Some(6);
-    let reserved = restored
-        .call("workspace.create", serde_json::to_value(request).unwrap())
-        .await
-        .unwrap();
+    let reserved = restored.create(request).await.unwrap();
     {
         let mut state = fixture.state.lock().await;
         state["workspaces"] = json!([{"id":6,"monitor":"DP-1","windows":1}]);
@@ -737,10 +641,7 @@ async fn manual_workspace_survives_switching_away_becoming_empty_and_restart_unt
         state["monitors"][0]["activeWorkspace"]["id"] = 6.into();
     }
     restored.project(&mut projection).await;
-    restored
-        .call("workspace.lease.release", reserved["lease"].clone())
-        .await
-        .unwrap();
+    restored.release(reserved.lease).await.unwrap();
     fixture.state.lock().await["windows"] = json!([]);
     restored.project(&mut projection).await;
     assert!(journal(&restored).await.entries[&6].occupied);
@@ -748,15 +649,10 @@ async fn manual_workspace_survives_switching_away_becoming_empty_and_restart_unt
         fixture.state.lock().await["monitors"][0]["activeWorkspace"]["id"],
         6
     );
-    restored
-        .call(
-            "workspace.command",
-            json!({"command":"close","request_id":"close-manual"}),
-        )
-        .await
-        .unwrap();
+    let closing = named(Step::Close, "close-manual");
+    restored.command(closing).await.unwrap();
     for _ in 0..50 {
-        if journal(&restored).await.closes["close-manual"].status == "closed" {
+        if journal(&restored).await.closes["close-manual"].status == CloseStatus::Closed {
             break;
         }
         tokio::time::sleep(Duration::from_millis(10)).await;
@@ -786,16 +682,9 @@ async fn pending_empty_close_cannot_readopt_a_manual_workspace() {
         loaded.journal.closes.insert(
             "pending-close".into(),
             CloseRecord {
-                request: wire::Close {
-                    request_id: "pending-close".into(),
-                    context: Context {
-                        session: "test".into(),
-                        monitor: "DP-1".into(),
-                        workspace_id: 6,
-                    },
-                },
+                request: close("pending-close", 6),
                 targets: vec![],
-                status: "waiting".into(),
+                status: CloseStatus::Waiting,
                 error: None,
             },
         );
@@ -838,7 +727,7 @@ async fn older_manual_journals_migrate_but_close_admission_stays_revoked() {
     std::fs::write(&path, serde_json::to_vec(&old).unwrap()).unwrap();
     let restored = Journal::load(&path, "test").unwrap();
     assert!(!restored.entries[&6].keep_until_closed);
-    assert_eq!(restored.closes["legacy-close"].status, "unknown");
+    assert_eq!(restored.closes["legacy-close"].status, CloseStatus::Unknown);
 }
 
 #[tokio::test]
@@ -848,18 +737,13 @@ async fn concurrent_reservations_are_unique_and_duplicate_keys_never_reallocate(
     for index in 0..12 {
         let service = fixture.service.clone();
         tasks.spawn(async move {
-            service
-                .call(
-                    "workspace.create",
-                    serde_json::to_value(Fixture::request(&format!("create-{index}"))).unwrap(),
-                )
-                .await
-                .unwrap()
+            let request = Fixture::request(&format!("create-{index}"));
+            service.create(request).await.unwrap()
         });
     }
     let mut ids = Vec::new();
     while let Some(result) = tasks.join_next().await {
-        ids.push(result.unwrap()["lease"]["workspace_id"].as_i64().unwrap());
+        ids.push(result.unwrap().lease.workspace_id);
     }
     ids.sort_unstable();
     assert_eq!(ids, (6..18).collect::<Vec<_>>());
@@ -867,66 +751,24 @@ async fn concurrent_reservations_are_unique_and_duplicate_keys_never_reallocate(
     assert_eq!(fixture.create("create-0").await, before);
     let mut changed = Fixture::request("create-0");
     changed.origin = "Other".into();
-    assert!(
-        fixture
-            .service
-            .call("workspace.create", serde_json::to_value(changed).unwrap())
-            .await
-            .is_err()
-    );
+    let changed = fixture.service.create(changed).await;
+    assert_eq!(said(changed), NotDone::NameTaken);
     let restored = Fixture::service(fixture.root.path());
-    let after = restored
-        .call(
-            "workspace.create",
-            serde_json::to_value(Fixture::request("next")).unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(after["lease"]["workspace_id"], 18);
+    let after = restored.create(Fixture::request("next")).await.unwrap();
+    assert_eq!(after.lease.workspace_id, 18);
 }
 
 #[tokio::test]
 async fn restart_fences_old_placement_and_lookup_retains_indeterminate_receipt() {
     let fixture = Fixture::new().await;
-    let reserved = fixture.create("before-crash").await;
-    let lease: Lease = serde_json::from_value(reserved["lease"].clone()).unwrap();
+    let lease = fixture.create("before-crash").await.lease;
     let restored = Fixture::service(fixture.root.path());
-    let status = restored
-        .call(
-            "workspace.operation.get",
-            json!({"session":"test","request_id":"before-crash"}),
-        )
-        .await
-        .unwrap();
-    assert_eq!(status["status"], "unknown");
-    assert_eq!(status["released"], true);
-    let placement = Placement {
-        lease: lease.clone(),
-        window: wire::WindowIdentity {
-            address: "0x123".into(),
-            pid: 1,
-            workspace_id: 1,
-        },
-        follow: true,
-    };
-    assert!(
-        restored
-            .call(
-                "workspace.placement.apply",
-                serde_json::to_value(placement).unwrap()
-            )
-            .await
-            .unwrap_err()
-            .to_string()
-            .contains("fenced")
-    );
-    restored
-        .call(
-            "workspace.lease.release",
-            serde_json::to_value(lease).unwrap(),
-        )
-        .await
-        .unwrap();
+    let status = reservation(&restored, "before-crash").await;
+    assert_eq!(status.status, ReservationStatus::Unknown);
+    assert!(status.released);
+    let placed = restored.place(placement(&lease, 1, true)).await;
+    assert_eq!(said(placed), NotDone::Released);
+    restored.release(lease).await.unwrap();
     fixture.assert_read_only_requests().await;
 }
 
@@ -935,14 +777,11 @@ async fn close_admission_fences_existing_launch_lease() {
     let fixture = Fixture::new().await;
     let mut request = Fixture::request("pending-launch");
     request.workspace_id = Some(1);
-    let reserved = fixture
-        .service
-        .call("workspace.create", serde_json::to_value(request).unwrap())
-        .await
-        .unwrap();
-    fixture.service.call("workspace.close", json!({"request_id":"close-pending", "context":{"session":"test","monitor":"DP-1","workspace_id":1}})).await.unwrap();
-    let result = fixture.service.call("workspace.placement.apply", json!({"lease":reserved["lease"], "window":{"address":"0x123", "pid":42,"workspace_id":1}, "follow":true})).await;
-    assert!(result.unwrap_err().to_string().contains("fenced"));
+    let lease = fixture.service.create(request).await.unwrap().lease;
+    let closing = fixture.service.close(close("close-pending", 1)).await;
+    closing.unwrap();
+    let placed = fixture.service.place(placement(&lease, 42, true)).await;
+    assert_eq!(said(placed), NotDone::Released);
     assert!(
         !fixture
             .requests
@@ -960,11 +799,11 @@ async fn special_workspace_windows_are_excluded_from_ordinary_close_targets() {
         {"address":"0x123","pid":42,"workspace":{"id":1},"mapped":true},
         {"address":"0x456","pid":43,"workspace":{"address":"special:probe","name":"special:probe","type":"special"},"mapped":true}
     ]);
-    let admitted = fixture.service.call("workspace.close", json!({
-        "request_id":"ordinary-close", "context":{"session":"test","monitor":"DP-1","workspace_id":1}
-    })).await.unwrap();
-    assert_eq!(admitted["targets"].as_array().unwrap().len(), 1);
-    assert_eq!(admitted["targets"][0]["window"]["address"], "0x123");
+    let admitted = fixture.service.close(close("ordinary-close", 1)).await;
+    let [target] = &admitted.unwrap().targets[..] else {
+        panic!("only the ordinary window");
+    };
+    assert_eq!(target.window.address, "0x123");
 }
 
 #[tokio::test]
@@ -972,31 +811,19 @@ async fn lost_close_reply_recovers_without_dispatching_again_or_sweeping_new_arr
     let fixture = Fixture::new().await;
     fixture.state.lock().await["windows"] =
         json!([{"address":"0x123","pid":42,"workspace":{"id":1},"mapped":true}]);
-    let request = json!({"request_id":"close-1","context":{"session":"test","monitor":"DP-1","workspace_id":1}});
-    let admitted = fixture
-        .service
-        .call("workspace.close", request.clone())
-        .await
-        .unwrap();
-    assert_eq!(admitted["targets"].as_array().unwrap().len(), 1);
-    assert_eq!(admitted["targets"][0]["attempted"], true);
+    let request = close("close-1", 1);
+    let admitted = fixture.service.close(request.clone()).await.unwrap();
+    assert_eq!(admitted.targets.len(), 1);
+    assert!(admitted.targets[0].attempted);
     fixture.state.lock().await["windows"] =
         json!([{"address":"0x456","pid":42,"workspace":{"id":1},"mapped":true}]);
-    fixture
-        .service
-        .call("workspace.close", request)
-        .await
-        .unwrap();
+    fixture.service.close(request).await.unwrap();
     fixture.service.observe_close("close-1").await;
-    let result = fixture
-        .service
-        .call(
-            "workspace.operation.get",
-            json!({"session":"test","request_id":"close-1"}),
-        )
-        .await
-        .unwrap();
-    assert_eq!(result["status"], "closed");
+    let result = fixture.service.operation(&lookup("close-1")).await;
+    let Recorded::Close(result) = result.unwrap() else {
+        panic!("it was a close");
+    };
+    assert_eq!(result.status, CloseStatus::Closed);
     let requests = fixture.requests.lock().await;
     assert_eq!(
         requests
@@ -1015,59 +842,44 @@ async fn lost_close_reply_recovers_without_dispatching_again_or_sweeping_new_arr
 #[tokio::test]
 async fn journal_failure_recovers_by_reloading_and_stale_context_is_rejected() {
     let fixture = Fixture::new().await;
-    fixture
-        .service
-        .call("workspace.context", json!({}))
-        .await
-        .unwrap();
+    fixture.service.context(None).await.unwrap();
     let mut request = Fixture::request("stale");
     request.purpose = Purpose::LandingPad;
     request.context.workspace_id = 8;
-    assert!(
-        fixture
-            .service
-            .call("workspace.create", serde_json::to_value(request).unwrap())
-            .await
-            .is_err()
-    );
+    let stale = fixture.service.create(request).await;
+    assert_eq!(said(stale), NotDone::Changed);
     let before = fixture.create("before-failure").await;
-    assert_eq!(before["released"], false);
+    assert!(!before.released);
     let directory = fixture.root.path().join("bar-daemon");
     std::fs::rename(&directory, fixture.root.path().join("saved")).unwrap();
     std::fs::write(&directory, b"not a directory").unwrap();
     for key in ["failure", "still-failing"] {
+        let refused = why(fixture.service.create(Fixture::request(key)).await);
         assert!(
-            fixture
-                .service
-                .call(
-                    "workspace.create",
-                    serde_json::to_value(Fixture::request(key)).unwrap()
-                )
-                .await
-                .is_err(),
-            "nothing is admitted while the journal cannot be saved"
+            matches!(refused, Refused::Failed { .. }),
+            "nothing is admitted while the journal cannot be saved: {refused:?}"
         );
     }
     std::fs::remove_file(&directory).unwrap();
     std::fs::rename(fixture.root.path().join("saved"), &directory).unwrap();
     // No restart: the next operation reloads the durable journal.
     let recovered = fixture.create("recovered").await;
-    assert_eq!(recovered["status"], "reserved");
-    let lookup = |key: &str| {
-        fixture.service.call(
-            "workspace.operation.get",
-            json!({"session":"test","request_id":key}),
-        )
-    };
-    let fenced = lookup("before-failure").await.unwrap();
-    assert_eq!(fenced["status"], "unknown", "reload fences like a restart");
-    assert_eq!(fenced["released"], true);
-    assert!(
-        lookup("failure").await.is_err(),
+    assert_eq!(recovered.status, ReservationStatus::Reserved);
+    let fenced = reservation(&fixture.service, "before-failure").await;
+    assert_eq!(
+        fenced.status,
+        ReservationStatus::Unknown,
+        "reload fences like a restart"
+    );
+    assert!(fenced.released);
+    let unsaved = fixture.service.operation(&lookup("failure")).await;
+    assert_eq!(
+        said(unsaved),
+        NotDone::NoRequest,
         "an unsaved admission never resurfaces"
     );
     assert_ne!(
-        recovered["lease"]["workspace_id"], before["lease"]["workspace_id"],
+        recovered.lease.workspace_id, before.lease.workspace_id,
         "allocation stays monotonic across the reload"
     );
     fixture.assert_read_only_requests().await;
@@ -1084,10 +896,7 @@ async fn adopted_empty_workspace_survives_unknown_reads_and_output_migration() -
     }
     let mut projection = crate::model::WorkspaceState::default();
     fixture.service.project(&mut projection).await;
-    fixture
-        .service
-        .call("workspace.lease.release", reserved["lease"].clone())
-        .await?;
+    fixture.service.release(reserved.lease).await?;
     let path = fixture.root.path().join("bar-daemon/workspaces-test.json");
     let entry = || -> Result<Value> {
         Ok(serde_json::to_value(
@@ -1098,7 +907,7 @@ async fn adopted_empty_workspace_survives_unknown_reads_and_output_migration() -
     assert_eq!(original["landing_pad"], true);
     fixture.state.lock().await["windows"] = json!("unavailable");
     fixture.service.project(&mut projection).await;
-    assert!(!projection.lifecycle.available);
+    assert!(!projection.strip.available);
     assert_eq!(
         entry()?,
         original,
@@ -1114,7 +923,7 @@ async fn adopted_empty_workspace_survives_unknown_reads_and_output_migration() -
     migrated["monitor"] = "DP-2".into();
     for _ in 0..2 {
         fixture.service.project(&mut projection).await;
-        assert!(projection.lifecycle.error.is_none());
+        assert!(projection.strip.error.is_none());
         assert_eq!(
             entry()?,
             migrated,
@@ -1138,24 +947,20 @@ async fn an_unobserved_fallback_never_retires_the_active_workspace() {
         state["workspaces"] = json!([{"id":6,"monitor":"DP-1","windows":1}]);
         state["monitors"][0]["activeWorkspace"]["id"] = 6.into();
     }
-    fixture
-        .service
-        .call("workspace.lease.release", reserved["lease"].clone())
-        .await
-        .unwrap();
+    fixture.service.release(reserved.lease).await.unwrap();
     fixture.state.lock().await["windows"] = json!([]);
     // This fixture deliberately acknowledges focus without applying it.
     let mut projection = crate::model::WorkspaceState::default();
     fixture.service.project(&mut projection).await;
     tokio::time::sleep(handoff::GRACE).await;
     fixture.service.project(&mut projection).await;
-    assert!(projection.lifecycle.error.unwrap().contains("not observed"));
+    assert!(projection.strip.error.unwrap().contains("not observed"));
     assert!(journal(&fixture.service).await.entries.contains_key(&6));
 }
 
 impl Fixture {
-    async fn tracked_launch(&self) -> Value {
-        let reserved = self.create("tracked").await;
+    async fn tracked_launch(&self) {
+        let lease = self.create("tracked").await.lease;
         self.apply_focus
             .store(true, std::sync::atomic::Ordering::Relaxed);
         {
@@ -1163,12 +968,9 @@ impl Fixture {
             state["windows"] = json!([{"address":"0x123","pid":std::process::id(),"workspace":{"id":1},"mapped":true}]);
             state["workspaces"] = json!([{"id":1,"monitor":"DP-1","windows":0},{"id":6,"monitor":"DP-1","windows":1}]);
         }
-        self.service.call("workspace.placement.apply", json!({"lease":reserved["lease"],"window":{"address":"0x123","pid":std::process::id(),"workspace_id":1},"follow":false})).await.unwrap();
-        self.service
-            .call("workspace.lease.release", reserved["lease"].clone())
-            .await
-            .unwrap();
-        reserved
+        let brought = placement(&lease, std::process::id(), false);
+        self.service.place(brought).await.unwrap();
+        self.service.release(lease).await.unwrap();
     }
     /// The replacement stays where it mapped and no handoff remains.
     async fn assert_not_replaced(&self, service: &Service, case: &str) {
@@ -1213,6 +1015,8 @@ async fn empty_gap_is_retained_then_expires_without_further_window_events() {
         state["windows"] = json!([]);
         state["pinned_status"] = "gone".into();
     }
+    // Of the methods before.
+    fixture.service.changed.notified().await;
     project(&fixture.service).await;
     assert!(journal(&fixture.service).await.entries.contains_key(&6));
     tokio::time::timeout(
@@ -1253,14 +1057,8 @@ async fn manual_moves_restart_close_and_lost_identity_never_replay_replacement()
         }
         if case == "close" {
             fixture.state.lock().await["monitors"][0]["activeWorkspace"]["id"] = 6.into();
-            fixture
-                .service
-                .call(
-                    "workspace.command",
-                    json!({"command":"close","request_id":"close-tracked"}),
-                )
-                .await
-                .unwrap();
+            let closing = named(Step::Close, "close-tracked");
+            fixture.service.command(closing).await.unwrap();
         }
         fixture.replacement(std::process::id()).await;
         if case == "lost" {
@@ -1300,4 +1098,83 @@ async fn unrelated_process_and_reused_pid_are_not_replacement_authority() {
     fixture
         .assert_not_replaced(&fixture.service, "reused pid")
         .await;
+}
+
+/// What a launch and a close are refused with, each with its own word.
+#[tokio::test]
+async fn every_word_of_a_lease_and_a_close() {
+    let fixture = Fixture::new().await;
+    let service = &fixture.service;
+    let lease = fixture.create("words").await.lease;
+
+    let unknown = Lease {
+        request_id: "never".into(),
+        ..lease.clone()
+    };
+    assert_eq!(said(service.release(unknown).await), NotDone::NoRequest);
+    let other = Lease {
+        generation: "another".into(),
+        ..lease.clone()
+    };
+    assert_eq!(said(service.release(other).await), NotDone::Changed);
+    let elsewhere = wire::Lookup {
+        session: "another".into(),
+        ..lookup("words")
+    };
+    let elsewhere = service.operation(&elsewhere).await;
+    assert_eq!(said(elsewhere), NotDone::NoRequest);
+
+    // No window of this description is there.
+    let brought = placement(&lease, 42, false);
+    assert_eq!(said(service.place(brought.clone()).await), NotDone::Changed);
+
+    fixture.state.lock().await["windows"] =
+        json!([{"address":"0x123","pid":42,"workspace":{"id":1},"mapped":true}]);
+    // This compositor says that it moved the window, and did not: nobody knows, and it is not
+    // done again.
+    for _ in 0..2 {
+        let brought = service.place(brought.clone()).await;
+        assert_eq!(why(brought), Refused::Unknown(Unknown::Unconfirmed));
+    }
+    let another = placement(&lease, 43, false);
+    assert_eq!(said(service.place(another).await), NotDone::Placed);
+
+    service.close(close("close", 1)).await.unwrap();
+    let taken = service.close(close("close", 2)).await;
+    assert_eq!(said(taken), NotDone::NameTaken);
+    let closing = service.command(command(Step::Focus(Which::Id(1)))).await;
+    assert_eq!(said(closing), NotDone::Closing);
+    let nameless = why(service.close(close("", 1)).await);
+    assert!(matches!(nameless, Refused::Invalid { .. }), "{nameless:?}");
+    let gone = service.context(Some("DP-9")).await;
+    assert_eq!(said(gone), NotDone::NoWorkspace);
+
+    fixture.state.lock().await["windows"] = json!("unavailable");
+    let unseen = service.context(None).await;
+    assert_eq!(said(unseen), NotDone::NoCompositor);
+}
+
+#[tokio::test]
+async fn focus_goes_to_any_workspace_that_has_a_number() {
+    let fixture = Fixture::new().await;
+    let ask = |workspace_id| FocusRequest {
+        workspace_id,
+        on_current_monitor: true,
+    };
+    fixture.service.focus(&ask(9)).await.unwrap();
+    let asked = fixture.requests.lock().await.clone();
+    assert!(
+        asked
+            .iter()
+            .any(|it| it.contains("workspace = 9, on_current_monitor")),
+        "{asked:?}"
+    );
+    for id in [0, -98, i64::MAX] {
+        let refused = why(fixture.service.focus(&ask(id)).await);
+        assert!(matches!(refused, Refused::Invalid { .. }), "{refused:?}");
+    }
+    fixture.server.abort();
+    std::fs::remove_file(fixture.root.path().join("hypr/test/.socket.sock")).unwrap();
+    let gone = fixture.service.focus(&ask(9)).await;
+    assert_eq!(said(gone), NotDone::NoCompositor);
 }

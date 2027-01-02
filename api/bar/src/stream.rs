@@ -3,19 +3,14 @@ use crate::Component;
 
 /// Complete Material Tonal Spot role-to-hex map changed.
 pub const THEME: &str = "theme.changed";
-/// Workspace state changed.
-pub const WORKSPACES: &str = "workspaces.changed";
-pub const WORKAREA: &str = "workarea.changed";
-/// Observed compositor preferences or their availability changed.
-pub const COMPOSITOR: &str = "compositor.changed";
+
 /// Media player state changed.
 pub const MEDIA: &str = "media.changed";
 /// Audio state changed.
 pub const AUDIO: &str = "audio.changed";
 /// Backlight state changed.
 pub const BRIGHTNESS: &str = "brightness.changed";
-/// Laptop display preference or docking recovery status changed.
-pub const DISPLAY_POLICY: &str = "display-policy.changed";
+
 /// Keyboard LED, keyboard backlight, or privacy hardware state changed.
 pub const OSD_HARDWARE: &str = "osd-hardware.changed";
 /// Update readiness changed.
@@ -48,18 +43,14 @@ const fn ordered(stream: Stream) -> Stream {
     }
 }
 
-static ALL: [Stream; 10] = TABLE;
-const TABLE: [Stream; 10] = {
-    use Component::{Bar, Compositor};
+static ALL: [Stream; 6] = TABLE;
+const TABLE: [Stream; 6] = {
+    use Component::Bar;
     [
         state(THEME, "theme", Bar),
-        state(WORKSPACES, "workspaces", Compositor),
-        state(WORKAREA, "workarea", Compositor),
-        state(COMPOSITOR, "compositor", Compositor),
         state(MEDIA, "media", Bar),
         state(AUDIO, "audio", Bar),
         state(BRIGHTNESS, "brightness", Bar),
-        state(DISPLAY_POLICY, "display_policy", Compositor),
         ordered(state(OSD_HARDWARE, "osd_hardware", Bar)),
         state(UPDATES, "updates", Bar),
     ]

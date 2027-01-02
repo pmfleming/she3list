@@ -1,5 +1,5 @@
 //! Private bus/compositor regressions. No host application or workspace changes.
-use super::support::{Session, applications, begin, no, row};
+use super::support::{Session, applications, begin, lender, no, row};
 use anyhow::{Context, Result};
 use app_api::{
     applications::{OperationStatus, UpdateSettings},
@@ -8,6 +8,7 @@ use app_api::{
 };
 use serde_json::{Value, json};
 use shelllist_daemon_core::workspace_wire::LaunchTarget;
+use std::sync::atomic::Ordering;
 
 struct Manager;
 #[zbus::interface(name = "org.freedesktop.systemd1.Manager")]
@@ -118,6 +119,53 @@ async fn category_overrides_context_for_all_launch_paths_despite_scope_migration
     assert_eq!(app.category, "text");
     assert_eq!(app.default_workspace_id.as_deref(), Some("5"));
     session.shutdown().await
+}
+
+/// The workspace comes from the daemon that lends them: which one it is, and who moves the window
+/// there. Nothing of it is asked of the compositor.
+#[tokio::test]
+async fn a_launch_starts_on_the_workspace_that_was_lent_to_it() -> Result<()> {
+    let mut session = Session::start_recording_launches().await?;
+    let lender = session.lender().await?;
+    let _manager = manager(&session).await?;
+    let mut peer = session.peer().await?;
+    for (target, workspace, asked_for) in [
+        (LaunchTarget::New, lender::NEW, None),
+        (LaunchTarget::Current, lender::HERE, Some(lender::HERE)),
+    ] {
+        session.compositor.set("[]");
+        let params = ExecuteParams {
+            launch_target: target.clone(),
+            ..ExecuteParams::of("ok.desktop", Action::Launch)
+        };
+        let mut begun = begin(&mut peer, &params).await?;
+        let progress = begun.handed_over().await?;
+        let pending = placed(progress.placement.as_ref(), PlacementStatus::Pending);
+        assert_eq!(pending, workspace.to_string());
+        let address = format!("0x{workspace}");
+        let opened = json!([window(&address, "ok", std::process::id(), 9)]);
+        session.compositor.set(&opened.to_string());
+        let result = begun.until(Status::Completed).await?;
+        placed(result.placement.as_ref(), PlacementStatus::Placed);
+
+        let reserved = lender.books.reserved.lock().unwrap().pop();
+        let reserved = reserved.context("nothing was borrowed")?;
+        assert_eq!(reserved.request.request_id, begun.id);
+        assert_eq!(reserved.request.workspace_id, asked_for);
+        let done = lender.books.placed.lock().unwrap().pop();
+        let done = done.context("nothing was placed")?;
+        assert_eq!(done.lease, reserved.lease);
+        assert_eq!(
+            (done.window.address, done.window.workspace_id),
+            (address, 9)
+        );
+        assert!(done.follow);
+    }
+    let commands = session.compositor.commands();
+    assert!(commands.iter().all(|it| !it.contains("hl.dsp.window.move")));
+    session.shutdown().await?;
+    assert_eq!(lender.books.released.load(Ordering::SeqCst), 2);
+    Ok(())
 }
 
 #[tokio::test]

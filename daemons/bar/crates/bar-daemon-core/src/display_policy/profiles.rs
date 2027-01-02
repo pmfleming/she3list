@@ -1,18 +1,57 @@
 //! Named, bounded display profiles. Selection is pure; layout owns all effects.
-use super::{Output, rules::*};
+use super::{
+    Output,
+    refusal::{need, no},
+    rules::*,
+};
+use crate::activity::refusal::{check, wrong};
 use anyhow::{Context as _, Result, ensure};
-pub(crate) use bar_api::displays::{
+use bar_api::compositor::displays::NotChanged;
+pub(crate) use bar_api::compositor::displays::{
     layout::{Layout, Setting},
     profiles::{Catalog, Context, Profile, Request},
 };
+use shelllist_daemon_core::{
+    field_name,
+    socket::{FieldName, Rule},
+};
+use std::collections::HashSet;
 
 pub(crate) mod power;
 
-fn valid_name(name: &str) -> bool {
-    !name.trim().is_empty()
-        && name == name.trim()
-        && name.len() <= 80
-        && !name.chars().any(char::is_control)
+const MOST_NAME: usize = 80;
+
+/// Refuses a request that fits no catalog.
+pub(super) fn request_is_right(request: &Request) -> Result<()> {
+    let name_is_right = |name: &str, field: FieldName| {
+        let sentence = "Use a profile name of 1–80 bytes without control characters";
+        let (least, most) = (1, MOST_NAME as u32);
+        let length = Rule::Length { least, most };
+        let fits = (1..=MOST_NAME).contains(&name.len());
+        check(fits, field.clone(), length, sentence)?;
+        let plain = name == name.trim() && !name.chars().any(char::is_control);
+        check(plain, field, Rule::Form, sentence)
+    };
+    match request {
+        Request::Capture { name } => name_is_right(name, field_name!("name")),
+        Request::Update {
+            renamed, required, ..
+        } => {
+            name_is_right(renamed, field_name!("renamed"))?;
+            let unique: HashSet<_> = required.iter().collect();
+            check(
+                unique.len() == required.len(),
+                field_name!("required"),
+                Rule::Repeated,
+                "Duplicate required monitor",
+            )
+        }
+        _ => Ok(()),
+    }
+}
+
+fn no_profile() -> anyhow::Error {
+    no(NotChanged::NoProfile, "Display profile no longer exists")
 }
 /// The profiles, edited and chosen from.
 pub(crate) trait CatalogRules: Sized {
@@ -26,17 +65,14 @@ impl CatalogRules for Catalog {
         self.items
             .iter()
             .find(|p| p.name == name)
-            .context("Display profile no longer exists")
+            .ok_or_else(no_profile)
     }
     fn edit(&mut self, request: Request, current: Layout) -> Result<()> {
         match request {
             Request::Capture { name } => {
-                ensure!(
-                    valid_name(&name),
-                    "Use a profile name of 1–80 bytes without control characters"
-                );
-                ensure!(
+                need!(
                     self.items.len() < 32 && !self.items.iter().any(|p| p.name == name),
+                    NotChanged::ProfileTaken,
                     "Profile already exists or the 32-profile limit was reached"
                 );
                 self.items.push(Profile {
@@ -58,26 +94,28 @@ impl CatalogRules for Catalog {
                 plugged,
                 lid_closed,
             } => {
-                ensure!(
-                    valid_name(&renamed)
-                        && (name == renamed || !self.items.iter().any(|p| p.name == renamed)),
-                    "Invalid or duplicate profile name"
+                need!(
+                    name == renamed || !self.items.iter().any(|p| p.name == renamed),
+                    NotChanged::ProfileTaken,
+                    "Duplicate profile name"
                 );
                 let profile = self
                     .items
                     .iter_mut()
                     .find(|p| p.name == name)
-                    .context("Display profile no longer exists")?;
-                let unique: std::collections::HashSet<_> = required.iter().collect();
-                ensure!(
-                    unique.len() == required.len()
-                        && required.iter().all(|n| profile
-                            .layout
-                            .outputs
-                            .iter()
-                            .any(|s| &s.name == n)),
-                    "Unknown or duplicate required monitor"
-                );
+                    .ok_or_else(no_profile)?;
+                let outputs = &profile.layout.outputs;
+                if !required
+                    .iter()
+                    .all(|name| outputs.iter().any(|it| &it.name == name))
+                {
+                    let other = field_name!("name");
+                    return Err(wrong(
+                        field_name!("required"),
+                        Rule::Against { other },
+                        "Unknown required monitor",
+                    ));
+                }
                 profile.name.clone_from(&renamed);
                 profile.required = required;
                 profile.priority = priority;

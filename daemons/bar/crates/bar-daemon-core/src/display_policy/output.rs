@@ -1,15 +1,12 @@
-//! A display as the compositor says it is, and what the daemon knows about it.
-//!
-//! The names of the fields in [`Observed`] are those of Hyprland, where it is read from.
+//! A display as the compositor says it is. The names of the fields are those of Hyprland, where
+//! it is read from. Others get it as [`super::published`] makes it.
 use serde::{Deserialize, Serialize};
 
-use super::layout::Advanced;
-
 #[derive(Debug, Clone, Default, PartialEq, Deserialize, Serialize)]
-pub struct Observed {
+pub(crate) struct Output {
     pub id: i64,
     pub name: String,
-    #[serde(default, skip_serializing_if = "String::is_empty")]
+    #[serde(default)]
     pub description: String,
     #[serde(default)]
     pub make: String,
@@ -75,7 +72,7 @@ fn mirror_reference<'de, D: serde::Deserializer<'de>>(
 /// `None` when the compositor does not say.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
-pub struct Hardware {
+pub(crate) struct Hardware {
     pub hdr: Option<bool>,
     pub bt2020: Option<bool>,
     pub chroma: Option<bool>,
@@ -83,49 +80,24 @@ pub struct Hardware {
     pub vrr_capable: Option<bool>,
 }
 
-/// With these a caller needs to compute nothing itself: not from the texts of the modes,
-/// and not from the numbers that a mirror has instead of a name.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-pub struct Output {
-    #[serde(flatten)]
-    pub observed: Observed,
-    /// Whether the daemon can change it.
-    pub supported: bool,
-    /// The screen of a laptop.
-    pub internal: bool,
-    /// The [`Mode::id`] in use. Empty when it is not known.
-    pub current_mode: String,
-    pub modes: Vec<Mode>,
-    /// The connector of the display whose picture this one shows. Empty for its own.
-    pub mirror_of: String,
-    pub advanced_observed: Advanced,
-    pub advanced_options: Options,
-}
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
 
-impl std::ops::Deref for Output {
-    type Target = Observed;
-    fn deref(&self) -> &Observed {
-        &self.observed
+    use super::*;
+
+    #[test]
+    fn a_mirror_is_read_however_the_compositor_says_it() {
+        let read = |mirror_of: serde_json::Value| {
+            let output = json!({"id": 1, "name": "DP-1", "width": 1, "height": 1,
+                "disabled": false, "scale": 1, "refreshRate": 60, "mirrorOf": mirror_of,
+                "somethingNew": {}});
+            serde_json::from_value::<Output>(output).unwrap().mirror_of
+        };
+        assert_eq!(read(json!("eDP-1")), "eDP-1");
+        assert_eq!(read(json!(2)), "2");
+        for none in [json!("none"), json!("-1"), json!(-1), json!(null)] {
+            assert_eq!(read(none), "");
+        }
     }
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-pub struct Mode {
-    /// Such as `1920x1200@60.00Hz`. This is what goes into [`super::layout::Setting::mode`].
-    pub id: String,
-    pub width: u32,
-    pub height: u32,
-    pub rate: f64,
-    /// Such as `1920x1200`.
-    pub size: String,
-}
-
-/// What can be chosen in [`Advanced`] for this display.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-pub struct Options {
-    pub vrr: Vec<bool>,
-    pub bit_depth: Vec<u8>,
-    pub color: Vec<String>,
-    pub sdr_brightness: bool,
-    pub sdr_saturation: bool,
 }

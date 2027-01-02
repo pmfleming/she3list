@@ -1,6 +1,8 @@
 use super::*;
-use bar_api::displays::focus::{Empty, Patch};
-use serde_json::json;
+use crate::activity::refusal::refused;
+use Value::{Fraction, Switch, Whole};
+use anyhow::bail;
+use shelllist_daemon_core::socket::{Refused, Unknown};
 use std::cell::{Cell, RefCell};
 
 #[derive(Default)]
@@ -40,50 +42,76 @@ impl Backend for Fake {
         Ok(())
     }
 }
-fn values(value: Value) -> Values {
-    serde_json::from_value(value).unwrap()
+fn values<const N: usize>(values: [(&str, Value); N]) -> Values {
+    values.map(|(key, value)| (key.into(), value)).into()
 }
 fn fake() -> Fake {
     Fake {
-        values: RefCell::new(values(json!({"input:follow_mouse": 1,
-        "misc:mouse_move_focuses_monitor": true, "cursor:no_warps": false}))),
+        values: RefCell::new(values([
+            ("input:follow_mouse", Whole(1)),
+            ("misc:mouse_move_focuses_monitor", Switch(true)),
+            ("cursor:no_warps", Switch(false)),
+        ])),
         ..Default::default()
     }
 }
 
 #[test]
-fn closed_schema_rejects_unknown_keys_commands_types_and_ranges() {
-    for input in [
-        json!({"exec": "anything"}),
-        json!({"input:follow_mouse\"] = 1 }); evil()": 1}),
-        json!({"input:follow_mouse": true}),
-        json!({"input:follow_mouse": 4}),
-        json!({"input:follow_mouse": -1}),
-        json!({"input:follow_mouse": 1.5}),
-        json!({"cursor:no_warps": 1}),
-        json!({"cursor:no_warps": "false"}),
-        json!({"input:follow_mouse_threshold": -0.1}),
-        json!({"input:follow_mouse_threshold": 1001}),
-        json!({"input:follow_mouse_shrink": 301}),
+fn only_known_options_with_values_of_their_kind_get_to_the_compositor() {
+    for (key, value) in [
+        ("exec", Whole(1)),
+        ("input:follow_mouse\"] = 1 }); evil()", Whole(1)),
+        ("input:follow_mouse", Switch(true)),
+        ("input:follow_mouse", Whole(4)),
+        ("input:follow_mouse", Whole(-1)),
+        ("input:follow_mouse", Fraction(1.5)),
+        ("cursor:no_warps", Whole(1)),
+        ("input:follow_mouse_threshold", Fraction(-0.1)),
+        ("input:follow_mouse_threshold", Fraction(1001.0)),
+        ("input:follow_mouse_threshold", Fraction(f64::NAN)),
+        ("input:follow_mouse_shrink", Whole(301)),
     ] {
-        assert!(command(&values(input)).is_err());
+        let refused = refused::<NotChanged>(command(&values([(key, value)])).unwrap_err());
+        assert!(matches!(refused, Refused::Invalid { .. }), "{refused:?}");
     }
     assert!(command(&Values::new()).is_err());
     for (key, kind) in OPTIONS {
         let value = match kind {
-            Bool => json!(true),
-            Int(max) => json!(max),
-            Float(max) => json!(max),
+            Bool => Switch(true),
+            Int(max) => Whole(*max),
+            Float(max) => Fraction(*max),
         };
-        assert!(command(&Values::from([((*key).into(), value)])).is_ok());
+        assert!(command(&values([(key, value)])).is_ok());
     }
     assert_eq!(
-        command(&values(json!({"cursor:no_warps": true}))).unwrap(),
+        command(&values([("cursor:no_warps", Switch(true))])).unwrap(),
         "hl.config({ [\"cursor.no_warps\"] = true })"
     );
-    assert!(serde_json::from_value::<Patch>(json!({"values": {}, "command": "exec"})).is_err());
-    assert!(serde_json::from_value::<Empty>(json!({"values": {}})).is_err());
-    assert!(same("input:follow_mouse_threshold", &json!(1.0), &json!(1)));
+    assert!(same(&Fraction(1.0), &Fraction(1.00001)));
+}
+
+/// What an older daemon saved is still read, also a whole number for a fraction.
+#[tokio::test]
+async fn the_file_has_the_values_as_the_compositor_writes_them() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("focus.json");
+    let file = r#"{"saved":{"cursor:no_warps":true,"input:follow_mouse":2,
+        "input:follow_mouse_threshold":1},"previous":{"input:follow_mouse_threshold":0.5}}"#;
+    std::fs::write(&path, file).unwrap();
+    let document = Document::load(&path).await.unwrap();
+    let saved = values([
+        ("cursor:no_warps", Switch(true)),
+        ("input:follow_mouse", Whole(2)),
+        ("input:follow_mouse_threshold", Fraction(1.0)),
+    ]);
+    assert_eq!(document.saved, saved);
+    document.save(&path).await.unwrap();
+    assert_eq!(Document::load(&path).await.unwrap(), document);
+
+    // A wrong file is nothing that the caller of a method did.
+    std::fs::write(&path, r#"{"saved":{"exec":1},"previous":{}}"#).unwrap();
+    let wrong = refused::<NotChanged>(Document::load(&path).await.unwrap_err());
+    assert!(matches!(wrong, Refused::Failed { .. }), "{wrong:?}");
 }
 #[tokio::test]
 async fn sparse_preferences_are_verified_persistent_reapplied_and_restorable() {
@@ -98,13 +126,17 @@ async fn sparse_preferences_are_verified_persistent_reapplied_and_restorable() {
         backend.calls.borrow().is_empty(),
         "opening settings is read-only"
     );
-    let patch = values(json!({"input:follow_mouse": 0, "misc:mouse_move_focuses_monitor": false}));
+    let patch = values([
+        ("input:follow_mouse", Whole(0)),
+        ("misc:mouse_move_focuses_monitor", Switch(false)),
+    ]);
     let result = change(&backend, Some(patch.clone()), &store, &path)
         .await
         .unwrap();
     assert_eq!(result.saved, patch);
     assert_eq!(
-        result.values["cursor:no_warps"], false,
+        result.values["cursor:no_warps"],
+        Switch(false),
         "unowned settings are untouched"
     );
     reconcile(&backend, &store, &path).await.unwrap();
@@ -118,7 +150,7 @@ async fn sparse_preferences_are_verified_persistent_reapplied_and_restorable() {
     assert_eq!(backend.calls.borrow().len(), 2);
     change(
         &backend,
-        Some(values(json!({"input:follow_mouse": 2}))),
+        Some(values([("input:follow_mouse", Whole(2))])),
         &store,
         &path,
     )
@@ -130,7 +162,7 @@ async fn sparse_preferences_are_verified_persistent_reapplied_and_restorable() {
         "reset restores the values before the first override"
     );
     assert!(reset.saved.is_empty());
-    let saved: Document = load_json_or_default(&path, "test").await.unwrap();
+    let saved = Document::load(&path).await.unwrap();
     assert_eq!(saved, Document::default());
 }
 #[tokio::test]
@@ -149,10 +181,10 @@ async fn invalid_unsupported_unacknowledged_and_ineligible_changes_are_not_saved
         let store = StateStore::default();
         let mut backend = fake();
         let original = backend.values.borrow().clone();
-        let mut patch = values(json!({"input:follow_mouse": 0}));
+        let mut patch = values([("input:follow_mouse", Whole(0))]);
         match failure {
-            "invalid" => patch = values(json!({"exec": 1})),
-            "unsupported" => patch = values(json!({"input:focus_on_close": 1})),
+            "invalid" => patch = values([("exec", Whole(1))]),
+            "unsupported" => patch = values([("input:focus_on_close", Whole(1))]),
             "rejected" => backend.reject.set(true),
             "unacknowledged" => backend.ignore.set(true),
             "session" => backend.ineligible.set(true),
@@ -160,10 +192,17 @@ async fn invalid_unsupported_unacknowledged_and_ineligible_changes_are_not_saved
             "resume" => backend.resume = Some(store.clone()),
             _ => unreachable!(),
         }
-        assert!(
-            change(&backend, Some(patch), &store, &path).await.is_err(),
-            "{failure}"
-        );
+        let result = change(&backend, Some(patch), &store, &path).await;
+        let refused = refused::<NotChanged>(result.unwrap_err());
+        match failure {
+            "invalid" => assert!(matches!(refused, Refused::Invalid { .. })),
+            "unsupported" => assert_eq!(refused, Refused::Said(NotChanged::NoCompositor)),
+            "unacknowledged" => assert_eq!(refused, Refused::Said(NotChanged::NotShown)),
+            "sleep" | "resume" => assert_eq!(refused, Refused::Said(NotChanged::Sleep)),
+            // It is not put back either.
+            "rejected" => assert_eq!(refused, Refused::Unknown(Unknown::Unconfirmed)),
+            _ => assert!(matches!(refused, Refused::Failed { .. }), "{refused:?}"),
+        }
         assert!(!path.exists(), "{failure} must not persist");
         assert_eq!(*backend.values.borrow(), original);
     }
@@ -181,7 +220,7 @@ async fn failed_persistence_rolls_back_compositor_and_unsupported_saved_options_
     assert!(
         change(
             &backend,
-            Some(values(json!({"input:follow_mouse": 0}))),
+            Some(values([("input:follow_mouse", Whole(0))])),
             &store,
             &blocker
         )
@@ -197,15 +236,11 @@ async fn failed_persistence_rolls_back_compositor_and_unsupported_saved_options_
     backend.calls.borrow_mut().clear();
     backend.obstruct_save = None;
     let path = dir.path().join("focus.json");
-    save_json_atomic(
-        &path,
-        &Document {
-            saved: values(json!({"input:focus_on_close": 2})),
-            previous: values(json!({"input:focus_on_close": 0})),
-        },
-    )
-    .await
-    .unwrap();
+    let document = Document {
+        saved: values([("input:focus_on_close", Whole(2))]),
+        previous: values([("input:focus_on_close", Whole(0))]),
+    };
+    document.save(&path).await.unwrap();
     let state = reconcile(&backend, &store, &path).await.unwrap();
     assert!(state.error.is_some());
     assert!(!state.values.contains_key("input:focus_on_close"));

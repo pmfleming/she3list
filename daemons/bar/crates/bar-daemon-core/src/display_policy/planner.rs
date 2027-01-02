@@ -1,7 +1,7 @@
 use std::time::{Duration, Instant};
 
+use super::Output;
 use anyhow::{Result, bail};
-use bar_api::displays::output::Observed as Output;
 use shelllist_hyprland::monitor::{self, Mode, Position, Rule};
 
 const SETTLE: Duration = Duration::from_secs(5);

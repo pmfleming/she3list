@@ -5,6 +5,10 @@ use std::sync::{
 
 use bar_api::{
     activity::{ActivityChanged, location::TimezoneChanged},
+    compositor::{
+        PreferencesChanged, WorkAreaChanged, displays::DisplaysChanged,
+        workspaces::WorkspacesChanged,
+    },
     notifications::{active::NotificationActiveChanged, settings::NotificationsChanged},
     power::{
         battery::BatteryChanged,
@@ -13,9 +17,10 @@ use bar_api::{
     },
     published::Published,
 };
+use futures::StreamExt as _;
 use serde::Serialize;
 use serde_json::Value;
-use shelllist_daemon_core::socket::Answer;
+use shelllist_daemon_core::{api::Watch, socket::Answer};
 use shelllist_daemon_tokio::frames::States;
 use std::collections::BTreeMap;
 use std::sync::Mutex;
@@ -33,8 +38,8 @@ pub(crate) use feeds::Stated;
 
 use crate::activity::notifications::model::{NotificationActiveState, NotificationState};
 use crate::model::{
-    ActivityState, AudioState, BarSnapshot, BatteryState, BrightnessState, CompositorState,
-    MediaState, OsdHardwareState, PowerProfileState, PowerSleepState, SleepOperation,
+    ActivityState, AudioState, BarSnapshot, BatteryState, BrightnessState, MediaState,
+    OsdHardwareState, PowerProfileState, PowerSleepState, PreferenceState, SleepOperation,
     TimezoneState, UpdateState, WorkAreaState, WorkspaceState,
 };
 
@@ -243,6 +248,17 @@ impl StateStore {
         }
     }
 
+    /// What `compositor-daemon` has, all at one moment.
+    pub(crate) async fn compositor_snapshot(&self) -> bar_api::compositor::CompositorSnapshot {
+        let snapshot = self.snapshot.read().await;
+        bar_api::compositor::CompositorSnapshot {
+            workspaces: self.published_in::<WorkspacesChanged>(&snapshot),
+            work_area: self.published_in::<WorkAreaChanged>(&snapshot),
+            preferences: self.published_in::<PreferencesChanged>(&snapshot),
+            displays: self.published_in::<DisplaysChanged>(&snapshot),
+        }
+    }
+
     /// What `notification-daemon` has, all at one moment.
     pub(crate) async fn notification_snapshot(
         &self,
@@ -274,9 +290,28 @@ impl StateStore {
     /// For who watches a stream. No change can fall between the state and what follows it,
     /// because both are taken under the lock that every change needs.
     pub(crate) async fn watch<W: Stated>(&self) -> Answer<States<W>, W::Refused> {
+        self.watch_while::<W>(()).await
+    }
+
+    /// The same, with something that is there for as long as somebody watches.
+    async fn watch_while<W: Stated>(
+        &self,
+        held: impl Send + Sync + 'static,
+    ) -> Answer<States<W>, W::Refused> {
         let snapshot = self.snapshot.read().await;
-        let changes = self.feeds[W::NAME].listen();
+        let changes = self.feeds[W::NAME].listen().map(move |change| {
+            let _held = &held;
+            change
+        });
         States::with(&self.published_in::<W>(&snapshot), changes)
+    }
+
+    /// The daemon only looks for the work areas while somebody watches them.
+    pub(crate) async fn watch_work_area(
+        &self,
+    ) -> Answer<States<WorkAreaChanged>, <WorkAreaChanged as Watch>::Refused> {
+        self.watch_while(Interest::register(&self.work_area_demand))
+            .await
     }
 
     pub(crate) fn subscribe_domains(&self, streams: &[&str]) -> DomainReceivers {
@@ -364,6 +399,8 @@ impl StateStore {
         update_theme(crate::theme::ThemeRoles) => theme, crate::protocol::stream::THEME;
         update_activity(ActivityState) => activity, crate::protocol::stream::ACTIVITY;
         update_workspaces(WorkspaceState) => workspaces, crate::protocol::stream::WORKSPACES;
+        update_work_area(WorkAreaState) => workarea, crate::protocol::stream::WORKAREA;
+        update_preferences(PreferenceState) => compositor, crate::protocol::stream::COMPOSITOR;
         update_timezone(TimezoneState) => timezone, crate::protocol::stream::TIMEZONE;
         update_updates(UpdateState) => updates, crate::protocol::stream::UPDATES;
         update_notification_active(NotificationActiveState) => notification_active, crate::protocol::stream::NOTIFICATION_ACTIVE;
@@ -464,17 +501,13 @@ impl StateStore {
     pub(crate) fn stream_interests(&self, streams: &[String]) -> Vec<Interest> {
         let subscribed = |name: &str| streams.iter().any(|stream| stream == name);
         let mut interests = Vec::new();
-        if subscribed(crate::protocol::stream::WORKAREA) {
-            interests.push(self.work_area_interest());
-        }
+
         if subscribed(crate::protocol::stream::OSD_HARDWARE) {
             interests.push(self.osd_hardware_interest());
         }
         interests
     }
-    pub(crate) fn work_area_interest(&self) -> Interest {
-        Interest::register(&self.work_area_demand)
-    }
+
     pub(crate) fn work_area_demand(&self) -> tokio::sync::watch::Receiver<usize> {
         self.work_area_demand.subscribe()
     }
@@ -483,27 +516,6 @@ impl StateStore {
     }
     pub(crate) fn osd_hardware_demand(&self) -> tokio::sync::watch::Receiver<usize> {
         self.osd_hardware_demand.subscribe()
-    }
-    pub(crate) async fn update_work_area(&self, mut value: WorkAreaState) {
-        let mut snapshot = self.snapshot.write().await;
-        value.revision = snapshot.workarea.revision;
-        if value == snapshot.workarea {
-            return;
-        }
-        value.revision = value.revision.saturating_add(1);
-        snapshot.workarea = value;
-        self.publish(&mut snapshot, crate::protocol::stream::WORKAREA);
-    }
-
-    pub(crate) async fn update_compositor(&self, mut value: CompositorState) {
-        let mut snapshot = self.snapshot.write().await;
-        value.revision = snapshot.compositor.revision;
-        if value == snapshot.compositor {
-            return;
-        }
-        value.revision = value.revision.saturating_add(1);
-        snapshot.compositor = value;
-        self.publish(&mut snapshot, crate::protocol::stream::COMPOSITOR);
     }
 
     pub(crate) async fn update_power_sleep(&self, value: PowerSleepState) {

@@ -1,5 +1,6 @@
 use super::*;
-use bar_api::displays::{layout::Advanced, output::Hardware};
+use crate::display_policy::output::Hardware;
+use bar_api::compositor::displays::layout::Advanced;
 
 fn available(f: &Fixture) {
     let mut outputs = f.backend.outputs.borrow_mut();
@@ -62,7 +63,7 @@ async fn rollback_journal_survives_an_unobserved_restoration() {
     proposed.outputs[0].advanced.vrr = Some(true);
     let id = f.preview(proposed).await.unwrap().trial.unwrap().id;
     f.backend.ignore_advanced.set(true);
-    assert!(f.finish(&id, false).await.is_err());
+    assert_eq!(said(f.finish(&id, false).await), NotChanged::NotShown);
     assert!(f.document().await.trial.is_some());
     f.backend.ignore_advanced.set(false);
     f.finish(&id, false).await.unwrap();
@@ -75,13 +76,13 @@ async fn unknown_and_unsupported_advanced_settings_never_mutate() {
     let mut f = Fixture::new();
     let mut proposed = Layout::observed(&f.backend.outputs.borrow());
     proposed.outputs[0].advanced.vrr = Some(true);
-    assert!(f.preview(proposed).await.is_err());
+    assert_eq!(impossible(f.preview(proposed).await), Problem::Advanced);
     assert!(!f.path.exists());
     available(&f);
     f.backend.outputs.borrow_mut()[0].hardware_details.hdr = Some(false);
     let mut proposed = Layout::observed(&f.backend.outputs.borrow());
     proposed.outputs[0].advanced.color = Some("hdr".into());
-    assert!(f.preview(proposed).await.is_err());
+    assert_eq!(impossible(f.preview(proposed).await), Problem::Advanced);
     assert!(!f.path.exists());
     assert!(f.backend.calls.borrow().is_empty());
 }

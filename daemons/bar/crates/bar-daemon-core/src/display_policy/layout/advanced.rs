@@ -1,7 +1,9 @@
 //! Explicit per-output settings, with unknown telemetry kept distinct from off.
-use super::Output;
-use anyhow::{Result, ensure};
-pub(crate) use bar_api::displays::{layout::Advanced, output::Options};
+use super::{NotChanged, Output, Problem, need};
+use anyhow::Result;
+pub(crate) use bar_api::compositor::displays::{layout::Advanced, output::Options};
+
+const ADVANCED: NotChanged = NotChanged::Impossible(Problem::Advanced);
 
 /// What the display can do, and what it does.
 pub(crate) trait AdvancedRules: Sized {
@@ -57,45 +59,54 @@ impl AdvancedRules for Advanced {
     fn validate_for(&self, output: &Output) -> Result<()> {
         self.wire().validate()?;
         let actual = Self::observed(output);
-        ensure!(
+        need!(
             self.vrr.is_none() || actual.vrr.is_some(),
+            ADVANCED,
             "VRR readback unavailable"
         );
-        ensure!(
+        need!(
             self.bit_depth.is_none() || actual.bit_depth.is_some(),
+            ADVANCED,
             "Bit-depth readback unavailable"
         );
-        ensure!(
+        need!(
             self.color.is_none() || actual.color.is_some(),
+            ADVANCED,
             "Color readback unavailable"
         );
-        ensure!(
+        need!(
             self.sdr_brightness.is_none() || actual.sdr_brightness.is_some(),
+            ADVANCED,
             "SDR brightness readback unavailable"
         );
-        ensure!(
+        need!(
             self.sdr_saturation.is_none() || actual.sdr_saturation.is_some(),
+            ADVANCED,
             "SDR saturation readback unavailable"
         );
         let hardware = &output.hardware_details;
-        ensure!(
+        need!(
             self.vrr != Some(true)
                 || actual.vrr == Some(true)
                 || hardware.vrr_capable == Some(true),
+            ADVANCED,
             "Display does not report VRR support"
         );
         if self.color != actual.color {
             match self.color.as_deref() {
-                Some("hdr" | "hdredid") => ensure!(
+                Some("hdr" | "hdredid") => need!(
                     hardware.hdr == Some(true),
+                    ADVANCED,
                     "Display does not report HDR support"
                 ),
-                Some("wide") => ensure!(
+                Some("wide") => need!(
                     hardware.bt2020 == Some(true),
+                    ADVANCED,
                     "Display does not report wide-color support"
                 ),
-                Some("edid") => ensure!(
+                Some("edid") => need!(
                     hardware.chroma == Some(true),
+                    ADVANCED,
                     "Display does not report EDID primaries"
                 ),
                 _ => {}

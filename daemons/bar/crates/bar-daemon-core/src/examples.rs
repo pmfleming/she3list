@@ -1,33 +1,32 @@
 //! For the tests: a state of every stream where everything optional is present.
 use std::collections::BTreeMap;
 
-use bar_api::examples;
+use bar_api::{compositor::examples as compositor, examples};
 
 use crate::{
-    display_policy::DisplayPolicyState,
-    model::{BarSnapshot, CompositorState, UpdateState, WorkAreaState, WorkspaceState},
+    display_policy::{DisplayPolicyState, Output},
+    model::{BarSnapshot, UpdateState},
     state::StateStore,
 };
 
 pub(crate) fn snapshot() -> BarSnapshot {
-    let displays = examples::display_policy();
+    let displays = compositor::displays();
+    let output = |it: bar_api::compositor::displays::output::Output| Output {
+        id: it.id,
+        name: it.name,
+        width: it.width,
+        height: it.height,
+        scale: it.scale,
+        refresh_rate: it.refresh_rate,
+        ..Default::default()
+    };
     BarSnapshot {
         publications: BTreeMap::new(),
         theme: crate::theme::scheme(material_colors::color::Argb::from_u32(0xff008577), true),
         activity: bar_api::activity::examples::activity(),
-        workspaces: WorkspaceState {
-            available: true,
-            ..Default::default()
-        },
-        workarea: WorkAreaState {
-            available: true,
-            ..Default::default()
-        },
-        compositor: CompositorState {
-            available: true,
-            animations_enabled: Some(false),
-            ..Default::default()
-        },
+        workspaces: compositor::workspaces(),
+        workarea: compositor::work_area(),
+        compositor: compositor::preferences(),
         media: examples::media(),
         audio: examples::audio(),
         brightness: examples::brightness(),
@@ -42,7 +41,7 @@ pub(crate) fn snapshot() -> BarSnapshot {
             status: displays.status,
             docking_state: displays.docking_state,
             error: displays.error,
-            outputs: displays.outputs.into_iter().map(|it| it.observed).collect(),
+            outputs: displays.outputs.into_iter().map(output).collect(),
             layout: displays.layout,
             focus: displays.focus,
             configured_outputs: displays.configured_outputs,
@@ -66,7 +65,7 @@ pub(crate) async fn publish(state: &StateStore, snapshot: BarSnapshot) {
     state.update_activity(snapshot.activity).await;
     state.update_workspaces(snapshot.workspaces).await;
     state.update_work_area(snapshot.workarea).await;
-    state.update_compositor(snapshot.compositor).await;
+    state.update_preferences(snapshot.compositor).await;
     state.update_media(snapshot.media).await;
     state.update_audio(snapshot.audio).await;
     state.update_brightness(snapshot.brightness).await;

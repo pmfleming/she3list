@@ -1,8 +1,10 @@
-//! Additive bar-api display projection. Raw compositor fields remain for older
-//! clients; new clients never need to parse modes or resolve mirror IDs.
+//! The displays for others, who never need to read a mode or to look up whom a mirror shows.
 use super::{Output, Setting, advanced, connector, mode};
 use crate::display_policy::rules::*;
-use bar_api::displays::output::{self, Mode};
+use bar_api::compositor::displays::{
+    layout::Advanced,
+    output::{self, Mode},
+};
 
 fn parse(id: &str) -> Option<Mode> {
     let (width, height, rate) = mode(id)?;
@@ -56,10 +58,31 @@ pub(crate) fn describe(outputs: Vec<Output>) -> Vec<output::Output> {
         {
             modes.insert(0, current);
         }
+        let hardware = &output.hardware_details;
         output::Output {
-            advanced_observed: bar_api::displays::layout::Advanced::observed(output),
+            id: output.id,
+            name: output.name.clone(),
+            description: output.description.clone(),
+            make: output.make.clone(),
+            model: output.model.clone(),
+            serial: output.serial.clone(),
+            width: output.width,
+            height: output.height,
+            disabled: output.disabled,
+            focused: output.focused,
+            scale: output.scale,
+            refresh_rate: output.refresh_rate,
+            x: output.x,
+            y: output.y,
+            transform: output.transform,
+            hardware: output::Hardware {
+                hdr: hardware.hdr,
+                bt2020: hardware.bt2020,
+                chroma: hardware.chroma,
+                vrr_capable: hardware.vrr_capable,
+            },
+            advanced_observed: Advanced::observed(output),
             advanced_options: advanced::options(output),
-            observed: output.clone(),
             supported: connector(&output.name),
             internal: output.internal(),
             current_mode,

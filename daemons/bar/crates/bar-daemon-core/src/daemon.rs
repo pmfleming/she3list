@@ -12,6 +12,7 @@ use crate::{
 use self::{subscriptions::BarDaemon, tasks::MonitorTasks};
 
 mod activity;
+mod compositor;
 mod notifications;
 mod owner;
 #[cfg(test)]
@@ -67,13 +68,6 @@ async fn reserve_startup(
     Ok(())
 }
 
-type ApiFactory = fn(StateStore, MediaService, crate::brightness::BrightnessService) -> ApiService;
-type Spawn = fn(tasks::Inputs) -> MonitorTasks;
-struct Assembly {
-    component: crate::component::Component,
-    api: ApiFactory,
-    spawn: Spawn,
-}
 pub(crate) async fn run_component(
     component: crate::component::Component,
     native: bar_native_api::NativeProviders,
@@ -83,31 +77,10 @@ pub(crate) async fn run_component(
         Component::Power => return power::run(native).await,
         Component::Activity => return activity::run(native).await,
         Component::Notifications => return notifications::run(native).await,
-        _ => {}
+        Component::Compositor => return compositor::run(native).await,
+        Component::Bar => {}
     }
     let shutdown = shelllist_daemon_tokio::Shutdown::register()?;
-    let (api, spawn): (ApiFactory, Spawn) = match component {
-        Component::Bar => (ApiService::new, MonitorTasks::bar),
-        Component::Compositor => (ApiService::without_audio, MonitorTasks::compositor),
-        _ => unreachable!("it runs by itself"),
-    };
-    run(
-        Assembly {
-            component,
-            api,
-            spawn,
-        },
-        native,
-        shutdown,
-    )
-    .await
-}
-async fn run(
-    assembly: Assembly,
-    native: bar_native_api::NativeProviders,
-    shutdown: shelllist_daemon_tokio::Shutdown,
-) -> Result<()> {
-    let component = assembly.component;
     let mut state = StateStore::for_component(component);
     state.native = native;
     // Claim component ownership before opening persistent stores.
@@ -117,7 +90,7 @@ async fn run(
         .context("start bar-daemon D-Bus connection")?;
     // A private reservation serializes store startup without advertising readiness.
     reserve_startup(&connection, component).await?;
-    serve(assembly, state, connection, shutdown).await
+    serve(component, state, connection, shutdown).await
 }
 
 /// Export the interface and claim the name, which is the readiness boundary.
@@ -136,22 +109,21 @@ async fn publish(
 
 /// Serve clients until a stop signal or a failure.
 async fn serve(
-    assembly: Assembly,
+    component: crate::component::Component,
     state: StateStore,
     connection: zbus::Connection,
     shutdown: shelllist_daemon_tokio::Shutdown,
 ) -> Result<()> {
-    let component = assembly.component;
     let media = MediaService::default();
     let brightness = crate::brightness::BrightnessService::new(state.clone());
-    let api = (assembly.api)(state.clone(), media.clone(), brightness.clone());
+    let api = ApiService::new(state.clone(), media.clone(), brightness.clone());
     let daemon = BarDaemon::new(api.serving(component), state.clone());
     let subscriptions = Arc::clone(&daemon.subscriptions);
     if let Err(error) = publish(&connection, component, daemon).await {
         subscriptions.shutdown().await;
         return Err(error);
     }
-    let tasks = (assembly.spawn)(tasks::Inputs {
+    let tasks = MonitorTasks::bar(tasks::Inputs {
         state: state.clone(),
         media,
         brightness,
@@ -169,7 +141,7 @@ async fn serve(
     let (mut result, joined) = tokio::select! {
         () = shutdown.wait() => (Ok(()), false),
         error = tasks.failure() => (Err(error), false),
-        error = state.compositor_failure(), if component.owns_stream(crate::protocol::stream::WORKSPACES) => (Err(error), false),
+
         result = &mut listener => (result.context("join bar socket listener").and_then(|r| r), true),
     };
     let _ = stop.send(());

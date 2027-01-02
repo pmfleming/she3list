@@ -4,7 +4,7 @@ The messages are types in `api/bar`, with their fields and limits; this file has
 types do not say. Every method answers with its result or with a refusal. A refusal has a
 stable `code` (`ErrorCode`) and a `message` for a person, whose words may change.
 
-`power-daemon`, `activity-daemon` and `notification-daemon` speak no JSON any more: their methods and streams are on the [binary socket](../README.md#the-sockets). [`battery.md`](battery.md) and [`power-sleep.md`](power-sleep.md) say what the first one does, [`notifications.md`](notifications.md) what the last one does, and what the second one does is [below](#the-state-of-activity-daemon).
+This is what `bar-daemon` speaks. The methods and streams of the other four daemons are on the [binary socket](../README.md#the-sockets). [`battery.md`](battery.md) and [`power-sleep.md`](power-sleep.md) say what `power-daemon` does, [`notifications.md`](notifications.md) what `notification-daemon` does, [`display-layouts.md`](display-layouts.md) and [`display-focus.md`](display-focus.md) with [the two sections](#workspaces) here what `compositor-daemon` does, and what `activity-daemon` does is [below](#the-state-of-activity-daemon).
 
 ## JSONL transport
 
@@ -22,7 +22,7 @@ The client emits correlated `response` records and asynchronous `event` records.
 ## Methods
 
 - `bar.snapshot`
-- `workspace.focus`
+
 - `media.operation`
 - `audio.adjust`
 - `audio.setMuted`
@@ -57,13 +57,17 @@ and player identity alone remain unknown; clients should use ±30-second seek fo
 unknown/video/podcast content unless explicitly overridden. Capabilities remain
 independent of mode.
 
+## Workspaces
+
+`workspaces.changed` has the focused display, a summary of every display and workspace, and the
+active window with its title, class, workspace, fullscreen and floating state. `strip` is what a bar
+shows: the workspaces of each display in their order, with a landing pad, those that were lent for a
+launch and those somebody made.
+
 ## Compositor preferences
 
-`bar.snapshot` includes `compositor: {available, revision, animations_enabled, error}`;
-`compositor.changed` publishes the same state on subscription and changes.
-`revision` increases only on changes within the daemon lifetime; clients reject
-older snapshot replies and reset their revision fence after transport loss.
-`animations_enabled` is null until a successful native Hyprland observation.
+`compositor.changed` says whether the compositor is set to animate.
+`animations_enabled` is `None` until a successful native Hyprland observation.
 Errors mark the state unavailable and retain the last known boolean rather than
 silently enabling motion. One shared worker refreshes on startup, config reloads
 and event-socket reconnect/disconnect, using the existing Hyprland event listener.
@@ -73,14 +77,11 @@ Requests use the framework's bounded native socket transport, never `hyprctl`
 subprocesses. This is independent of display-control permissions.
 
 UI environment overrides, animation choice and scoped layer-window rules remain
-frontend-owned. Deploy the framework, daemon and frontend together for the new
-additive stream; clients must not fall back to their own compositor-option parser.
+frontend-owned. Clients must not fall back to their own compositor-option parser.
 
 ## Streams
 
-- `compositor.changed`
 
-- `workspaces.changed`
 - `media.changed`
 - `audio.changed`
 - `brightness.changed`
@@ -91,7 +92,7 @@ additive stream; clients must not fall back to their own compositor-option parse
 
 A subscription first receives `subscribed` with the current complete domain state. Later events are `changed`; a slow subscriber receives `lagged` and should request `bar.snapshot` to recover all domains atomically.
 
-`workspaces.changed` includes the focused monitor, monitor/workspace summaries, and an optional normalized `active_window` object with title, class, workspace, fullscreen, and floating state. `media.changed` player entries include artwork plus MPRIS duration, observed position, observation time, and playback rate. Optional YouTube enrichment adds a default-empty `metadata_sources` map identifying only filled fields (`title`, `artist`, `art_url`) as `youtube-oembed`; supplied MPRIS values are never overwritten. Enriched artwork is a private temporary local-file URL, not a remote fetch instruction. See [media metadata](media.md) for opt-in and cache lifetimes. Clients can animate progress between observations while playing; `Seeked` and property changes publish corrected observations.
+`media.changed` player entries include artwork plus MPRIS duration, observed position, observation time, and playback rate. Optional YouTube enrichment adds a default-empty `metadata_sources` map identifying only filled fields (`title`, `artist`, `art_url`) as `youtube-oembed`; supplied MPRIS values are never overwritten. Enriched artwork is a private temporary local-file URL, not a remote fetch instruction. See [media metadata](media.md) for opt-in and cache lifetimes. Clients can animate progress between observations while playing; `Seeked` and property changes publish corrected observations.
 
 ## The state of `activity-daemon`
 

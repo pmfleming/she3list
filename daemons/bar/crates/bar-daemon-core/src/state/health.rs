@@ -1,4 +1,6 @@
 //! What a state says when the monitor behind it has stopped.
+use bar_api::compositor::displays::DisplayPolicyState;
+
 use crate::model::BarSnapshot;
 
 /// A state with a word about whether it can be relied on.
@@ -20,6 +22,7 @@ macro_rules! observed {
             use crate::protocol::stream;
             match stream {
                 $(stream::$stream => snapshot.$field.failed(reason),)+
+                stream::DISPLAY_POLICY => snapshot.display_policy.failed(reason),
                 // The theme is set and not observed, so nothing behind it can stop.
                 stream::THEME => {}
                 other => unreachable!("no state for {other}"),
@@ -28,13 +31,19 @@ macro_rules! observed {
     };
 }
 
+impl<O> Observed for DisplayPolicyState<O> {
+    fn failed(&mut self, reason: &str) {
+        self.available = false;
+        self.error = Some(reason.into());
+    }
+}
+
 observed! {
     ACTIVITY => activity: crate::model::ActivityState;
     AUDIO => audio: crate::model::AudioState;
     BATTERY => battery: crate::model::BatteryState;
     BRIGHTNESS => brightness: crate::model::BrightnessState;
-    COMPOSITOR => compositor: crate::model::CompositorState;
-    DISPLAY_POLICY => display_policy: crate::display_policy::DisplayPolicyState;
+    COMPOSITOR => compositor: crate::model::PreferenceState;
     MEDIA => media: crate::model::MediaState;
     NOTIFICATIONS => notifications: crate::activity::notifications::model::NotificationState;
     NOTIFICATION_ACTIVE => notification_active:

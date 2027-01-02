@@ -1,12 +1,8 @@
 use crate::{
     audio::controller::{AudioCommand, AudioController},
     brightness::BrightnessService,
-    hyprland::HyprlandClient,
     media::MediaService,
-    protocol::{
-        Refusal,
-        session_controls::{self, WorkspaceRequest},
-    },
+    protocol::{Refusal, session_controls},
     state::StateStore,
     updates,
 };
@@ -24,7 +20,7 @@ use serde_json::Value;
 
 pub(super) struct DesktopEffects {
     state: StateStore,
-    hyprland: HyprlandClient,
+
     audio: Option<AudioController>,
     brightness: BrightnessService,
     media: MediaService,
@@ -38,22 +34,7 @@ impl DesktopEffects {
     ) -> Self {
         Self {
             state: state.clone(),
-            hyprland: HyprlandClient::default(),
             audio: crate::audio::control(state),
-            brightness,
-            media,
-        }
-    }
-
-    pub(super) fn without_audio(
-        state: StateStore,
-        media: MediaService,
-        brightness: BrightnessService,
-    ) -> Self {
-        Self {
-            state,
-            hyprland: HyprlandClient::default(),
-            audio: None,
             brightness,
             media,
         }
@@ -68,15 +49,6 @@ impl DesktopEffects {
         })?;
         let result = audio.execute(command).await;
         result.map_err(|message| Refusal::new(ErrorCode::AudioOperationFailed, message))
-    }
-    pub(super) async fn focus_workspace(&self, params: Value) -> Value {
-        let request = request!(params, WorkspaceRequest, "workspace.focus");
-        session_controls::workspace(
-            &request,
-            self.hyprland
-                .focus_workspace(request.workspace_id, request.on_current_monitor)
-                .await,
-        )
     }
 }
 

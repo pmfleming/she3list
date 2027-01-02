@@ -14,6 +14,8 @@
     members = [
       "daemons/app"
       "api/app"
+      # It has what `compositor-daemon` is asked for a workspace.
+      "api/bar"
       # Not `store`: that would take the stub of the member `store/stress` away.
       "store/src"
       "store/logic"
@@ -29,6 +31,7 @@
       ./benches
       ./packaging/systemd
       ../../api/app
+      ../../api/bar
       ../../store/Cargo.toml
       ../../store/README.md
       ../../store/src

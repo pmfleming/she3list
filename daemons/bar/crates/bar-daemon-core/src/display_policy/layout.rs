@@ -1,13 +1,17 @@
 //! Saved layouts and durable, time-limited previews. All entry points are
 //! serialized with automatic laptop policy by POLICY_WRITE in the parent.
-use super::{Backend, Output, rules::*};
+use super::{
+    Backend, Output,
+    refusal::{MOST_OUTPUTS, MOST_POSITION, SCALES, need, no, unconfirmed},
+    rules::*,
+};
 use crate::{
     paths::{data_file, load_json_or_default, save_json_atomic},
     state::StateStore,
 };
 use anyhow::{Context, Result, bail, ensure};
-use bar_api::displays::layout::Identity;
-pub(crate) use bar_api::displays::layout::{Document, Layout, Preview, Setting, Trial};
+pub(crate) use bar_api::compositor::displays::layout::{Document, Layout, Preview, Setting, Trial};
+use bar_api::compositor::displays::{NotChanged, Problem, layout::Identity};
 use shelllist_daemon_core::XdgRoot;
 use shelllist_hyprland::monitor::{self, Mode, Position, Rule};
 use std::{
@@ -42,17 +46,18 @@ impl SettingRules for Setting {
         ensure!(connector(&self.name), "Invalid display connector");
         ensure!(mode(&self.mode).is_some(), "Invalid display mode");
         ensure!(
-            self.x.abs_diff(0) <= 32768 && self.y.abs_diff(0) <= 32768,
+            self.x.unsigned_abs() <= MOST_POSITION && self.y.unsigned_abs() <= MOST_POSITION,
             "Display position is out of bounds"
         );
         ensure!(
-            self.scale.is_finite() && (0.5..=4.0).contains(&self.scale),
+            SCALES.contains(&self.scale),
             "Display scale must be between 0.5 and 4"
         );
         ensure!(self.transform <= 7, "Invalid display rotation");
-        ensure!(
+        need!(
             self.mirror_of.is_empty()
                 || (connector(&self.mirror_of) && self.mirror_of != self.name),
+            NotChanged::Impossible(Problem::Mirror),
             "Invalid mirror source"
         );
         Ok(())
@@ -134,7 +139,7 @@ impl SettingRules for Setting {
     }
 }
 
-fn connector(value: &str) -> bool {
+pub(super) fn connector(value: &str) -> bool {
     ["eDP-", "LVDS-", "DSI-", "DP-", "HDMI-A-"]
         .iter()
         .any(|prefix| value.starts_with(prefix) && value.len() > prefix.len())
@@ -143,7 +148,7 @@ fn connector(value: &str) -> bool {
             .bytes()
             .all(|c| c.is_ascii_alphanumeric() || c == b'-')
 }
-fn mode(value: &str) -> Option<(u32, u32, f64)> {
+pub(super) fn mode(value: &str) -> Option<(u32, u32, f64)> {
     let value = value.strip_suffix("Hz").unwrap_or(value);
     if value.len() > 40
         || !value
@@ -185,51 +190,61 @@ impl LayoutRules for Layout {
     }
     fn validate(&self, outputs: &[Output], complete: bool) -> Result<()> {
         ensure!(
-            !self.outputs.is_empty() && self.outputs.len() <= 16,
+            (1..=MOST_OUTPUTS).contains(&self.outputs.len()),
             "Choose between one and sixteen outputs"
         );
         let mut seen = HashSet::new();
         for setting in &self.outputs {
             setting.validate()?;
             ensure!(seen.insert(&setting.name), "Duplicate display connector");
+            let gone = || {
+                no(
+                    NotChanged::Changed,
+                    "Display disconnected; refresh the layout",
+                )
+            };
             let output = outputs
                 .iter()
                 .find(|o| o.name == setting.name)
-                .context("Display disconnected; refresh the layout")?;
+                .ok_or_else(gone)?;
             if setting.enabled {
                 setting.advanced.validate_for(output)?;
                 if !setting.mirror_of.is_empty() {
-                    ensure!(
+                    need!(
                         self.outputs
                             .iter()
                             .any(|source| source.name == setting.mirror_of
                                 && source.enabled
                                 && source.mirror_of.is_empty()),
+                        NotChanged::Impossible(Problem::Mirror),
                         "Mirror source must be an enabled independent display (no chains or cycles)"
                     );
                 }
-                ensure!(
+                need!(
                     output
                         .available_modes
                         .iter()
                         .any(|m| same_mode(&setting.mode, m))
                         || same_mode(&setting.mode, &Setting::observed_mode(output)),
+                    NotChanged::Impossible(Problem::Mode),
                     "Mode is not advertised by this display"
                 );
             }
         }
-        ensure!(
+        need!(
             self.outputs
                 .iter()
                 .any(|o| o.enabled && o.mirror_of.is_empty()),
+            NotChanged::Impossible(Problem::AllOff),
             "Cannot disable every display"
         );
         if complete {
-            ensure!(
+            need!(
                 outputs
                     .iter()
                     .filter(|o| connector(&o.name))
                     .all(|o| seen.contains(&o.name)),
+                NotChanged::Impossible(Problem::Incomplete),
                 "Display topology changed; refresh the layout"
             );
         }
@@ -338,8 +353,9 @@ pub(super) async fn ensure_policy_change_allowed() -> Result<()> {
 }
 async fn ensure_policy_change_allowed_at(path: &Path) -> Result<()> {
     let doc: Document = load_json_or_default(path, "display layout").await?;
-    ensure!(
+    need!(
         doc.trial.is_none(),
+        NotChanged::OnTrial,
         "Confirm or revert the display layout before changing docking policy"
     );
     Ok(())
@@ -416,8 +432,9 @@ async fn restore<B: Backend>(backend: &B, previous: &Layout, store: &StateStore)
     apply(backend, &present, store).await?;
     let outputs = backend.outputs().await?;
     let present = previous.connected(&outputs)?;
-    ensure!(
+    need!(
         present.observed_in(&outputs),
+        NotChanged::NotShown,
         "Layout rollback is not yet observed; keeping the recovery journal"
     );
     Ok(())
@@ -430,19 +447,21 @@ async fn apply_setting<B: Backend>(
     generation: u64,
 ) -> Result<()> {
     backend.eligible().await?;
-    ensure!(
+    need!(
         !super::sleep_interrupted(store, generation).await,
+        NotChanged::Sleep,
         "Sleep interrupted display changes"
     );
     let outputs = backend.outputs().await?;
     let Some(output) = outputs.iter().find(|o| o.name == setting.name) else {
         return Ok(());
     };
-    ensure!(
+    need!(
         setting
             .identity
             .as_ref()
             .is_none_or(|id| id.matches(output)),
+        NotChanged::Changed,
         "Physical display changed before applying settings"
     );
     if setting.enabled {
@@ -452,24 +471,27 @@ async fn apply_setting<B: Backend>(
         return Ok(());
     }
     if !setting.enabled || !setting.mirror_of.is_empty() {
-        ensure!(
+        need!(
             !outputs.iter().any(|o| o.active()
                 && o.mirror_source(&outputs)
                     .is_some_and(|source| source.name == setting.name)),
+            NotChanged::NotShown,
             "Detach mirrors before changing their source"
         );
     }
     if setting.enabled && !setting.mirror_of.is_empty() {
-        ensure!(
+        need!(
             outputs
                 .iter()
                 .any(|o| o.name == setting.mirror_of && o.usable()),
+            NotChanged::NotShown,
             "Mirror source is not usable; keeping the current display"
         );
     }
     if !setting.enabled {
-        ensure!(
+        need!(
             outputs.iter().any(|o| o.name != setting.name && o.usable()),
+            NotChanged::NotShown,
             "No replacement display is usable; keeping fallback"
         );
     }
@@ -494,27 +516,22 @@ pub(super) fn baseline(
         .map(|o| {
             let mut modes = o.available_modes.clone();
             modes.sort();
-            serde_json::json!([
-                o.id,
-                o.name,
-                o.description,
-                Setting::observed(o, outputs),
-                modes
-            ])
+            let observed = Setting::observed(o, outputs);
+            format!("{:?}", (o.id, &o.name, &o.description, observed, modes))
         })
         .collect();
     format!(
         "{:016x}",
-        HASHER.get_or_init(RandomState::new).hash_one(
-            serde_json::json!([
+        HASHER.get_or_init(RandomState::new).hash_one(format!(
+            "{:?}",
+            (
                 policy,
                 values,
-                document.saved,
+                &document.saved,
                 document.profiles.revision,
-                document.profiles.active
-            ])
-            .to_string()
-        )
+                &document.profiles.active
+            )
+        ))
     )
 }
 
@@ -541,19 +558,22 @@ async fn preview_at<B: Backend>(
 ) -> Result<Document> {
     backend.eligible().await?;
     super::ensure_docking_settled(store).await?;
-    ensure!(
+    need!(
         !store.read(|s| s.power_sleep.preparing_for_sleep).await,
+        NotChanged::Sleep,
         "Cannot preview displays during sleep preparation"
     );
     let mut doc: Document = load_json_or_default(path, "display layout").await?;
-    ensure!(
+    need!(
         doc.trial.is_none(),
+        NotChanged::OnTrial,
         "Confirm or revert the previous layout first"
     );
     let outputs = backend.outputs().await?;
     let policy = store.read(|s| s.display_policy.policy.clone()).await;
-    ensure!(
+    need!(
         proposed.baseline == baseline(&outputs, &policy, &doc),
+        NotChanged::Changed,
         "Display baseline is stale; reload the layout"
     );
     let mut proposed = Layout {
@@ -638,30 +658,39 @@ async fn finish_at<B: Backend>(
     runtime: &mut Runtime,
 ) -> Result<Document> {
     let mut doc: Document = load_json_or_default(path, "display layout").await?;
-    let trial = doc.trial.take().context("No layout preview is pending")?;
-    ensure!(trial.id == id, "This layout preview is stale");
+    let none = || no(NotChanged::NoTrial, "No layout preview is pending");
+    let trial = doc.trial.take().ok_or_else(none)?;
+    need!(
+        trial.id == id,
+        NotChanged::NoTrial,
+        "This layout preview is stale"
+    );
     backend.eligible().await?;
     if confirm {
-        ensure!(
+        need!(
             runtime.trial.as_deref() == Some(id)
                 && now() < trial.expires_at
                 && runtime
                     .deadline
                     .is_some_and(|deadline| Instant::now() < deadline),
+            NotChanged::NoTrial,
             "Layout confirmation expired"
         );
-        ensure!(
+        need!(
             !super::sleep_interrupted(store, runtime.resume).await,
+            NotChanged::Sleep,
             "Sleep interrupted the preview"
         );
         let outputs = backend.outputs().await?;
-        ensure!(
+        need!(
             topology(&outputs) == runtime.topology,
+            NotChanged::Changed,
             "Display topology changed during the preview"
         );
         trial.proposed.validate(&outputs, true)?;
-        ensure!(
+        need!(
             trial.proposed.observed_in(&outputs),
+            NotChanged::NotShown,
             "Compositor has not applied the requested layout"
         );
         doc.manual_enablement |= trial.proposed.outputs.iter().any(|setting| {
@@ -886,8 +915,10 @@ impl<B: Backend> Tick<'_, B> {
         topology: &[(String, i64)],
     ) -> Result<Option<Document>> {
         let context = self.store.display_context.read().await.clone();
-        let key =
-            serde_json::to_string(&(doc.profiles.revision, topology, &context, self.generation))?;
+        let key = format!(
+            "{:?}",
+            (doc.profiles.revision, topology, &context, self.generation)
+        );
         let settled = runtime
             .since
             .is_none_or(|since| self.instant.duration_since(since) >= Duration::from_secs(5));
@@ -964,13 +995,15 @@ async fn profile_action_at<B: Backend>(
 ) -> Result<Document> {
     backend.eligible().await?;
     super::ensure_docking_settled(store).await?;
-    ensure!(
+    need!(
         !store.read(|s| s.power_sleep.preparing_for_sleep).await,
+        NotChanged::Sleep,
         "Cannot edit profiles during sleep preparation"
     );
     let mut doc: Document = load_json_or_default(path, "display layout").await?;
-    ensure!(
+    need!(
         doc.trial.is_none(),
+        NotChanged::OnTrial,
         "Finish the layout preview before editing profiles"
     );
     let outputs = backend.outputs().await?;
@@ -994,7 +1027,9 @@ async fn profile_action_at<B: Backend>(
             .as_mut()
             .context("Profile trial missing")?
             .profile = Some(name);
-        save_json_atomic(path, &result).await?;
+        // The layout is on the screen already.
+        let saved = save_json_atomic(path, &result).await;
+        saved.map_err(unconfirmed)?;
         return Ok(result);
     }
     let mut current = Layout::observed(&outputs);

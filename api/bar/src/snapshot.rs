@@ -5,9 +5,7 @@ use serde::{Deserialize, Deserializer, Serialize, de::Error};
 use serde_json::{Map, Value, json};
 
 use crate::{
-    Published,
-    displays::DisplayPolicyState,
-    events,
+    Published, events,
     replies::success,
     status::{
         audio::AudioState, brightness::BrightnessState, media::MediaState,
@@ -72,7 +70,7 @@ macro_rules! states {
 states! {
     Audio(AudioState) in audio, stream::AUDIO, schema;
     Brightness(BrightnessState) in brightness, stream::BRIGHTNESS, schema;
-    DisplayPolicy(DisplayPolicyState) in display_policy, stream::DISPLAY_POLICY;
+
     Media(MediaState) in media, stream::MEDIA;
     OsdHardware(OsdHardwareState) in osd_hardware, stream::OSD_HARDWARE;
     Theme(ThemeRoles) in theme, stream::THEME, schema;
@@ -118,10 +116,7 @@ pub(crate) fn by_key(states: impl Iterator<Item = (&'static Stream, Value)>) -> 
 }
 
 shelllist_daemon_core::declare_api! {
-    daemons: [
-        crate::BarDaemon,
-        crate::CompositorDaemon
-    ];
+    daemons: [crate::BarDaemon];
     reply: Reply;
     ReadSnapshot {
         name: "bar.snapshot", params: SnapshotParams, result: Snapshot, handler: snapshot,

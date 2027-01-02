@@ -44,18 +44,6 @@ impl HyprlandClient {
     pub(crate) async fn snapshot(&self) -> Result<WorkspaceState> {
         Ok(project_status(self.ipc.status().await?))
     }
-
-    pub(crate) async fn focus_workspace(
-        &self,
-        workspace_id: i64,
-        on_current_monitor: bool,
-    ) -> Result<()> {
-        self.execute(&shelllist_hyprland::lua::focus_workspace(
-            workspace_id,
-            on_current_monitor,
-        )?)
-        .await
-    }
 }
 
 #[cfg(test)]
@@ -89,7 +77,7 @@ fn project_status(status: shelllist_hyprland::workspace::Status) -> WorkspaceSta
         floating: window.floating,
     });
     WorkspaceState {
-        lifecycle: Default::default(),
+        strip: Default::default(),
         available: true,
         focused_monitor,
         active_window,

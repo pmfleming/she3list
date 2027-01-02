@@ -320,7 +320,7 @@ impl super::ApplicationService {
     }
 
     pub(crate) async fn recover_launches(&self) {
-        if let Err(error) = self.launch_journal.lock().await.recover().await {
+        if let Err(error) = self.launch_journal.lock().await.recover(&self.lender).await {
             tracing::warn!(%error, "launch recovery unavailable; no effects replayed");
         }
     }

@@ -6,6 +6,10 @@ pub(crate) use crate::activity::model::ActivityState;
 pub(crate) use bar_api::activity::location::{
     AcceptedLocation, LocationControl, LocationSource, TimezoneState,
 };
+pub(crate) use bar_api::compositor::{
+    PreferenceState, WorkAreaState,
+    workspaces::{ActiveWindow, MonitorState, Workspace, WorkspaceState},
+};
 pub(crate) use bar_api::power::battery::{
     BatteryDeviceState, BatteryHistoryPoint, BatteryHistoryState, BatteryOperationState,
     BatteryPolicyState, BatteryProfileAction, BatteryProtectionState, BatteryState, ChargeForecast,
@@ -34,7 +38,7 @@ pub(crate) struct BarSnapshot {
     #[serde(default)]
     pub workarea: WorkAreaState,
     #[serde(default)]
-    pub compositor: CompositorState,
+    pub compositor: PreferenceState,
     pub media: MediaState,
     pub audio: AudioState,
     pub brightness: BrightnessState,
@@ -52,74 +56,8 @@ pub(crate) struct BarSnapshot {
     pub timezone: TimezoneState,
 }
 
-// Snapshot data must not depend on the effectful compositor monitors.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-pub(crate) struct WorkAreaState {
-    pub available: bool,
-    pub revision: u64,
-    pub monitors: std::collections::BTreeMap<String, shelllist_hyprland::work_area::Insets>,
-    pub error: Option<String>,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-pub(crate) struct CompositorState {
-    pub available: bool,
-    pub revision: u64,
-    /// None until a successful observation; retained (but unavailable) on error.
-    pub animations_enabled: Option<bool>,
-    pub error: Option<String>,
-}
-
 pub(crate) use shelllist_update_status::api::UpdateState;
 
 pub(crate) use bar_api::status::{
     audio::AudioState, brightness::BrightnessState, osd_hardware::OsdHardwareState,
 };
-
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-pub(crate) struct WorkspaceState {
-    #[serde(default)]
-    pub lifecycle: crate::workspace::View,
-    pub available: bool,
-    pub focused_monitor: Option<String>,
-    pub active_window: Option<ActiveWindow>,
-    pub monitors: Vec<MonitorState>,
-    pub workspaces: Vec<Workspace>,
-    pub error: Option<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub(crate) struct ActiveWindow {
-    pub address: String,
-    pub title: String,
-    pub class_name: String,
-    pub initial_class: String,
-    pub workspace_id: Option<i64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub workspace_address: Option<String>,
-    pub fullscreen: bool,
-    pub floating: bool,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub(crate) struct MonitorState {
-    pub id: i64,
-    pub name: String,
-    pub focused: bool,
-    pub active_workspace_id: Option<i64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub active_workspace_address: Option<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub(crate) struct Workspace {
-    pub id: Option<i64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub address: Option<String>,
-    pub name: String,
-    pub monitor: String,
-    pub windows: u32,
-    pub urgent: bool,
-    pub fullscreen: bool,
-    pub last_window_title: String,
-}

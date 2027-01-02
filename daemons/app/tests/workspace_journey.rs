@@ -1,10 +1,4 @@
 //! Opt-in real-daemon journey. All mutations use a private compositor and bus.
-#![expect(
-    clippy::disallowed_types,
-    clippy::disallowed_macros,
-    clippy::disallowed_methods,
-    reason = "the answers of Hyprland and of the daemon that lends workspaces are JSON"
-)]
 
 use anyhow::{Context, Result, ensure};
 use app_api::{
@@ -13,8 +7,17 @@ use app_api::{
     model::{OperationResult, OperationStatus as Status, PlacementStatus},
     params::{ApplicationAction, ExecuteParams, OperationParams, QueryParams},
 };
+use bar_api::{
+    CompositorDaemon,
+    compositor::{
+        Snapshot,
+        workspaces::{
+            CloseStatus, Command as Order, Done, Lookup, ReadContext, ReadOperation, Recorded, Run,
+            Step,
+        },
+    },
+};
 use peer::{PATIENCE, Peer};
-use serde_json::{Value, json};
 use shelllist_daemon_core::{api::Daemon as _, workspace_wire::LaunchTarget};
 use shelllist_hyprland::{Client, workspace};
 use std::{
@@ -123,53 +126,45 @@ fn spawn(
             .unwrap(),
     )
 }
-async fn call(bus: &zbus::Connection, service: &str, method: &str, params: Value) -> Result<Value> {
-    let proxy = zbus::Proxy::new(
-        bus,
-        format!("org.laufan.{service}Daemon"),
-        format!("/org/laufan/{service}Daemon"),
-        format!("org.laufan.{service}Daemon2"),
-    )
-    .await?;
-    let reply: String = tokio::time::timeout(
-        Duration::from_secs(20),
-        proxy.call("Call", &(method, params.to_string())),
-    )
-    .await??;
-    let value: Value = serde_json::from_str(&reply)?;
-    ensure!(value["ok"] == true, "{method}: {value}");
-    Ok(value["data"].clone())
+fn no<E: std::fmt::Debug>(refused: E) -> anyhow::Error {
+    anyhow::anyhow!("refused: {refused:?}")
 }
-async fn ready(bus: &zbus::Connection, service: &str) {
-    let dbus = zbus::fdo::DBusProxy::new(bus).await.unwrap();
+
+/// The daemon that lends workspaces, as soon as it answers.
+async fn lender(root: &Path) -> Peer<CompositorDaemon> {
+    let socket = root.join(format!("{}.sock", CompositorDaemon::SOCKET));
     for _ in 0..150 {
-        if dbus
-            .name_has_owner(format!("org.laufan.{service}Daemon").try_into().unwrap())
-            .await
-            .unwrap_or(false)
+        if let Ok(mut peer) = Peer::open(CompositorDaemon, &socket).await
+            && let Ok(Ok(_)) = peer.call::<ReadContext>(&None).await
         {
-            let proxy = zbus::Proxy::new(
-                bus,
-                format!("org.laufan.{service}Daemon"),
-                format!("/org/laufan/{service}Daemon"),
-                "org.freedesktop.DBus.Introspectable",
-            )
-            .await
-            .unwrap();
-            if let Ok(Ok(xml)) = tokio::time::timeout(
-                Duration::from_millis(500),
-                proxy.call::<_, _, String>("Introspect", &()),
-            )
-            .await
-                && xml.contains(&format!("org.laufan.{service}Daemon2"))
-            {
-                return;
-            }
+            return peer;
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
-    panic!("{service} daemon did not claim its private bus name");
+    panic!("the compositor daemon does not answer");
 }
+
+async fn order(lender: &mut Peer<CompositorDaemon>, step: Step, key: &str) -> Result<Done> {
+    let order = Order {
+        step,
+        monitor: None,
+        request_id: Some(key.into()),
+    };
+    lender.call::<Run>(&order).await?.map_err(no)
+}
+
+async fn recorded(
+    lender: &mut Peer<CompositorDaemon>,
+    session: &str,
+    key: &str,
+) -> Result<Recorded> {
+    let which = Lookup {
+        session: session.into(),
+        request_id: key.into(),
+    };
+    lender.call::<ReadOperation>(&which).await?.map_err(no)
+}
+
 /// The app daemon, as soon as it answers.
 async fn app_peer(root: &Path) -> Peer<AppDaemon> {
     let socket = root.join(format!("{}.sock", AppDaemon::SOCKET));
@@ -195,7 +190,7 @@ fn launch(key: &str) -> ExecuteParams {
 }
 async fn execute(app: &mut Peer<AppDaemon>, params: &ExecuteParams) -> Result<OperationResult> {
     let accepted = app.call::<Execute>(params).await?;
-    accepted.map_err(|refused| anyhow::anyhow!("refused: {refused:?}"))
+    accepted.map_err(no)
 }
 async fn terminal(app: &mut Peer<AppDaemon>, id: &str) -> Result<OperationResult> {
     let operation_id = id.into();
@@ -203,7 +198,7 @@ async fn terminal(app: &mut Peer<AppDaemon>, id: &str) -> Result<OperationResult
     let wait = async {
         loop {
             let status = app.call::<OperationStatus>(&params).await?;
-            let status = status.map_err(|refused| anyhow::anyhow!("refused: {refused:?}"))?;
+            let status = status.map_err(no)?;
             if status.status.is_over() {
                 return Ok(status);
             }
@@ -213,36 +208,23 @@ async fn terminal(app: &mut Peer<AppDaemon>, id: &str) -> Result<OperationResult
     tokio::time::timeout(PATIENCE, wait).await?
 }
 
+fn still_open(recorded: &Recorded) -> bool {
+    matches!(recorded, Recorded::Close(it) if it.status == CloseStatus::StillOpen)
+}
+
 async fn wait_for_workspace_strip(
-    bus: &zbus::Connection,
+    lender: &mut Peer<CompositorDaemon>,
     workspace: i64,
     present: bool,
     active: i64,
 ) -> Result<()> {
     for _ in 0..100 {
-        let state = call(
-            bus,
-            "Bar",
-            "bar.snapshot",
-            json!({"streams":["workspaces.changed"]}),
-        )
-        .await?;
-        let state = &state["snapshot"]["workspaces"];
-        let observed = state["lifecycle"]["monitors"]
-            .as_object()
-            .is_some_and(|monitors| {
-                monitors.values().any(|items| {
-                    items
-                        .as_array()
-                        .is_some_and(|items| items.iter().any(|item| item["id"] == workspace))
-                })
-            });
+        let state = lender.call::<Snapshot>(&()).await?.map_err(no)?.workspaces;
+        let mut items = state.strip.monitors.values().flatten();
+        let observed = items.any(|item| item.id == workspace);
+        let mut monitors = state.monitors.iter();
         if observed == present
-            && state["monitors"].as_array().is_some_and(|monitors| {
-                monitors
-                    .iter()
-                    .any(|monitor| monitor["active_workspace_id"] == active)
-            })
+            && monitors.any(|monitor| monitor.active_workspace_id == Some(active))
         {
             return Ok(());
         }
@@ -340,7 +322,7 @@ async fn real_daemons_launch_recover_and_close_on_private_compositor() -> Result
         children: children.clone(),
         delayed: delayed.clone(),
     };
-    let bus = zbus::connection::Builder::address(bus_address.as_str())
+    let _bus = zbus::connection::Builder::address(bus_address.as_str())
         .name("org.example.WorkspaceFixture")
         .serve_at("/org/example/WorkspaceFixture", activation)
         .build()
@@ -352,19 +334,15 @@ async fn real_daemons_launch_recover_and_close_on_private_compositor() -> Result
             weston.display()
         ),
     )?;
-    let mut bar = spawn(
+    let mut compositor_daemon = spawn(
         &bar_binary,
         &["daemon"],
         &root,
         &display,
         &signature,
-        "bar.log",
+        "compositor-daemon.log",
     );
-    ready(&bus, "Bar").await;
-    eprintln!(
-        "workspace context: {}",
-        call(&bus, "Bar", "workspace.context", json!({})).await?
-    );
+    lender(&root).await;
     let app_binary = PathBuf::from(env!("CARGO_BIN_EXE_app-daemon"));
     let mut app = spawn(
         &app_binary,
@@ -380,7 +358,7 @@ async fn real_daemons_launch_recover_and_close_on_private_compositor() -> Result
         ..QueryParams::default()
     };
     let page = apps.call::<Refresh>(&fixture).await?;
-    let page = page.map_err(|refused| anyhow::anyhow!("refused: {refused:?}"))?;
+    let page = page.map_err(no)?;
     ensure!(
         page.applications
             .iter()
@@ -438,36 +416,25 @@ async fn real_daemons_launch_recover_and_close_on_private_compositor() -> Result
         workspace::snapshot(&transport).await?.windows.len() == before.windows.len(),
         "duplicate launch window"
     );
-    bar.0.kill()?;
-    bar.0.wait()?;
-    bar = spawn(
+    compositor_daemon.0.kill()?;
+    compositor_daemon.0.wait()?;
+    compositor_daemon = spawn(
         &bar_binary,
         &["daemon"],
         &root,
         &display,
         &signature,
-        "bar-restarted.log",
+        "compositor-daemon-restarted.log",
     );
-    ready(&bus, "Bar").await;
-    let created = call(
-        &bus,
-        "Bar",
-        "workspace.command",
-        json!({"command":"create", "request_id":"journey-add"}),
-    )
-    .await?;
-    ensure!(
-        created["workspace_operation"]["lease"]["workspace_id"]
-            .as_i64()
-            .unwrap()
-            > destination,
-        "restart reused allocation"
-    );
+    let mut workspaces = lender(&root).await;
+    let created = order(&mut workspaces, Step::Create, "journey-add").await?;
+    let Done::Created(created) = created else {
+        anyhow::bail!("{created:?}");
+    };
+    let manual = created.lease.workspace_id;
+    ensure!(manual > destination, "restart reused allocation");
     let current = workspace::snapshot(&transport).await?;
     let monitor = current.monitors.iter().find(|m| m.focused).unwrap();
-    let manual = created["workspace_operation"]["lease"]["workspace_id"]
-        .as_i64()
-        .unwrap();
     workspace::execute(
         &transport,
         &workspace::focus_local(
@@ -481,13 +448,13 @@ async fn real_daemons_launch_recover_and_close_on_private_compositor() -> Result
     // A manual workspace survives switching away while empty, even if Hyprland
     // discards its underlying inactive object. Native number-row actions must
     // still be able to focus it and move the focused application into it.
-    wait_for_workspace_strip(&bus, manual, true, destination).await?;
+    wait_for_workspace_strip(&mut workspaces, manual, true, destination).await?;
     workspace::execute(
         &transport,
         &shelllist_hyprland::lua::focus_workspace(manual, false)?,
     )
     .await?;
-    wait_for_workspace_strip(&bus, manual, true, manual).await?;
+    wait_for_workspace_strip(&mut workspaces, manual, true, manual).await?;
     workspace::execute(
         &transport,
         &shelllist_hyprland::lua::focus_workspace(destination, false)?,
@@ -506,33 +473,21 @@ async fn real_daemons_launch_recover_and_close_on_private_compositor() -> Result
             .any(|window| window.workspace.id == Some(manual)),
         "native move into manual workspace failed"
     );
-    wait_for_workspace_strip(&bus, manual, true, manual).await?;
+    wait_for_workspace_strip(&mut workspaces, manual, true, manual).await?;
     workspace::execute(
         &transport,
         &workspace::select_local(&monitor.name, manual, destination, true, true)?,
     )
     .await?;
-    wait_for_workspace_strip(&bus, manual, true, destination).await?;
+    wait_for_workspace_strip(&mut workspaces, manual, true, destination).await?;
     workspace::execute(
         &transport,
         &shelllist_hyprland::lua::focus_workspace(manual, false)?,
     )
     .await?;
-    call(
-        &bus,
-        "Bar",
-        "workspace.command",
-        json!({"command":"close","request_id":"journey-close-manual"}),
-    )
-    .await?;
-    wait_for_workspace_strip(&bus, manual, false, destination).await?;
-    call(
-        &bus,
-        "Bar",
-        "workspace.command",
-        json!({"command":"close", "request_id":"journey-close"}),
-    )
-    .await?;
+    order(&mut workspaces, Step::Close, "journey-close-manual").await?;
+    wait_for_workspace_strip(&mut workspaces, manual, false, destination).await?;
+    order(&mut workspaces, Step::Close, "journey-close").await?;
     for _ in 0..100 {
         if workspace::snapshot(&transport).await?.windows.is_empty() {
             break;
@@ -557,16 +512,11 @@ async fn real_daemons_launch_recover_and_close_on_private_compositor() -> Result
         root.join("handoff").exists(),
         "delayed activation never handed off"
     );
-    let reservation = call(
-        &bus,
-        "Bar",
-        "workspace.operation.get",
-        json!({"session":signature,"request_id":"operation-journey-late"}),
-    )
-    .await?;
-    let late_destination = reservation["workspace_operation"]["lease"]["workspace_id"]
-        .as_i64()
-        .unwrap();
+    let reservation = recorded(&mut workspaces, &signature, "operation-journey-late").await?;
+    let Recorded::Reservation(reservation) = reservation else {
+        anyhow::bail!("{reservation:?}");
+    };
+    let late_destination = reservation.lease.workspace_id;
     app.0.kill()?;
     app.0.wait()?;
     app = spawn(
@@ -603,13 +553,7 @@ async fn real_daemons_launch_recover_and_close_on_private_compositor() -> Result
         children.lock().unwrap().len() == 2,
         "recovery duplicated activation"
     );
-    call(
-        &bus,
-        "Bar",
-        "workspace.command",
-        json!({"command":"close", "request_id":"journey-close-late"}),
-    )
-    .await?;
+    order(&mut workspaces, Step::Close, "journey-close-late").await?;
     if let (Ok(qml), Ok(fixture), Ok(plugins)) = (
         std::env::var("WORKSPACE_TEST_QML"),
         std::env::var("WORKSPACE_TEST_VETO_FIXTURE"),
@@ -654,22 +598,10 @@ async fn real_daemons_launch_recover_and_close_on_private_compositor() -> Result
             workspace::snapshot(&transport).await?.windows.len() == 1,
             "veto fixture did not map"
         );
-        call(
-            &bus,
-            "Bar",
-            "workspace.command",
-            json!({"command":"close", "request_id":"journey-veto"}),
-        )
-        .await?;
+        order(&mut workspaces, Step::Close, "journey-veto").await?;
         for _ in 0..100 {
-            let status = call(
-                &bus,
-                "Bar",
-                "workspace.operation.get",
-                json!({"session":signature,"request_id":"journey-veto"}),
-            )
-            .await?;
-            if status["workspace_operation"]["status"] == "still-open" {
+            let status = recorded(&mut workspaces, &signature, "journey-veto").await?;
+            if still_open(&status) {
                 break;
             }
             tokio::time::sleep(Duration::from_millis(100)).await;
@@ -678,20 +610,14 @@ async fn real_daemons_launch_recover_and_close_on_private_compositor() -> Result
             workspace::snapshot(&transport).await?.windows.len() == 2,
             "close killed refusing client or its new dialog"
         );
-        let status = call(
-            &bus,
-            "Bar",
-            "workspace.operation.get",
-            json!({"session":signature,"request_id":"journey-veto"}),
-        )
-        .await?;
+        let status = recorded(&mut workspaces, &signature, "journey-veto").await?;
         ensure!(
-            status["workspace_operation"]["status"] == "still-open",
+            still_open(&status),
             "close did not retain honest refusal state"
         );
     }
     drop(app);
-    drop(bar);
+    drop(compositor_daemon);
     eprintln!("private daemon journey evidence: {}", root.display());
     Ok(())
 }

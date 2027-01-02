@@ -1,7 +1,7 @@
 //! Resolve saved physical identities to current connectors, with no ambiguous writes.
-use super::Output;
-use anyhow::{Result, ensure};
-use bar_api::displays::layout::{Identity, Layout};
+use super::{NotChanged, Output, Problem, need};
+use anyhow::Result;
+use bar_api::compositor::displays::layout::{Identity, Layout};
 use std::collections::{BTreeMap, HashSet};
 
 /// Which screen it is.
@@ -44,14 +44,16 @@ pub(super) fn resolve(layout: &Layout, outputs: &[Output]) -> Result<Layout> {
                     .map_or(o.name == setting.name, |id| id.matches(o))
             })
             .collect();
-        ensure!(
+        need!(
             candidates.len() <= 1,
+            NotChanged::Impossible(Problem::Ambiguous),
             "Ambiguous display identity for {}; identify the displays and preview a corrected layout",
             setting.name
         );
         if let Some(output) = candidates.first() {
-            ensure!(
+            need!(
                 used.insert(&output.name),
+                NotChanged::Impossible(Problem::Ambiguous),
                 "Two saved displays match {}",
                 output.name
             );

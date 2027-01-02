@@ -4,6 +4,8 @@ use super::{
 };
 use crate::{display_policy::rules::*, paths::load_json_or_default, state::StateStore};
 use anyhow::{Context, Result, bail};
+use bar_api::compositor::displays::{NotChanged, Problem, layout as wire};
+use shelllist_daemon_core::socket::Refused;
 use std::{
     cell::{Cell, RefCell},
     path::PathBuf,
@@ -12,6 +14,21 @@ use std::{
 
 mod advanced;
 mod mirroring;
+
+/// The word that a caller gets.
+fn said<T: std::fmt::Debug>(result: Result<T>) -> NotChanged {
+    match crate::activity::refusal::refused(result.unwrap_err()) {
+        Refused::Said(why) => why,
+        other => panic!("{other:?}"),
+    }
+}
+
+fn impossible<T: std::fmt::Debug>(result: Result<T>) -> Problem {
+    match said(result) {
+        NotChanged::Impossible(problem) => problem,
+        other => panic!("{other:?}"),
+    }
+}
 
 #[tokio::test]
 async fn failed_automatic_profile_is_durable_and_metadata_can_disable_it() {
@@ -139,10 +156,10 @@ async fn physical_identity_and_relative_geometry_survive_connector_changes() {
     external.x = 1536;
     f.backend.outputs.borrow_mut().push(external);
     let mut proposed = Layout::observed(&f.backend.outputs.borrow());
-    proposed.outputs[1].relative = Some(bar_api::displays::layout::Relative {
+    proposed.outputs[1].relative = Some(wire::Relative {
         reference: "eDP-1".into(),
-        side: bar_api::displays::layout::Side::Right,
-        alignment: bar_api::displays::layout::Alignment::Center,
+        side: wire::Side::Right,
+        alignment: wire::Alignment::Center,
         gap: 12,
     });
     proposed.outputs[0].scale = 2.0;
@@ -181,32 +198,22 @@ async fn ambiguous_identity_and_placement_cycles_fail_before_any_write() {
     other.x = 1536;
     f.backend.outputs.borrow_mut().push(other);
     let proposed = Layout::observed(&f.backend.outputs.borrow());
-    assert!(
-        f.preview(proposed.clone())
-            .await
-            .unwrap_err()
-            .to_string()
-            .contains("Ambiguous")
-    );
+    let ambiguous = f.preview(proposed.clone()).await;
+    assert_eq!(impossible(ambiguous), Problem::Ambiguous);
     assert!(!f.path.exists());
     assert!(f.backend.calls.borrow().is_empty());
     let mut proposed = proposed;
     for i in 0..2 {
         proposed.outputs[i].match_connector = true;
-        proposed.outputs[i].relative = Some(bar_api::displays::layout::Relative {
+        proposed.outputs[i].relative = Some(wire::Relative {
             reference: proposed.outputs[1 - i].name.clone(),
-            side: bar_api::displays::layout::Side::Right,
-            alignment: bar_api::displays::layout::Alignment::Start,
+            side: wire::Side::Right,
+            alignment: wire::Alignment::Start,
             gap: 0,
         });
     }
-    assert!(
-        f.preview(proposed.clone())
-            .await
-            .unwrap_err()
-            .to_string()
-            .contains("cycle")
-    );
+    let cycle = f.preview(proposed.clone()).await;
+    assert_eq!(impossible(cycle), Problem::Beside);
     assert!(!f.path.exists());
     assert!(f.backend.calls.borrow().is_empty());
     proposed.outputs[0].relative = None;
@@ -395,7 +402,7 @@ async fn stale_preview_rejects_before_persistence_or_compositor_writes() {
     );
     let proposed = Layout::observed(&f.backend.outputs.borrow());
     f.backend.outputs.borrow_mut()[0].scale = 2.0;
-    let error = preview_at(
+    let stale = preview_at(
         &f.backend,
         super::Preview {
             baseline: token,
@@ -405,9 +412,8 @@ async fn stale_preview_rejects_before_persistence_or_compositor_writes() {
         &f.path,
         &mut f.runtime,
     )
-    .await
-    .unwrap_err();
-    assert!(error.to_string().contains("baseline is stale"));
+    .await;
+    assert_eq!(said(stale), NotChanged::Changed);
     assert!(f.backend.calls.borrow().is_empty());
     assert!(!f.path.exists());
     assert!(f.runtime.trial.is_none());
@@ -491,13 +497,7 @@ async fn any_output_can_be_disabled_but_not_the_last_and_rollback_preserves_enab
         let mut all_off = previous.clone();
         all_off.outputs[1 - disabled].enabled = false;
         f.backend.calls.borrow_mut().clear();
-        assert!(
-            f.preview(all_off)
-                .await
-                .unwrap_err()
-                .to_string()
-                .contains("Cannot disable every")
-        );
+        assert_eq!(impossible(f.preview(all_off).await), Problem::AllOff);
         assert!(f.backend.calls.borrow().is_empty());
         let mut replacement = previous.clone();
         replacement.outputs[disabled].enabled = true;
@@ -548,13 +548,17 @@ async fn overlapping_draft_is_rejected_before_persistence_or_compositor_writes()
     f.backend.outputs.borrow_mut().push(external);
     let mut proposed = Layout::observed(&f.backend.outputs.borrow());
     proposed.outputs[1].x = 10;
-    assert!(
-        f.preview(proposed)
-            .await
-            .unwrap_err()
-            .to_string()
-            .contains("overlaps")
-    );
+    let one = proposed.outputs[0].clone();
+    assert_eq!(impossible(f.preview(proposed).await), Problem::Overlap);
+    let missing = Layout {
+        outputs: vec![one.clone()],
+    };
+    assert_eq!(impossible(f.preview(missing).await), Problem::Incomplete);
+
+    let mut unknown = Layout { outputs: vec![one] };
+    unknown.outputs[0].name = "DP-9".into();
+    unknown.outputs[0].match_connector = true;
+    assert_eq!(said(f.preview(unknown).await), NotChanged::Changed);
     assert!(f.backend.calls.borrow().is_empty());
     assert!(!f.path.exists(), "rejected drafts must not create a trial");
 }
@@ -674,6 +678,8 @@ fn validates_names_modes_bounds_topology_and_fallback() {
         layout.outputs[0].mode = mode.into();
         assert!(layout.validate(&outputs, true).is_err());
     }
+    let other = layout.validate(&outputs, true);
+    assert_eq!(impossible(other), Problem::Mode);
     layout.outputs[0].mode = "1920x1200@60".into();
     layout.outputs[0].enabled = false;
     assert!(layout.validate(&outputs, true).is_err());
@@ -693,7 +699,10 @@ async fn expired_restart_and_resume_previews_roll_back_durably() {
         proposed.outputs[0].scale = 1.5;
         let trial = f.preview(proposed).await.unwrap().trial.unwrap();
         assert_eq!(f.backend.outputs.borrow()[0].scale, 1.5);
-        assert!(ensure_policy_change_allowed_at(&f.path).await.is_err());
+        let policy = ensure_policy_change_allowed_at(&f.path).await;
+        assert_eq!(said(policy), NotChanged::OnTrial);
+        let another = Layout::observed(&f.backend.outputs.borrow());
+        assert_eq!(said(f.preview(another).await), NotChanged::OnTrial);
         let (clock, monotonic) = match recovery {
             "expiry" => (trial.expires_at, Instant::now()),
             "monotonic" => (0, Instant::now() + Duration::from_secs(21)),
@@ -728,7 +737,7 @@ async fn confirmation_is_token_bound_verified_and_persistent() {
     let mut proposed = Layout::observed(&f.backend.outputs.borrow());
     proposed.outputs[0].scale = 1.5;
     let id = f.preview(proposed.clone()).await.unwrap().trial.unwrap().id;
-    assert!(f.finish("stale", true).await.is_err());
+    assert_eq!(said(f.finish("stale", true).await), NotChanged::NoTrial);
     let actual = f.backend.outputs.borrow()[0].clone();
     let changes: [fn(&mut Output); 8] = [
         |o| o.width += 1,
@@ -742,14 +751,14 @@ async fn confirmation_is_token_bound_verified_and_persistent() {
     ];
     for change in changes {
         change(&mut f.backend.outputs.borrow_mut()[0]);
-        assert!(f.finish(&id, true).await.is_err());
+        assert_eq!(said(f.finish(&id, true).await), NotChanged::NotShown);
         f.backend.outputs.borrow_mut()[0] = actual.clone();
     }
     let doc = f.finish(&id, true).await.unwrap();
     assert_eq!(doc.saved, proposed);
     assert!(doc.trial.is_none());
     assert_eq!(f.document().await, doc);
-    assert!(f.finish(&id, true).await.is_err());
+    assert_eq!(said(f.finish(&id, true).await), NotChanged::NoTrial);
     let mut replacement = proposed.clone();
     replacement.outputs[0].scale = 2.0;
     let trial = f.preview(replacement).await.unwrap().trial.unwrap();
@@ -769,6 +778,8 @@ async fn failed_apply_keeps_rollback_intent_and_sleep_defers_recovery() {
     assert!(f.document().await.trial.is_some());
     f.backend.calls.borrow_mut().clear();
     f.store.record_sleep_preparation(true).await;
+    let asleep = Layout::observed(&f.backend.outputs.borrow());
+    assert_eq!(said(f.preview(asleep).await), NotChanged::Sleep);
     assert!(f.tick(u64::MAX, Instant::now()).await.unwrap().1);
     assert!(f.backend.calls.borrow().is_empty());
     f.store.record_resume().await;

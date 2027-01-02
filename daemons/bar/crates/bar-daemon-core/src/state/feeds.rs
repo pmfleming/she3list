@@ -10,6 +10,11 @@ use bar_api::{
         ActivityChanged, ActivityState,
         location::{TimezoneChanged, TimezoneState},
     },
+    compositor::{
+        PreferenceState, PreferencesChanged, WorkAreaChanged, WorkAreaState,
+        displays::{DisplayPolicyState, DisplaysChanged},
+        workspaces::{WorkspaceState, WorkspacesChanged},
+    },
     notifications::{
         active::{NotificationActiveChanged, NotificationActiveState},
         settings::{NotificationState, NotificationsChanged},
@@ -62,6 +67,11 @@ macro_rules! stated {
 stated! {
     ActivityChanged is ActivityState: newest, |s| s.activity.clone();
     TimezoneChanged is TimezoneState: newest, |s| s.timezone.clone();
+    WorkspacesChanged is WorkspaceState: newest, |s| s.workspaces.clone();
+    WorkAreaChanged is WorkAreaState: newest, |s| s.workarea.clone();
+    PreferencesChanged is PreferenceState: newest, |s| s.compositor.clone();
+    DisplaysChanged is DisplayPolicyState: newest, |s|
+        crate::display_policy::published(s.display_policy.clone());
     NotificationsChanged is NotificationState: newest, |s| s.notifications.clone();
     NotificationActiveChanged is NotificationActiveState: newest, |s| s.notification_active.clone();
     BatteryChanged is BatteryState: every, |s| s.battery.clone();

@@ -1,15 +1,19 @@
+//! What is kept of the workspaces, for as long as the compositor runs.
 use anyhow::{Context as _, Result, ensure};
+use bar_api::compositor::workspaces::{CloseRecord, CloseStatus, Reservation, ReservationStatus};
 use serde::{Deserialize, Serialize};
 use shelllist_daemon_core::{
     AtomicFilePolicy, read_bytes_bounded,
-    workspace_wire::{self as wire, Create, Lease, WindowIdentity},
+    workspace_wire::{self as wire},
 };
 use shelllist_hyprland::workspace::{Window, Workspace};
 use std::{collections::BTreeMap, path::Path};
 
+use super::refusal::need;
+use crate::activity::refusal::Cause;
+
 pub(super) const MAX_RECORDS: usize = 4096;
-/// How long a settled request key still deduplicates a retry or answers
-/// `workspace.operation.get`. Clients retry and reconcile unknown outcomes
+/// How long a settled request key still deduplicates a retry or answers a look-up. Clients retry and reconcile unknown outcomes
 /// within seconds; keys are random, so only a retry can ever reuse one.
 pub(super) const SETTLED_RETENTION_MS: u64 = 10 * 60 * 1_000;
 
@@ -72,32 +76,6 @@ fn origin(window: &Window) -> String {
     } else {
         origin.into()
     }
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
-pub(super) struct Reservation {
-    pub request: Create,
-    pub lease: Lease,
-    pub writer: String,
-    pub released: bool,
-    pub placed: bool,
-    pub placement: Option<wire::Placement>,
-    pub status: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
-pub(super) struct Target {
-    pub window: WindowIdentity,
-    pub token: String,
-    pub attempted: bool,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
-pub(super) struct CloseRecord {
-    pub request: wire::Close,
-    pub targets: Vec<Target>,
-    pub status: String,
-    pub error: Option<String>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -220,12 +198,12 @@ impl Journal {
         for reservation in self.reservations.values_mut() {
             if !reservation.released {
                 reservation.released = true;
-                reservation.status = "unknown".into();
+                reservation.status = ReservationStatus::Unknown;
             }
         }
         for close in self.closes.values_mut() {
-            if matches!(close.status.as_str(), "dispatching" | "waiting") {
-                close.status = "unknown".into();
+            if !close.status.is_over() {
+                close.status = CloseStatus::Unknown;
             }
         }
         // A replacement is never replayed or re-adopted after restart.
@@ -269,7 +247,7 @@ impl Journal {
                 || !expired(admitted, key)
         });
         self.closes.retain(|key, close| {
-            matches!(close.status.as_str(), "dispatching" | "waiting")
+            !close.status.is_over()
                 || entries.contains_key(&close.request.context.workspace_id)
                 || !expired(admitted, key)
         });
@@ -296,16 +274,15 @@ impl Journal {
     /// Admit a new request key, first forgetting expired settled tombstones.
     /// The caller records the reservation or close under the same lock.
     pub fn admit(&mut self, key: &str, now_ms: u64) -> Result<()> {
-        ensure!(wire::valid_request_id(key), "invalid request key");
         self.prune(now_ms);
         // Never forget a key that is live or still inside its retention
         // window: at the bound reject admission instead of risking replay.
-        ensure!(
-            self.reservations.len() + self.closes.len() < MAX_RECORDS,
-            "workspace session request limit reached"
-        );
-        ensure!(
+        if self.reservations.len() + self.closes.len() >= MAX_RECORDS {
+            return Err(Cause::Busy.because("workspace session request limit reached"));
+        }
+        need!(
             !self.reservations.contains_key(key) && !self.closes.contains_key(key),
+            NameTaken,
             "request key already used"
         );
         self.admitted.insert(key.into(), now_ms);
@@ -323,15 +300,15 @@ impl Journal {
     }
 
     pub fn closing(&self, id: i64) -> bool {
-        self.closes.values().any(|r| {
-            r.request.context.workspace_id == id
-                && matches!(r.status.as_str(), "dispatching" | "waiting")
-        })
+        let mut closes = self.closes.values();
+        closes.any(|it| it.request.context.workspace_id == id && !it.status.is_over())
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use shelllist_daemon_core::workspace_wire::{Create, Lease};
+
     use super::*;
 
     fn context(workspace_id: i64) -> wire::Context {
@@ -362,18 +339,22 @@ mod tests {
             released,
             placed: false,
             placement: None,
-            status: if released { "released" } else { "reserved" }.into(),
+            status: if released {
+                ReservationStatus::Released
+            } else {
+                ReservationStatus::Reserved
+            },
         }
     }
 
-    fn close(key: &str, id: i64, status: &str) -> CloseRecord {
+    fn close(key: &str, id: i64, status: CloseStatus) -> CloseRecord {
         CloseRecord {
             request: wire::Close {
                 request_id: key.into(),
                 context: context(id),
             },
             targets: Vec::new(),
-            status: status.into(),
+            status,
             error: None,
         }
     }
@@ -429,9 +410,9 @@ mod tests {
         journal.entries.insert(8, entry(8));
         journal.entries.insert(10, entry(10));
         for (key, id, status) in [
-            ("close-done", 3, "closed"),
-            ("close-waiting", 4, "waiting"),
-            ("close-entry", 10, "still-open"),
+            ("close-done", 3, CloseStatus::Closed),
+            ("close-waiting", 4, CloseStatus::Waiting),
+            ("close-entry", 10, CloseStatus::StillOpen),
         ] {
             journal.admit(key, 0).unwrap();
             journal.closes.insert(key.into(), close(key, id, status));
@@ -475,7 +456,9 @@ mod tests {
         for index in 0..MAX_RECORDS {
             let key = format!("settled-{index}");
             journal.admit(&key, 0).unwrap();
-            journal.closes.insert(key.clone(), close(&key, 1, "closed"));
+            journal
+                .closes
+                .insert(key.clone(), close(&key, 1, CloseStatus::Closed));
         }
         assert!(journal.admit("next", 1).is_err(), "still deduplicating");
         journal.admit("next", SETTLED_RETENTION_MS).unwrap();
@@ -484,7 +467,7 @@ mod tests {
         // Older journals without admission times keep a full window on load.
         journal
             .closes
-            .insert("legacy".into(), close("legacy", 1, "closed"));
+            .insert("legacy".into(), close("legacy", 1, CloseStatus::Closed));
         journal.admitted.clear();
         journal.save(&path).await.unwrap();
         let mut restored = Journal::load(&path, "s").unwrap();

@@ -1,6 +1,6 @@
 //! One event-driven compositor preference cache, shared by every client. Reads
 //! use native bounded IPC; failures retain the last known value and retry.
-use crate::{model::CompositorState, state::StateStore};
+use crate::{model::PreferenceState, state::StateStore};
 use futures::FutureExt;
 use shelllist_hyprland::preferences::Preferences;
 use std::{future::Future, time::Duration};
@@ -21,22 +21,20 @@ where
         let state = match fetch().await {
             Ok(preferences) => {
                 last_known = Some(preferences.animations_enabled);
-                CompositorState {
+                PreferenceState {
                     available: true,
                     animations_enabled: last_known,
                     error: None,
-                    ..Default::default()
                 }
             }
-            Err(error) => CompositorState {
+            Err(error) => PreferenceState {
                 available: false,
                 animations_enabled: last_known,
                 error: Some(error.to_string()),
-                ..Default::default()
             },
         };
         let recovery = !state.available || !store.hyprland_connected();
-        store.update_compositor(state).await;
+        store.update_preferences(state).await;
         // Notify retains one pending invalidation even if it arrives during a
         // read. Connected, healthy preferences have no polling; recover while
         // event delivery is unavailable even if command reads still succeed.

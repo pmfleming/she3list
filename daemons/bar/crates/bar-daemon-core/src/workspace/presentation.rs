@@ -1,30 +1,7 @@
 use super::journal::Journal;
-use serde::{Deserialize, Serialize};
+use bar_api::compositor::workspaces::{Item, Strip};
 use shelllist_hyprland::workspace::Snapshot;
 use std::collections::BTreeMap;
-
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-pub(crate) struct View {
-    pub version: u32,
-    pub session: String,
-    pub available: bool,
-    pub monitors: BTreeMap<String, Vec<Item>>,
-    pub error: Option<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub(crate) struct Item {
-    pub id: i64,
-    pub label: String,
-    pub icon: String,
-    pub number: String,
-    pub temporary: bool,
-    pub divider_before: bool,
-    pub active: bool,
-    pub occupied: bool,
-    pub urgent: bool,
-    pub accessible_name: String,
-}
 
 const CATEGORIES: [(&str, &str); 5] = [
     ("Shell", "terminal"),
@@ -59,9 +36,8 @@ pub(super) fn workspace_ids<'a>(
     ids
 }
 
-pub(super) fn view(journal: &Journal, state: &crate::model::WorkspaceState) -> View {
-    let mut view = View {
-        version: shelllist_daemon_core::workspace_wire::VERSION,
+pub(super) fn strip(journal: &Journal, state: &crate::model::WorkspaceState) -> Strip {
+    let mut strip = Strip {
         session: journal.session.clone(),
         available: state.available,
         ..Default::default()
@@ -86,9 +62,9 @@ pub(super) fn view(journal: &Journal, state: &crate::model::WorkspaceState) -> V
             let count = workspace.map_or(0, |w| w.windows);
             Item { id, accessible_name:format!("Workspace {id}, {label}, {count} windows. Shift+Super+Q closes its windows."), label, icon, number:if id>5 {id.to_string()} else {String::new()}, temporary:id>5, divider_before:Some(id)==first_extra, active:monitor.active_workspace_id==Some(id), occupied:count>0, urgent:workspace.is_some_and(|w| w.urgent) }
         }).collect();
-        view.monitors.insert(monitor.name.clone(), items);
+        strip.monitors.insert(monitor.name.clone(), items);
     }
-    view
+    strip
 }
 
 pub(super) fn fallback(
