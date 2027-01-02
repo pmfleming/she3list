@@ -2469,6 +2469,65 @@ async fn a_killed_process_leaves_a_log_that_is_known() {
     }
 }
 
+/// What nobody can open says which file it is, whatever stands in the way.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_cannot_be_opened_is_named() {
+    use std::os::unix::fs::PermissionsExt as _;
+    for (wrong, side) in [
+        ("a link", "-wal"),
+        ("a link", "-shm"),
+        ("a link", ""),
+        ("a socket", ""),
+        ("a directory", ""),
+        ("no rights", ""),
+    ] {
+        let case = format!("{wrong} at the database{side}");
+        let root = tempfile::tempdir().unwrap();
+        with_secret(root.path(), Copies::Snapshots).await;
+        let main = main_file(root.path());
+        let place = PathBuf::from(format!("{}{side}", main.display()));
+        let away = root.path().join("away");
+        if place.exists() {
+            std::fs::rename(&place, &away).unwrap();
+        } else {
+            std::fs::write(&away, "").unwrap();
+        }
+        let mut open = None;
+        match wrong {
+            "a link" => std::os::unix::fs::symlink(&away, &place).unwrap(),
+            "a socket" => open = Some(std::os::unix::net::UnixListener::bind(&place).unwrap()),
+            "a directory" => std::fs::create_dir(&place).unwrap(),
+            _ => {
+                std::fs::copy(&away, &place).unwrap();
+                let none = std::fs::Permissions::from_mode(0o000);
+                std::fs::set_permissions(&place, none).unwrap();
+            }
+        }
+        let store = start(root.path(), alpha(Copies::Snapshots));
+        let namespace = store.namespace("alpha");
+        until(&format!("{case}: it is not available"), || {
+            let error = namespace.ready().err();
+            error.is_some_and(|error| error.why == store::Why::Waiting(store::Waiting::Unavailable))
+        })
+        .await;
+        let error = namespace.ready().err().unwrap();
+        let named = place.display().to_string();
+        assert!(error.detail.contains(&named), "{case}: {error}");
+        assert_eq!(namespace.broken(), None, "{case}");
+        drop(open);
+        if wrong == "a directory" {
+            std::fs::remove_dir(&place).unwrap();
+        } else {
+            std::fs::remove_file(&place).unwrap();
+        }
+        if side.is_empty() {
+            std::fs::rename(&away, &place).unwrap();
+        }
+        let handle = ready(&store, "alpha").await;
+        assert_eq!(bodies(&handle, "alpha").await.len(), 300, "{case}");
+    }
+}
+
 /// Somebody puts yet another log there as soon as the store has set the first one aside. Nobody
 /// has looked at the database without that one, so nothing is replaced: the store begins again,
 /// and sets that one aside as well.

@@ -387,7 +387,8 @@ pub(crate) enum Create {
 }
 
 /// Open a file for reading and writing: never through a link, only if it is a
-/// plain file of this user with one name, and readable by nobody else.
+/// plain file of this user with one name, and readable by nobody else. Whatever is wrong with
+/// it, the error names it.
 pub(crate) fn private_file(path: &Path, create: Create) -> io::Result<File> {
     let file = OpenOptions::new()
         .read(true)
@@ -396,7 +397,11 @@ pub(crate) fn private_file(path: &Path, create: Create) -> io::Result<File> {
         .create_new(create == Create::New)
         .mode(0o600)
         .custom_flags(rustix::fs::OFlags::NOFOLLOW.bits().cast_signed())
-        .open(path)?;
+        .open(path)
+        .map_err(|error| {
+            let why = format!("{} cannot be opened: {error}", path.display());
+            io::Error::new(error.kind(), why)
+        })?;
     let meta = file.metadata()?;
     check_private(path, &meta)?;
     // Only if it is needed: this counts as a change of the file (`Sight`).
