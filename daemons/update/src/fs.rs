@@ -161,6 +161,19 @@ pub fn lock(path: &Path, create: bool) -> Result<Option<Flock<File>>> {
     }
 }
 
+/// Whether somebody holds it now. For who only reads: the lock is of root, and stays so.
+pub fn is_held(path: &Path) -> Result<bool> {
+    let file = OpenOptions::new()
+        .read(true)
+        .custom_flags(nix::libc::O_NOFOLLOW | nix::libc::O_CLOEXEC)
+        .open(path)?;
+    match Flock::lock(file, FlockArg::LockSharedNonblock) {
+        Ok(_) => Ok(false),
+        Err((_, nix::errno::Errno::EWOULDBLOCK)) => Ok(true),
+        Err((_, e)) => Err(e.into()),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::read_bounded;

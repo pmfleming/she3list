@@ -12,7 +12,7 @@ use update_api::{
     overview::Report,
     params::{GenerationParams, GenerationsParams, PolicyParams},
     reader::{self, Handler},
-    refusals::{NoGenerations, NoPolicy},
+    refusals::{NoGenerations, NoPolicy, NotStarted},
     software::{PackagePolicy, Software},
 };
 
@@ -56,6 +56,11 @@ impl Handler for Reader {
             })
         });
         software.await.map_err(refusal)
+    }
+
+    async fn may_restart(&self, (): (), _: Asker) -> Answer<(), NotStarted> {
+        let may = self.files(crate::update::may_restart);
+        may.await.map_err(refusal)
     }
 
     async fn policy(

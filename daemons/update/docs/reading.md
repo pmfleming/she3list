@@ -13,13 +13,16 @@ short texts of errors, and no log and no key. Nobody can change anything there o
 or a query. [`may_ask`](../src/connection.rs) has this rule beside that of the two sockets that do
 change something.
 
-**After an installation** root's programs are from another build. That root says so is the
-only sign of it, and it is not taken for an error: `UpdateState::awaits_restart` is true, and
+**After an installation that changed the api** (`api/update` or the core of the framework)
+root's programs are from another build. After any other one root answers as before, and none of
+this is so. That root says so is the only sign of it, and it is not taken for an error: `UpdateState::awaits_restart` is true, and
 there are no jobs, no problems and no runs of the worker until the session is a new one. The
 rebuilds by hand stay, because nobody has to ask root for them. An old answer is not shown for
 a new one: whoever hears first that root is another build makes this daemon look again, and who
 watches is told. Without that the finished update would look like one that was cut short. How it
-ended is told after the restart.
+ended is told after the restart. One that is under way or was really cut short has left its
+journal, which the worker of this session can see: then the overview has its usual report, with
+`pending_transaction`, and the problems.
 
 **Watching.** A watch on the folders covers atomic writes without reacting to its own reads.
 Changes within 75 ms are one look, and a change during a look makes another one. Device and

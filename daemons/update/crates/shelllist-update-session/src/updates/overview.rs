@@ -106,7 +106,10 @@ pub async fn get(config: &Config) -> Result<Overview> {
             let ledger = config.ledger();
             awaits_restart = reader::run(move || Ok(is_of_another_build(&ledger))).await?;
         }
-        Ok(if awaits_restart {
+        // One that is under way or was cut short has left its journal, and no restart is what
+        // it waits for.
+        let unfinished = matches!(&report, Ok(report) if report.system.pending_transaction);
+        Ok(if awaits_restart && !unfinished {
             awaiting(&catalog)
         } else {
             overview(report, &catalog)

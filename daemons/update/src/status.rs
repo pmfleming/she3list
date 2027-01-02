@@ -148,8 +148,7 @@ fn system(config: &Config, approval: Option<&Approval>) -> Result<SystemState> {
     let active = pointer(&config.active_system, &mut errors);
     let booted = pointer(&config.booted_system, &mut errors);
     let profile = pointer(&config.system_profile, &mut errors);
-    let pending_transaction =
-        fs::optional_metadata(&config.state_directory.join("transaction.json"))?.is_some();
+    let pending_transaction = crate::update::recovery_pending(config);
     let approved = approval.map(|it| it.system.to_string_lossy());
     let staged = staged(
         pending_transaction,

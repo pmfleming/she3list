@@ -32,6 +32,8 @@ use crate::{
 
 /// Root has less than this to answer, and the caller waits longer.
 const ROOT_PATIENCE: Duration = Duration::from_secs(5);
+/// For a look at a few files. With the patience of `logind` it is less than a caller has.
+const A_LOOK: Duration = Duration::from_secs(2);
 
 pub(crate) struct UpdateDaemon {
     pub config: Config,
@@ -157,8 +159,11 @@ impl Handler for UpdateDaemon {
         );
         let begun = match self.heard(begin.await).await {
             Ok(()) => BegunBy::Root,
-            // That is so after every installation, and then the restart is what is left to do.
+            // That is so after an installation that changed the api, and then the restart is
+            // what is left to do. What root looks at before it, our own worker looks at.
             Err(Unanswered::Worker(NoWorker::OtherBuild)) if restarts => {
+                let may = worker::ask::<reader::MayRestart>(self.worker(), (), A_LOOK).await;
+                may.map_err(|why| why.said(NotStarted::Worker))?;
                 logind::reboot(system.bus.as_deref()).await?;
                 BegunBy::Logind
             }

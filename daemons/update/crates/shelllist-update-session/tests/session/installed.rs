@@ -20,7 +20,7 @@ use update_api::{
     UpdateActions, UpdateObservations, UpdatePolicy,
     overview::{Reported, UpdateState},
     params::{Action, BegunBy, HistoryParams, LogParams},
-    refusals::{NoLog, NoWorker, NotSaved, NotStarted},
+    refusals::{NoLog, NoWorker, NotSaved, NotStarted, WhyNot},
     runs::{JobState, Phase},
     session::{Changed, History, Log, Overview, Refresh, RunAction, SetBuilds, SetPackagePolicy},
 };
@@ -134,6 +134,57 @@ async fn after_an_installation_the_session_manager_restarts_the_computer() -> Re
         assert_eq!(refused, said(NotStarted::Worker(NoWorker::OtherBuild)));
     }
     assert_eq!(logind.asked.lock().unwrap().len(), 2);
+    drop(peer);
+    running.end().await
+}
+
+/// The session manager does not look at what root looks at, so that is looked at before.
+#[tokio::test]
+async fn the_session_manager_is_not_asked_while_an_installation_runs_or_was_cut_short() -> Result<()>
+{
+    let place = Place::new()?;
+    let (_bus, address) = private_bus::start("dbus-daemon", &place.path("bus"), PATIENCE).await?;
+    let logind = Logind::default();
+    let _played = zbus::connection::Builder::address(address.as_str())
+        .name("org.freedesktop.login1")
+        .serve_at("/org/freedesktop/login1", logind.clone())
+        .build()
+        .await?;
+    Root::listen(&place, true)?;
+    let observations = place.path("observations.sock");
+    let running = Running::start_in(place, |system| {
+        system.bus = Some(address);
+        system.observations = Some(observations);
+    })
+    .await?;
+    let mut peer = running.peer().await?;
+    for (orders, why) in [
+        ("installing", NotStarted::Running),
+        ("cut short", NotStarted::Blocked(WhyNot::NeedsRecovery)),
+        // Nobody can say it: then it is not done either.
+        ("end", NotStarted::Worker(NoWorker::Silent)),
+    ] {
+        running.place.order(orders)?;
+        let refused = peer.call::<RunAction>(&Action::Reboot).await?;
+        assert_eq!(refused, Err(Refused::Said(why)), "{orders}");
+    }
+    assert!(logind.asked.lock().unwrap().is_empty());
+    drop(peer);
+    running.end().await
+}
+
+/// What was cut short is more than that the computer waits for its restart.
+#[tokio::test]
+async fn an_installation_that_was_cut_short_is_not_hidden_behind_the_restart() -> Result<()> {
+    let (running, root, _) = beside_root("cut short").await?;
+    root.install();
+    let mut peer = running.peer().await?;
+    assert!(peer.call::<Refresh>(&()).await?.map_err(no)?.awaits_restart);
+    let overview = peer.call::<Overview>(&()).await?.map_err(no)?;
+    let Reported::Known(report) = overview.report else {
+        anyhow::bail!("{:?}", overview.report);
+    };
+    assert!(report.system.pending_transaction);
     drop(peer);
     running.end().await
 }

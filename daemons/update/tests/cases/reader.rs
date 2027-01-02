@@ -16,7 +16,7 @@ use update_api::{
     generations::Page,
     params::{GenerationParams, GenerationsParams, PolicyParams},
     reader,
-    refusals::NoGenerations,
+    refusals::{NoGenerations, NotStarted, WhyNot},
 };
 
 const PATIENCE: Duration = Duration::from_secs(20);
@@ -109,4 +109,36 @@ async fn a_caller_that_leaves_ends_what_was_started_for_it() {
     f.mark("allow-effect");
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert!(!f.root().join("escaped").exists());
+}
+
+/// Who cannot ask root asks here before the computer is started again, and hears the same.
+#[tokio::test]
+async fn a_restart_is_refused_while_an_installation_runs_or_was_cut_short() {
+    let f = Fixture::system().await;
+    let may = || {
+        let (stream, _child) = start(&f);
+        let mut reader = BlockingCaller::over(UpdateReader, stream, PATIENCE).unwrap();
+        reader.call::<reader::MayRestart>(&(), PATIENCE)
+    };
+    let refused = |why| Err(NoAnswer::Refused(Refused::Said(why)));
+    may().unwrap();
+    let held = update_worker::fs::lock(&f.config.deployment_lock, false);
+    let held = held.unwrap().unwrap();
+    assert_eq!(may(), refused(NotStarted::Running));
+    drop(held);
+    for journal in ["transaction.json", "rollback.json"] {
+        let journal = f.config.state_directory.join(journal);
+        std::fs::write(&journal, "{}").unwrap();
+        let why = NotStarted::Blocked(WhyNot::NeedsRecovery);
+        assert_eq!(may(), refused(why));
+        let report = update_worker::status::report(&f.config).await.unwrap();
+        assert!(report.system.pending_transaction, "{}", journal.display());
+        std::fs::remove_file(journal).unwrap();
+    }
+    may().unwrap();
+    let profile = &f.config.system_profile;
+    std::fs::remove_file(profile).unwrap();
+    std::os::unix::fs::symlink(f.profile("candidate"), profile).unwrap();
+    let why = NotStarted::Blocked(WhyNot::OtherNextBoot);
+    assert_eq!(may(), refused(why));
 }

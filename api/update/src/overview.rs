@@ -141,7 +141,9 @@ pub struct OpenIssue {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Reported {
     Known(Box<Report>),
-    /// An update was installed, see [`UpdateState::awaits_restart`]. Nothing is wrong.
+    /// An update was installed, see [`UpdateState::awaits_restart`]. Nothing is wrong: where
+    /// the installation is under way or was cut short, this is `Known`, and
+    /// [`SystemState::pending_transaction`] says so.
     AwaitsRestart,
     /// The rest of the overview is there all the same.
     Unknown {
@@ -188,7 +190,9 @@ pub struct UpdateState {
     /// **An update was installed, and everything else is known again after the restart.** The
     /// programs of root are the new ones by now, and this session is the one from before. So
     /// nothing else is said here: no job, no error and no build, and nothing that could be
-    /// taken for a failure. "Reboot" works.
+    /// taken for a failure. "Reboot" works, and is refused as root would refuse it. That is so
+    /// only after an installation that changed the api. Whether one was cut short is in the
+    /// [`Overview`].
     pub awaits_restart: bool,
     /// Another number means: the history is another one, ask again.
     pub history: u64,

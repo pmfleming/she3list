@@ -37,13 +37,22 @@ against a program. And a connection that somebody hands on carries the uid of wh
 opened it, not of who uses it.
 
 All ends are one build. An update itself restarts neither the shell nor a daemon, so **between
-an installation and the restart** the session is older than root's programs, and nothing of
-root can be asked. Then the state says one thing, `awaits_restart`: an update was
-installed, and the rest is known again after the restart. The overview, the history and a
-log that is asked for say the same, and no error is shown for it. "Reboot" works all the same:
-`update-daemon` asks the session manager of the system, as the power menu does, and the
-answer says which of the two did it (`BegunBy`). A program that blocks the restart, or another
-person who is at the computer, is a no.
+an installation that changed the api and the restart** the session is older than root's
+programs, and nothing of root can be asked. (After one that did not change it, root answers as
+before, and looks at everything before a restart.) Then the state says one thing,
+`awaits_restart`: an update was installed, and the rest is known again after the restart. The
+overview, the history and a log that is asked for say the same, and no error is shown for it.
+
+"Reboot" works all the same: `update-daemon` asks the session manager of the system, as the
+power menu does, and the answer says which of the two did it (`BegunBy`). Before that its own
+worker looks at what root would look at (`reader::MayRestart`): while a rebuild or an update
+runs, where one was cut short, and where the next start would be of another system, the answer
+is no, in the words of root. Where nobody can say it, it is no too. A program that blocks the
+restart, or another person who is at the computer, is also a no.
+
+**An installation that was cut short** is not hidden behind the restart: the overview is then
+the usual one, with `pending_transaction` and the problems. It cannot be recovered from a
+session that is older than root, but from one that was begun after it.
 
 `update-daemon.service` belongs to `graphical-session.target`, and nothing else starts it:
 there is no name on D-Bus and no tray icon. [What it reads](docs/reading.md) has the limits

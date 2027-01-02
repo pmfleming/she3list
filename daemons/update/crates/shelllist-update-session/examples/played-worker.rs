@@ -15,7 +15,7 @@ use update_api::{
     overview::Report,
     params::{GenerationParams, GenerationsParams, PolicyParams},
     reader::{self, Handler},
-    refusals::{NoGenerations, NoPolicy},
+    refusals::{NoGenerations, NoPolicy, NotStarted, WhyNot},
     software::{PackagePolicy, Software},
 };
 
@@ -47,6 +47,7 @@ impl Handler for Played {
 
     async fn report(&self, (): (), _: Asker) -> Answer<Report, Never> {
         let mut report = examples::report();
+        report.system.pending_transaction = self.orders == "cut short";
         if self.orders == "cannot read root" {
             report.builds = None;
         }
@@ -54,6 +55,13 @@ impl Handler for Played {
     }
     async fn software(&self, (): (), _: Asker) -> Answer<Software, Never> {
         Ok(examples::software())
+    }
+    async fn may_restart(&self, (): (), _: Asker) -> Answer<(), NotStarted> {
+        Err(Refused::Said(match self.orders.as_str() {
+            "installing" => NotStarted::Running,
+            "cut short" => NotStarted::Blocked(WhyNot::NeedsRecovery),
+            _ => return Ok(()),
+        }))
     }
     async fn policy(&self, _: PolicyParams, _: Asker) -> Answer<Option<PackagePolicy>, NoPolicy> {
         self.refuses(NoPolicy::NotInstalled)?;

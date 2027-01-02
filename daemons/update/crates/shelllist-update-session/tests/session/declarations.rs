@@ -46,8 +46,10 @@ async fn every_declared_method_and_stream_reaches_its_typed_handler() -> Result<
         (Lane::System, JobState::Completed)
     );
     let overview = ask!(Overview, ()).map_err(no)?;
-    let report = Reported::Known(Box::new(examples::report()));
-    assert_eq!(overview.report, report);
+    // The one thing in which the played worker is another one: nothing was cut short.
+    let mut report = examples::report();
+    report.system.pending_transaction = false;
+    assert_eq!(overview.report, Reported::Known(Box::new(report)));
     assert!(overview.history_available && overview.issues.is_empty());
     let page = ask!(History, HistoryParams::default()).map_err(no)?;
     assert_eq!(page.entries[0].record.job.id, run);

@@ -634,12 +634,13 @@ async fn tool_update(
     result
 }
 
-/// Only reboot into the active, fully deployed system when it needs a reboot.
-pub async fn reboot(config: &Config, runner: &crate::process::Runner) -> Result<()> {
-    let Some(_held) = fs::lock(&config.deployment_lock, false)? else {
-        let text = "A rebuild or update is running; reboot when it finishes";
-        return Err(say(NotStarted::Running, text));
-    };
+fn running() -> anyhow::Error {
+    let text = "A rebuild or update is running; reboot when it finishes";
+    say(NotStarted::Running, text)
+}
+
+/// The active system, where it is wholly installed and is what the next boot starts.
+fn whole(config: &Config) -> Result<std::path::PathBuf> {
     if recovery_pending(config) {
         let text = "An interrupted deployment needs recovery before reboot";
         return Err(say(NotStarted::Blocked(WhyNot::NeedsRecovery), text));
@@ -652,6 +653,25 @@ pub async fn reboot(config: &Config, runner: &crate::process::Runner) -> Result<
         let text = "The active system is not the next boot target";
         return Err(say(NotStarted::Blocked(WhyNot::OtherNextBoot), text));
     }
+    Ok(active)
+}
+
+/// What [`reboot`] looks at, for who reads and has somebody else restart the computer. That
+/// nothing new waits for the restart is no reason against it here: the programs of root are
+/// from another build then, and that is one.
+pub fn may_restart(config: &Config) -> Result<()> {
+    if fs::is_held(&config.deployment_lock)? {
+        return Err(running());
+    }
+    whole(config).map(drop)
+}
+
+/// Only reboot into the active, fully deployed system when it needs a reboot.
+pub async fn reboot(config: &Config, runner: &crate::process::Runner) -> Result<()> {
+    let Some(_held) = fs::lock(&config.deployment_lock, false)? else {
+        return Err(running());
+    };
+    let active = whole(config)?;
     let booted =
         std::fs::canonicalize(&config.booted_system).context("Booted system unreadable")?;
     if !crate::generations::restart(&active, &booted).needed {

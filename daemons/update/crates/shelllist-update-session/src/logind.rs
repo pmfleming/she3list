@@ -1,18 +1,20 @@
 //! The restart of the computer, asked of its session manager.
 //!
 //! That is the way when root's programs cannot be asked because they are from another build,
-//! which is so after each installation until the computer was started again. Whoever sits at
-//! the computer may ask for this, as the power menu does, without a password.
+//! which is so after an installation that changed the api, until the computer was started
+//! again. Whoever sits at the computer may ask for this, as the power menu does, without a
+//! password.
 //!
-//! What root looks at before a restart is not looked at here. An installation that is under way
-//! is not cut short by it: its unit has the time to end, and its journal puts it right where it
-//! did not.
+//! What root looks at before a restart is not looked at here: whoever calls this has asked the
+//! worker of the session for it (`reader::MayRestart`). An installation that begins in the
+//! moment after that is not cut short: its unit has the time to end, and its journal puts it
+//! right where it did not.
 use anyhow::{Context, Result};
 use shelllist_daemon_core::socket::{Refused, Unknown};
 use std::time::Duration;
 use update_api::refusals::NotStarted;
 
-const PATIENCE: Duration = Duration::from_secs(4);
+const PATIENCE: Duration = Duration::from_secs(3);
 
 pub(crate) async fn reboot(bus: Option<&str>) -> Result<(), Refused<NotStarted>> {
     let asked = tokio::time::timeout(PATIENCE, ask(bus)).await;
