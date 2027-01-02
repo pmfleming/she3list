@@ -144,6 +144,10 @@ several ones, the field does not call it wrong, and its service is not busy, or 
 def MaySave (f : core.field.Field) (d : core.engine.Edit) (v : core.field.Value) : Prop :=
   f.mixed = false ∧ core.field.Field.is_invalid f = ok false ∧ (f.wait = none ∨ v = d.before)
 
+/-- The field as it is when it was just opened and nothing is said of an older value: the next digit begins
+a new number, and it has neither a refused value nor a failed save. -/
+def JustOpened (f : core.field.Field) : core.field.Field := { f with fresh := true, good := none, failed := none }
+
 /-- The marker can be seen: the search is open, no question lies over the list, the marked field shows. -/
 def InSight (e : core.engine.Engine) : Prop :=
   match e.focus with

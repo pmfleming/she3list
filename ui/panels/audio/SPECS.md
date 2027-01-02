@@ -279,10 +279,12 @@ muted has the level that it keeps, so the first sound after a mute is counted fr
 
 **A click is no pull.** The pointer that goes down on a wave far above the level and lets go there
 sets nothing yet: the level stays in the hand, and the line says "Much louder · Enter or click
-again sets 90%". Enter sets it, and so does a second click on the same wave; a click on another
+again sets 90%". Enter or Tab sets it, and so does a second click on the same wave; a click on another
 wave is a first one again. Escape, or a press on anything else, forgets it. It is a pull, and no
 click, once the pointer has gone 3% or further from where it went down, or away from the waves.
-How long the button is down does not count.
+How long the button is down does not count. The line says so from the moment the button goes down, so
+Enter and Tab set the level then too, at once. What the pointer does after the key, moving or letting
+go, asks for nothing.
 
 **Something else sets the level while the pointer holds it.** The hold ends. The wave goes to
 what is heard, and the line says "Laptop speaker set to 20% elsewhere · take hold again to
@@ -502,7 +504,7 @@ and that the 30% are counted from a quieter level that is told after the answer.
 | `audio.level.range` | The panel never asks for less than 0% or more than 100%. | P |
 | `audio.level.step` | A step is 5%, and 1% with Shift. Louder never makes it quieter and quieter never louder, also above 100%. | P |
 | `audio.level.leap` | No request makes anything louder by more than 30% than the level that was asked last, or told, unless Enter or Tab was pressed, a pull ended, it was clicked twice, or what was there before is brought back. A level that the keys have set and somebody else has made so much quieter waits and is marked like any other jump. | P |
-| `audio.level.click` | A click on a level that would be a jump asks for nothing. It waits, and a second click on it, or Enter or Tab, sets it. | P |
+| `audio.level.click` | A click on a level that would be a jump asks for nothing. It waits, and a second click on it, or Enter or Tab, sets it, also while the button is still down. After the key the rest of that gesture asks for nothing. | P |
 | `audio.level.typed` | A typed level is a number from 0 to 100, and is asked for only with Enter or Tab. If that cannot be done now, it is said that the level is not set. | P |
 | `audio.level.hand` | What the daemon tells does not move a level that the keys have moved; at most it makes it one that waits. One that was only taken follows. | P |
 | `audio.level.hold` | A level that the pointer holds is let go when something else sets another one, and the line says so. Nothing is asked for then, until the pointer takes hold again. What the hold itself has asked for does not end it. | P |
