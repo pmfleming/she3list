@@ -216,10 +216,8 @@ The first of these that is true:
 
 ## 2. What the panel needs, and what the daemon has
 
-The daemon is `bar-daemon`; the owner's place comes to it from `bar-location-daemon`.
-The names are those of `daemons/bar/crates/bar-daemon-core/src`:
-`activity/model.rs`, `activity/locations.rs`, `activity/catalog.rs`,
-`activity/weather.rs`, `model.rs`.
+The daemon is `activity-daemon`; the owner's place comes to it from `bar-location-daemon`.
+The names are those of `api/bar/src/activity`: `mod.rs`, `location.rs` and `weather.rs`.
 
 **The old panel fetched nothing by itself.** There is no address and no request to the
 internet in the QML; the forecast and the search for places are both asked by the
@@ -228,9 +226,9 @@ the search in it, the wait before the world is searched, the numbers of requests
 location service and asking after one whose answer was lost, and all geometry of its
 pictures. All of this but the last is in `time-weather-core` now.
 
-Two messages carry everything: `activity.changed` with an `ActivityState`, and
-`timezone.changed` with a `TimezoneState`. The first ones come in the snapshot, under
-`activity` and `timezone`. Whoever connects them builds one [`News::Told`](core/src/seam.rs)
+Two streams carry everything: `activity.changed` with an `ActivityState`, and
+`timezone.changed` with a `TimezoneState`. Each begins with the state as it is. Whoever
+connects them builds one [`News::Told`](core/src/seam.rs)
 from both.
 
 ### What it tells

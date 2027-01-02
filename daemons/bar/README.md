@@ -194,10 +194,13 @@ No message between the daemons and their callers. What they read and write besid
 | The request to the clipboard | `activity/notifications/context_actions.rs` | job 6, when `clip` moves |
 | What the location service says on the system bus, and its public file | `timezone.rs`, `bar-location-daemon` | the move of the system side |
 | The fields of an entry, of a receipt, of a place and of its forecast | `activity/agenda_store`, `activity/location_store.rs` | job 12, state into the store |
-| The files of the policies, the displays, the workspaces, the battery and the location service | `paths.rs`, `sleep_policy.rs`, `workspace/journal.rs`, `battery/history.rs`, `bar-location-daemon` | job 12, state into the store |
+| The fingerprint and the size of an entry, which are those of its JSON in the store | `activity/agenda.rs`, `activity/agenda_adapter.rs`, `activity/agenda_service.rs` | job 12, state into the store |
+| The files of the policies, the displays, the workspaces, the battery and the location service | `paths.rs`, and through it `sleep_policy.rs`, `sleep_policy/critical.rs`, `power/automation.rs`, `battery/config.rs`, `display_policy.rs`, `display_policy/focus.rs`, `display_policy/layout.rs`; `workspace/journal.rs`, `battery/history.rs`, `bar-location-daemon` | job 12, state into the store |
 | The file of an export of the agenda, and the files from before the store | `activity/agenda_store` | job 12, state into the store |
 
-The file of the calendars, `activity.json`, is written by its owner.
+The file of the calendars, `activity.json`, is written by its owner. Tests have more of it, where
+they make up one of these files, an answer of Hyprland (`display_policy/output.rs`), or the colours
+of the library that `theme.rs` is measured against.
 
 ### Where the tests look
 

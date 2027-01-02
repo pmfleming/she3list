@@ -175,10 +175,9 @@ The first of these that is true:
 
 ## 2. What the panel needs, and what the daemon has
 
-The daemon is `bar-daemon`. Its names are those of
-`daemons/bar/crates/bar-daemon-core/src/model.rs`. All
-of it comes in one message, `media.changed`, with the whole `MediaState` each time;
-the first one comes in the snapshot, under `media`. In `media-core` it is
+The daemon is `bar-daemon`. Its names are those of `api/bar/src/status/media.rs`. All
+of it comes in one stream, `media.changed`, with the whole `MediaState` each time, from
+the state at the beginning on. In `media-core` it is
 [`News::Told`](core/src/seam.rs), with a `Told` for each player.
 
 ### What it tells

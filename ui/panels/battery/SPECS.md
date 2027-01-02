@@ -343,9 +343,9 @@ is *Low battery*, and what happens then is *At the low level*. These names are o
 
 ## 2. What it needs, and what the daemons have
 
-Two daemons have what the panel shows. `bar-daemon` has the battery, the modes and sleep;
-its messages are in `daemons/bar/crates/bar-daemon-core/src/model.rs`. `app-daemon` has
-the energy of the applications (`api/app`).
+Two daemons have what the panel shows. `power-daemon` has the battery, the modes and sleep;
+its messages are in `api/bar/src/power`. `app-daemon` has the energy of the applications
+(`api/app`).
 
 **What the old shell read by itself: nothing.** No file of `shelllist/battery` opens
 `/sys`, UPower or a program; all of it comes from the two daemons over their sockets. It

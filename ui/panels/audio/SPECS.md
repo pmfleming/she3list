@@ -394,7 +394,8 @@ The first of these that holds:
 ## 2. What the panel needs, and what the daemon has
 
 The daemon is `bar-daemon`. The names are those of
-`daemons/bar/crates/bar-daemon-core/src` (`audio.rs`, `api/audio.rs`) and
+`api/bar/src/status/audio.rs`. Behind them are
+`daemons/bar/crates/bar-daemon-core/src/audio.rs` and
 `daemons/bar/crates/bar-audio-native/src/controller.rs`, which speaks to PipeWire.
 
 **The old panel read nothing from PipeWire by itself.** There is no

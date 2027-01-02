@@ -65,7 +65,6 @@ What the daemon still reads and writes as JSON is not said between its callers a
 |---|---|---|
 | The answers of Hyprland | `hyprland.rs` | stays: Hyprland gives them so |
 | What `update-worker application-status --json` prints | `software.rs` | job 10, when `update` moves |
-
 | The journal of the launches, a file | `service/workspaces.rs`, `service/operations.rs`, `service/action.rs` | job 12, state into the store |
 | The text of a stored point | `history/payload.rs` | job 12, state into the store |
 
