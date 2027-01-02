@@ -5,9 +5,22 @@
 - Let 512 callers onto the binary socket instead of 16, and warn in the journal each time
   their number rises to 64 (`FrameLimits::connections`, `FrameLimits::many_connections`).
 
+- Bound what all callers of a binary socket have together: 1024 watches
+  (`FrameLimits::all_watches`) and 256 MiB of states and events that are not written
+  (`FrameLimits::all_unsent_bytes`), of which one caller may have 64 MiB
+  (`FrameLimits::unsent_bytes`). Cut off a caller that has not caught up after 30 seconds
+  (`FrameLimits::behind`).
+
 - Tell systemd after a healthy minute that the next failure counts as the first:
-  `Shutdown::wait` sends `RESTART_RESET=1`. The unit needs `NotifyAccess=main`. Programs that
-  a daemon starts then inherit `NOTIFY_SOCKET`; take it from those that are not its own.
+  `Shutdown::wait` sends `RESTART_RESET=1` once a listener of the framework has taken
+  connections for a minute. The unit needs `NotifyAccess=main`, and the first call in `main`
+  is `take_notify_socket`, in a plain `fn main` before the runtime. It takes `NOTIFY_SOCKET`
+  out of the environment, so that no program a daemon starts can speak to systemd in its
+  name. `notify_socket` gives the address to a daemon that goes on as another program.
+
+- `Shutdown::wait` no longer says that the start is over, because a daemon may wait from its
+  first moment. The limit of ten seconds on a start that was asked to stop ends when the daemon
+  has heard of the stop or answers on its socket.
 
 - Serve the tables of an api with `serve_tables!`, and give `States` for a stream: a daemon
   writes nothing between its `Handler`s and the listener. A stream of a declaration names its

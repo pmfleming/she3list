@@ -8,14 +8,18 @@ use super::*;
 
 type Said = Ended<Never>;
 
-fn outbox() -> Outbox {
-    Outbox::new(&FrameLimits {
+fn limits() -> FrameLimits {
+    FrameLimits {
         watches: 2,
         unsent_events: 3,
         unsent_event_bytes: 100,
         unsent_ends: 2,
         ..FrameLimits::default()
-    })
+    }
+}
+
+fn outbox() -> Outbox {
+    Outbox::new(&limits(), &Shares::new(&limits()))
 }
 
 fn busy() -> Body {
@@ -90,12 +94,12 @@ fn a_number_has_one_last_frame_whoever_comes_first() {
 fn what_was_under_way_comes_before_the_end_and_nothing_after_it() {
     let outbox = outbox();
     let _watch = open_watch(&outbox, 1);
-    outbox.state(1, event(b"a"));
+    assert!(outbox.state(1, event(b"a")));
     outbox.event(1, event(b"b"));
     outbox.stop(1).unwrap();
     outbox.event(1, event(b"c"));
     outbox.lost(1, 1);
-    outbox.state(1, event(b"d"));
+    assert!(outbox.state(1, event(b"d")));
     outbox.end(1, api::ended(&Ended::Finished));
     assert_eq!(sent_event(&outbox), Event::State(b"a".to_vec()));
     assert_eq!(sent_event(&outbox), Event::State(b"b".to_vec()));
@@ -109,8 +113,8 @@ fn a_reader_that_is_too_slow_misses_what_waits_and_nothing_else() {
     let outbox = outbox();
     let (_over, caught_up) = open_watch(&outbox, 1);
     let _other = open_watch(&outbox, 2);
-    outbox.state(1, event(b"first"));
-    outbox.state(2, event(b"first"));
+    assert!(outbox.state(1, event(b"first")));
+    assert!(outbox.state(2, event(b"first")));
     for _ in 0..3 {
         outbox.event(1, event(b"x"));
     }
@@ -131,7 +135,7 @@ fn a_reader_that_is_too_slow_misses_what_waits_and_nothing_else() {
     assert_eq!(sent_event(&outbox), Event::Missed(3 + 1 + 1 + 10));
     assert!(caught_up.notified().now_or_never().is_some());
     assert!(outbox.is_behind(1), "until it has the whole state");
-    outbox.state(1, event(b"whole"));
+    assert!(outbox.state(1, event(b"whole")));
     outbox.event(1, event(b"after"));
     assert_eq!(sent_event(&outbox), Event::State(b"whole".to_vec()));
     assert_eq!(sent_event(&outbox), Event::State(b"after".to_vec()));
@@ -207,7 +211,7 @@ fn a_result_whose_work_goes_on_makes_its_number_a_watch() {
     outbox.begin(1).unwrap();
     let over = outbox.open_call(1);
     let caught_up = outbox.answer_and_go_on(1, busy(), None).unwrap();
-    outbox.state(1, event(b"a"));
+    assert!(outbox.state(1, event(b"a")));
     for _ in 0..4 {
         outbox.event(1, event(b"x"));
     }
@@ -251,4 +255,114 @@ fn what_cannot_go_on_as_a_watch_still_has_its_answer_and_an_end() {
     assert!(outbox.answer_and_go_on(5, busy(), None).is_none());
     assert_eq!(ended(5), Ended::Closing);
     drop(calls);
+}
+
+/// Two callers of one daemon, with 60 bytes each and 100 together.
+fn two_callers() -> [Outbox; 2] {
+    let limits = FrameLimits {
+        unsent_events: 16,
+        unsent_bytes: 60,
+        all_unsent_bytes: 100,
+        all_watches: 3,
+        ..limits()
+    };
+    let shares = Shares::new(&limits);
+    [(), ()].map(|()| Outbox::new(&limits, &shares))
+}
+
+/// An event whose body has so many bytes.
+fn of_size(size: usize) -> Arc<Body> {
+    let event = event(&vec![0; size - 2]);
+    assert_eq!(event.length() as usize, size);
+    event
+}
+
+#[test]
+fn what_waits_for_all_callers_together_is_bounded_and_first_states_count() {
+    let [one, other] = two_callers();
+    let _watches = [open_watch(&one, 1), open_watch(&other, 1)];
+    assert!(one.state(1, of_size(50)));
+    assert!(other.has_bytes(50).now_or_never().is_some());
+    assert!(other.has_bytes(51).now_or_never().is_none());
+    assert!(!other.state(1, of_size(51)), "there are 50 left");
+    assert!(sent(&other).is_none(), "nothing of it is kept");
+    other.event(1, of_size(51));
+    assert!(other.is_behind(1), "nor of an event");
+    assert_eq!(sent_event(&other), Event::Missed(1));
+
+    // A frame counts until it is written, not only until the writer has it.
+    let leaving = one.next().now_or_never().unwrap();
+    assert!(!other.state(1, of_size(51)));
+    drop(leaving);
+    assert!(other.state(1, of_size(51)));
+    assert!(!other.is_behind(1));
+}
+
+#[test]
+fn one_caller_has_only_its_share() {
+    let [one, other] = two_callers();
+    let _watches = [open_watch(&one, 1), open_watch(&one, 2)];
+    let _other = open_watch(&other, 1);
+    assert!(one.state(1, of_size(30)));
+    one.event(1, of_size(20));
+    one.event(2, of_size(11));
+    assert!(one.is_behind(2) && !one.is_behind(1));
+    assert!(other.state(1, of_size(50)), "the others have theirs");
+    // What is thrown away is free at once, and so is all of a caller that has left.
+    one.lost(1, 1);
+    assert!(one.has_bytes(30).now_or_never().is_none(), "20 are left");
+    drop(other);
+    assert!(one.has_bytes(30).now_or_never().is_some());
+}
+
+#[test]
+fn an_end_always_comes_and_nobody_begins_to_watch_before_it_is_read() {
+    let [one, other] = two_callers();
+    let _watches = [open_watch(&one, 1), open_watch(&one, 2)];
+    assert!(one.state(1, of_size(50)));
+    let long = Ended::<Vec<u8>>::Refused(Refused::Said(vec![0; 60]));
+    one.end(2, Body::write(&long, 1_000).unwrap());
+    for caller in [&one, &other] {
+        caller.begin(3).unwrap();
+        assert!(caller.open_watch(3).is_none(), "too much waits");
+    }
+    sent(&one).unwrap();
+    assert!(other.open_watch(3).is_some());
+    assert!(one.open_watch(3).is_none(), "its own share");
+    assert_eq!(sent(&one).unwrap().0, FromDaemon::Ended { number: 2 });
+    assert!(one.open_watch(3).is_some());
+}
+
+#[test]
+fn all_callers_together_have_so_many_watches() {
+    let [one, other] = two_callers();
+    let _watches = [open_watch(&one, 1), open_watch(&one, 2)];
+    let _third = open_watch(&other, 1);
+    other.begin(2).unwrap();
+    assert!(other.open_watch(2).is_none());
+    // Also none that follows an answer.
+    other.begin(3).unwrap();
+    let _over = other.open_call(3);
+    assert!(other.answer_and_go_on(3, busy(), None).is_none());
+    one.stop(1).unwrap();
+    assert!(other.open_watch(4).is_some());
+    drop(one);
+    drop(other);
+}
+
+#[test]
+fn all_is_read_when_nothing_waits_and_nothing_was_missed() {
+    let outbox = outbox();
+    assert!(outbox.is_read());
+    let _watch = open_watch(&outbox, 1);
+    assert!(outbox.state(1, event(b"a")));
+    assert!(!outbox.is_read());
+    sent(&outbox).unwrap();
+    assert!(outbox.is_read());
+    outbox.lost(1, 1);
+    sent(&outbox).unwrap();
+    assert!(!outbox.is_read(), "the whole state is still to come");
+    assert!(outbox.state(1, event(b"b")));
+    sent(&outbox).unwrap();
+    assert!(outbox.is_read());
 }

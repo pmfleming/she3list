@@ -13,7 +13,11 @@ use shelllist_daemon_core::{
 };
 use tokio::sync::{Notify, oneshot};
 
-use super::{FrameLimits, places::Place};
+use super::{
+    FrameLimits,
+    places::Place,
+    shares::{Part, Share, Shares},
+};
 
 /// A caller that does not keep to the numbers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -35,16 +39,18 @@ struct Watching {
     missed: Option<u64>,
     /// Told when everything from before the gap is written, and `Missed` comes next.
     caught_up: Arc<Notify>,
+    _of_all: Part,
 }
 
 impl Watching {
-    fn new() -> (Self, Arc<Notify>) {
+    fn new(of_all: Part) -> (Self, Arc<Notify>) {
         let caught_up = Arc::new(Notify::new());
         let watching = Self {
             unsent: 0,
             bytes: 0,
             missed: None,
             caught_up: caught_up.clone(),
+            _of_all: of_all,
         };
         (watching, caught_up)
     }
@@ -56,15 +62,19 @@ struct Open {
     watching: Option<Watching>,
 }
 
+/// The bytes of a body that is not written yet, of this connection and of all together.
+type Unsent = [Part; 2];
+
 enum Waiting {
     /// An answer or an end.
-    Last(Outgoing, Option<Arc<Place>>),
+    Last(Outgoing, Holds),
     /// The whole state. It is never left out: what a watch begins with must come.
-    State(Outgoing),
+    State(Outgoing, Unsent),
     Event {
         number: u64,
         frame: Outgoing,
         bytes: usize,
+        unsent: Unsent,
     },
     /// Here events of this number were left out.
     Gap(u64),
@@ -90,10 +100,33 @@ enum Next {
     Done,
 }
 
-/// A frame on its way out. Its place is free when it is written.
+/// A frame on its way out. What it holds is free when it is written.
 pub(super) struct Leaving {
     pub(super) frame: Outgoing,
+    _holds: Holds,
+}
+
+/// What a frame takes from others until it is written.
+#[derive(Default)]
+struct Holds {
     _place: Option<Arc<Place>>,
+    _unsent: Option<Unsent>,
+}
+
+impl Holds {
+    fn place(_place: Option<Arc<Place>>) -> Self {
+        Self {
+            _place,
+            _unsent: None,
+        }
+    }
+
+    fn bytes(unsent: Unsent) -> Self {
+        Self {
+            _place: None,
+            _unsent: Some(unsent),
+        }
+    }
 }
 
 pub(super) struct Outbox {
@@ -101,6 +134,8 @@ pub(super) struct Outbox {
     most_events: usize,
     most_bytes: usize,
     most_lasts: usize,
+    all_watches: Arc<Share>,
+    unsent: [Arc<Share>; 2],
     state: Mutex<State>,
     /// For the writer: there is something.
     filled: Notify,
@@ -113,8 +148,8 @@ impl State {
         self.open.get_mut(&number)?.watching.as_mut()
     }
 
-    fn last(&mut self, frame: Outgoing, place: Option<Arc<Place>>) {
-        self.queue.push_back(Waiting::Last(frame, place));
+    fn last(&mut self, frame: Outgoing, holds: Holds) {
+        self.queue.push_back(Waiting::Last(frame, holds));
         self.lasts += 1;
     }
 
@@ -144,12 +179,14 @@ impl State {
 }
 
 impl Outbox {
-    pub(super) fn new(limits: &FrameLimits) -> Self {
+    pub(super) fn new(limits: &FrameLimits, all: &Shares) -> Self {
         Self {
             most_watches: limits.watches,
             most_events: limits.unsent_events,
             most_bytes: limits.unsent_event_bytes,
             most_lasts: limits.unsent_ends,
+            all_watches: all.watches.clone(),
+            unsent: [Share::new(limits.unsent_bytes), all.bytes.clone()],
             state: Mutex::default(),
             filled: Notify::new(),
             emptied: Notify::new(),
@@ -187,20 +224,24 @@ impl Outbox {
         Self::open(&mut self.lock(), number, None)
     }
 
+    /// `None` when there are too many, here or in all, or too much waits to be written.
+    fn may_watch(&self, state: &State) -> Option<Part> {
+        let full =
+            state.watches >= self.most_watches || self.unsent.iter().any(|it| it.is_used_up());
+        (!full).then(|| self.all_watches.take(1))?
+    }
+
     /// `None` when there are too many. The other part is told after every gap.
     pub(super) fn open_watch(&self, number: u64) -> Option<(Over, Arc<Notify>)> {
         let mut state = self.lock();
-        if state.watches >= self.most_watches {
-            return None;
-        }
-        let (watching, caught_up) = Watching::new();
+        let (watching, caught_up) = Watching::new(self.may_watch(&state)?);
         Some((Self::open(&mut state, number, Some(watching)), caught_up))
     }
 
     /// What was turned away gets its last frame without ever being open.
     pub(super) fn turn_away_call(&self, number: u64, why: NotDone) {
         let frame = Outgoing::answer(number, api::refusal(&Refused::NotDone(why)));
-        self.lock().last(frame, None);
+        self.lock().last(frame, Holds::default());
         self.filled.notify_one();
     }
 
@@ -210,7 +251,7 @@ impl Outbox {
             why => Ended::Refused(Refused::NotDone(why)),
         };
         let frame = Outgoing::ended(number, api::ended(&ended));
-        self.lock().last(frame, None);
+        self.lock().last(frame, Holds::default());
         self.filled.notify_one();
     }
 
@@ -222,7 +263,7 @@ impl Outbox {
         }
         if state.close(number).is_some() {
             let frame = Outgoing::ended(number, api::ended(&Ended::Stopped));
-            state.last(frame, None);
+            state.last(frame, Holds::default());
             drop(state);
             self.filled.notify_one();
         }
@@ -249,7 +290,7 @@ impl Outbox {
         for number in watches.collect::<Vec<_>>() {
             state.close(number);
             let frame = Outgoing::ended(number, api::ended(&Ended::Closing));
-            state.last(frame, None);
+            state.last(frame, Holds::default());
         }
         drop(state);
         self.filled.notify_one();
@@ -260,7 +301,7 @@ impl Outbox {
     pub(super) fn answer(&self, number: u64, answer: Body, place: Option<Arc<Place>>) {
         let mut state = self.lock();
         if state.close(number).is_some() {
-            state.last(Outgoing::answer(number, answer), place);
+            state.last(Outgoing::answer(number, answer), Holds::place(place));
             drop(state);
             self.filled.notify_one();
         }
@@ -278,23 +319,26 @@ impl Outbox {
         if !state.open.contains_key(&number) {
             return None;
         }
-        state.last(Outgoing::answer(number, answer), place);
-        let ended = if state.closing {
-            Some(Ended::Closing)
-        } else if state.watches >= self.most_watches {
-            Some(Ended::Refused(Refused::NotDone(NotDone::Busy)))
+        state.last(Outgoing::answer(number, answer), Holds::place(place));
+        let of_all = if state.closing {
+            Err(Ended::Closing)
         } else {
-            None
+            let busy = Ended::Refused(Refused::NotDone(NotDone::Busy));
+            self.may_watch(&state).ok_or(busy)
         };
-        let caught_up = if let Some(ended) = ended {
-            state.close(number);
-            state.last(Outgoing::ended(number, api::ended(&ended)), None);
-            None
-        } else {
-            let (watching, caught_up) = Watching::new();
-            state.watches += 1;
-            state.open.get_mut(&number)?.watching = Some(watching);
-            Some(caught_up)
+        let caught_up = match of_all {
+            Err(ended) => {
+                state.close(number);
+                let frame = Outgoing::ended(number, api::ended(&ended));
+                state.last(frame, Holds::default());
+                None
+            }
+            Ok(of_all) => {
+                let (watching, caught_up) = Watching::new(of_all);
+                state.watches += 1;
+                state.open.get_mut(&number)?.watching = Some(watching);
+                Some(caught_up)
+            }
         };
         drop(state);
         self.filled.notify_one();
@@ -304,22 +348,44 @@ impl Outbox {
     pub(super) fn end(&self, number: u64, ended: Body) {
         let mut state = self.lock();
         if state.close(number).is_some() {
-            state.last(Outgoing::ended(number, ended), None);
+            // It must come, and it is at most `api::MOST_ENDED`, for each watch that is open.
+            let size = ended.length() as usize;
+            let unsent = self.unsent.each_ref().map(|it| it.take_anyway(size));
+            state.last(Outgoing::ended(number, ended), Holds::bytes(unsent));
             drop(state);
             self.filled.notify_one();
         }
     }
 
-    /// The whole state: the first event, and the one that follows a gap.
-    pub(super) fn state(&self, number: u64, event: Arc<Body>) {
-        let mut state = self.lock();
-        if let Some(watching) = state.watching(number) {
-            watching.missed = None;
-            let frame = Outgoing::event(number, event);
-            state.queue.push_back(Waiting::State(frame));
-            drop(state);
-            self.filled.notify_one();
+    fn take_bytes(&self, size: usize) -> Option<Unsent> {
+        let [own, all] = &self.unsent;
+        Some([own.take(size)?, all.take(size)?])
+    }
+
+    /// Waits until so many bytes more may be unsent. Somebody else can be quicker to use them.
+    pub(super) async fn has_bytes(&self, size: usize) {
+        for share in &self.unsent {
+            share.has(size).await;
         }
+    }
+
+    /// The whole state: the first event, and the one that follows a gap. Whether it was taken:
+    /// not when too much waits to be written. Do not keep it then, see [`Self::has_bytes`].
+    #[must_use]
+    pub(super) fn state(&self, number: u64, event: Arc<Body>) -> bool {
+        let mut state = self.lock();
+        let Some(watching) = state.watching(number) else {
+            return true;
+        };
+        let Some(unsent) = self.take_bytes(event.length() as usize) else {
+            return false;
+        };
+        watching.missed = None;
+        let frame = Outgoing::event(number, event);
+        state.queue.push_back(Waiting::State(frame, unsent));
+        drop(state);
+        self.filled.notify_one();
+        true
     }
 
     pub(super) fn event(&self, number: u64, event: Arc<Body>) {
@@ -331,16 +397,18 @@ impl Outbox {
         // One event always has room, however large it is.
         let full = watching.unsent >= self.most_events
             || (watching.unsent > 0 && watching.bytes + bytes > self.most_bytes);
-        if full || watching.missed.is_some() {
-            state.fall_behind(number, 1);
-        } else {
+        let has_room = !full && watching.missed.is_none();
+        if let Some(unsent) = has_room.then(|| self.take_bytes(bytes)).flatten() {
             watching.unsent += 1;
             watching.bytes += bytes;
             state.queue.push_back(Waiting::Event {
                 number,
                 frame: Outgoing::event(number, event),
                 bytes,
+                unsent,
             });
+        } else {
+            state.fall_behind(number, 1);
         }
         drop(state);
         self.filled.notify_one();
@@ -359,6 +427,13 @@ impl Outbox {
 
     // For the writer.
 
+    /// Whether the caller has all that there was for it, and no watch has missed something.
+    pub(super) fn is_read(&self) -> bool {
+        let state = self.lock();
+        let mut watches = state.open.values().filter_map(|it| it.watching.as_ref());
+        state.queue.is_empty() && watches.all(|it| it.missed.is_none())
+    }
+
     /// The next frame. `None` when the daemon is going away and all is said.
     pub(super) async fn next(&self) -> Option<Leaving> {
         loop {
@@ -373,23 +448,24 @@ impl Outbox {
     fn take(&self) -> Next {
         let mut state = self.lock();
         while let Some(waiting) = state.queue.pop_front() {
-            let (frame, place) = match waiting {
-                Waiting::Last(frame, place) => {
+            let (frame, holds) = match waiting {
+                Waiting::Last(frame, holds) => {
                     state.lasts -= 1;
                     self.emptied.notify_one();
-                    (frame, place)
+                    (frame, holds)
                 }
-                Waiting::State(frame) => (frame, None),
+                Waiting::State(frame, unsent) => (frame, Holds::bytes(unsent)),
                 Waiting::Event {
                     number,
                     frame,
                     bytes,
+                    unsent,
                 } => {
                     if let Some(watching) = state.watching(number) {
                         watching.unsent -= 1;
                         watching.bytes -= bytes;
                     }
-                    (frame, None)
+                    (frame, Holds::bytes(unsent))
                 }
                 Waiting::Gap(number) => {
                     // It may have ended meanwhile.
@@ -398,12 +474,13 @@ impl Outbox {
                     };
                     let missed = watching.missed.unwrap_or_default();
                     watching.caught_up.notify_one();
-                    (Outgoing::event(number, api::missed(missed)), None)
+                    let frame = Outgoing::event(number, api::missed(missed));
+                    (frame, Holds::default())
                 }
             };
             return Next::Write(Leaving {
                 frame,
-                _place: place,
+                _holds: holds,
             });
         }
         if state.closing && state.open.is_empty() {

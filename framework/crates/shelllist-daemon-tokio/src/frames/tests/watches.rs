@@ -239,3 +239,139 @@ async fn there_are_so_many_watches_on_a_connection() {
     peer.watch(3, &Part::Numbers).await;
     peer.count(3).await;
 }
+
+#[tokio::test]
+async fn there_are_so_many_watches_on_all_connections() {
+    let limits = FrameLimits {
+        all_watches: 2,
+        ..FrameLimits::default()
+    };
+    let door = Door::open(Service::new(), limits).await;
+    let mut peers = [door.caller().await, door.caller().await];
+    for peer in &mut peers {
+        peer.watch(1, &Part::Numbers).await;
+        peer.count(1).await;
+    }
+    let [first, mut second] = peers;
+    second.watch(2, &Part::Numbers).await;
+    let busy = Refused::NotDone(NotDone::Busy);
+    assert_eq!(second.ended(2).await, Ended::Refused(busy));
+    // One that has left makes room.
+    drop(first);
+    door.service.watchers(1).await;
+    until_taken(&mut second, 3).await;
+}
+
+/// Watches until the daemon takes it. Its place is free only a moment after its caller has left.
+async fn until_taken(peer: &mut Peer, first: u64) {
+    for number in first.. {
+        peer.watch(number, &Part::Numbers).await;
+        if matches!(peer.next().await.unwrap().0, FromDaemon::Event { .. }) {
+            return;
+        }
+        sleep(Duration::from_millis(5)).await;
+    }
+}
+
+/// A door behind which one caller does not read, and has nearly all that may be unsent: fewer
+/// than 100 bytes are left.
+async fn nearly_full(state: Duration) -> (Door, Peer) {
+    const ALL: usize = 4 * 1024 * 1024;
+    let limits = FrameLimits {
+        unsent_event_bytes: 2 * ALL,
+        unsent_bytes: ALL,
+        all_unsent_bytes: ALL,
+        write: LONG,
+        state,
+        ..FrameLimits::default()
+    };
+    let door = Door::open(Service::new(), limits).await;
+    let mut stuck = door.caller().await;
+    stuck.watch(1, &Part::Numbers).await;
+    stuck.count(1).await;
+    let event = door.service.count(ALL - 100);
+    assert!((ALL - 100..ALL).contains(&(event.length() as usize)));
+    sleep(SOON).await;
+    assert_eq!(Arc::strong_count(&event), 2, "it waits");
+    (door, stuck)
+}
+
+#[tokio::test]
+async fn a_caller_that_reads_goes_on_while_another_has_all_the_room() {
+    let (door, stuck) = nearly_full(LONG).await;
+    let mut quick = door.caller().await;
+    quick.watch(1, &Part::Numbers).await;
+    assert_eq!(quick.count(1).await, 1, "a small state has room");
+    for number in 2..5 {
+        door.service.count(200);
+        assert_eq!(quick.event(1).await, Event::Missed(1));
+        assert_eq!(quick.count(1).await, number, "the whole state");
+    }
+    drop(stuck);
+    door.service.watchers(1).await;
+    sleep(SOON).await;
+    door.service.count(200);
+    assert_eq!(quick.count(1).await, 5, "the event itself");
+}
+
+#[tokio::test]
+async fn a_first_state_waits_for_room_and_is_refused_when_none_comes() {
+    let (door, stuck) = nearly_full(Duration::from_secs(1)).await;
+    let mut peer = door.caller().await;
+    door.service.newest.send_replace((5, vec![0; 200]));
+    let begun = Instant::now();
+    peer.watch(1, &Part::Newest).await;
+    let busy = Refused::NotDone(NotDone::Busy);
+    assert_eq!(peer.ended(1).await, Ended::Refused(busy));
+    assert!(begun.elapsed() >= Duration::from_secs(1));
+    let watched = door.service.watched.load(Ordering::SeqCst);
+    peer.watch(2, &Part::Newest).await;
+    sleep(SOON).await;
+    // It was asked for once, is not kept, and is made anew when there is room.
+    assert_eq!(door.service.watched.load(Ordering::SeqCst), watched + 1);
+    assert_eq!(door.service.newest.receiver_count(), 0);
+    drop(stuck);
+    assert_eq!(peer.count(2).await, 8);
+    assert_eq!(door.service.watched.load(Ordering::SeqCst), watched + 2);
+}
+
+/// Each frame is taken in time, so the time for one frame never ends this.
+#[tokio::test]
+async fn a_reader_that_never_catches_up_is_cut_off_and_a_quick_one_is_not() {
+    let limits = FrameLimits {
+        write: LONG,
+        behind: Duration::from_secs(1),
+        ..FrameLimits::default()
+    };
+    let (logs, _capture) = Logs::start();
+    let door = Door::open(Service::new(), limits).await;
+    let (mut slow, mut quick) = (door.caller().await, door.caller().await);
+    for number in 1..=4 {
+        slow.watch(number, &Part::Numbers).await;
+    }
+    quick.watch(1, &Part::Numbers).await;
+    let service = door.service.clone();
+    let telling = tokio::spawn(async move {
+        loop {
+            service.count(50_000);
+            sleep(Duration::from_millis(2)).await;
+        }
+    });
+    let reads = tokio::spawn(async move {
+        let begun = Instant::now();
+        while begun.elapsed() < Duration::from_secs(3) {
+            quick.next().await.expect("the quick one was cut off");
+        }
+        quick
+    });
+    let begun = Instant::now();
+    // Ten frames in a second. More than that waits for it, whatever is left out.
+    while slow.next().await.is_some() {
+        assert!(begun.elapsed() < LONG, "it was never cut off");
+        sleep(Duration::from_millis(100)).await;
+    }
+    assert_eq!(logs.matching(&["WARN", "has not caught up"]).len(), 1);
+    let _quick = reads.await.unwrap();
+    telling.abort();
+    assert!(logs.matching(&["in time"]).len() == 1, "only the slow one");
+}

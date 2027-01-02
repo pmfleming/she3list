@@ -4,9 +4,10 @@ use std::{
     io::{self, ErrorKind},
     panic::AssertUnwindSafe,
     sync::{Arc, atomic::Ordering},
+    time::{Duration, Instant},
 };
 
-use futures::{FutureExt as _, StreamExt as _};
+use futures::{FutureExt as _, StreamExt as _, stream::BoxStream};
 use shelllist_daemon_core::{
     ExecutionMode, ReadBuffer, api,
     socket::{
@@ -46,6 +47,8 @@ enum End {
     /// The daemon is going away.
     Stopped,
     TooSlow,
+    /// It takes each frame in time, and never comes to the last one.
+    Behind,
     BadFrame(BadFrame),
     Misused(Misused),
     Broken(ErrorKind),
@@ -73,6 +76,7 @@ impl End {
             Self::Left => return tracing::debug!(caller, "a caller has left"),
             Self::Stopped => return tracing::debug!(caller, "a connection was closed: stopping"),
             Self::TooSlow => "it did not take a frame in time".to_owned(),
+            Self::Behind => "it has not caught up in time".to_owned(),
             Self::BadFrame(error) => error.to_string(),
             Self::Misused(Misused::Number) => "a number that is not above all earlier ones".into(),
             Self::Misused(Misused::Stop) => "a stop for a number that was never used".into(),
@@ -164,7 +168,7 @@ pub(super) async fn serve<S: FrameService>(
         Err(error) => return tracing::error!(%error, "a caller was turned away"),
     };
     let connection = Arc::new(Connection {
-        outbox: Outbox::new(&daemon.limits),
+        outbox: Outbox::new(&daemon.limits, &daemon.shares),
         daemon,
         caller,
     });
@@ -203,12 +207,24 @@ impl<S: FrameService> Connection<S> {
     }
 
     async fn write(&self, mut stream: OwnedWriteHalf) -> End {
+        let limits = &self.daemon.limits;
+        // How long the caller has let us wait since it had read everything. What it waits for
+        // does not count, so nobody is cut off for what others do.
+        let mut behind = Duration::ZERO;
         while let Some(mut leaving) = self.outbox.next().await {
+            let begun = Instant::now();
             let writing = write_frame(&mut stream, &mut leaving.frame);
-            match timeout(self.daemon.limits.write, writing).await {
+            let left = limits.behind.saturating_sub(behind);
+            match timeout(limits.write.min(left), writing).await {
                 Ok(Ok(())) => {}
                 Ok(Err(error)) => return error.into(),
+                Err(_) if left < limits.write => return End::Behind,
                 Err(_) => return End::TooSlow,
+            }
+            drop(leaving);
+            behind += begun.elapsed();
+            if self.outbox.is_read() {
+                behind = Duration::ZERO;
             }
         }
         End::Stopped
@@ -372,7 +388,7 @@ impl<S: FrameService> Connection<S> {
             work: work.abort_handle(),
             reason: "connection closed",
         });
-        let most = std::time::Duration::from_millis(served.policy.ack_budget_ms.into());
+        let most = Duration::from_millis(served.policy.ack_budget_ms.into());
         let waited = tokio::select! {
             biased;
             _ = &mut over => {
@@ -493,11 +509,11 @@ impl<S: FrameService> Connection<S> {
     /// Passes on what the service tells, and gives how it ended.
     async fn follow(&self, number: u64, stream: u16, part: &Body, caught_up: &Notify) -> Body {
         let mut finished = false;
-        let mut watched = match self.begin(stream, part).await {
-            Ok(watched) => watched,
+        let most = Some(self.daemon.limits.state);
+        let mut changes = match self.whole(number, stream, part, most).await {
+            Ok(changes) => changes,
             Err(ended) => return ended,
         };
-        self.outbox.state(number, watched.state.clone());
         loop {
             let behind = self.outbox.is_behind(number);
             if finished && !behind {
@@ -507,19 +523,52 @@ impl<S: FrameService> Connection<S> {
                 biased;
                 // Until here the old changes were counted. Now they begin anew.
                 () = caught_up.notified(), if behind => {
-                    watched = match self.begin(stream, part).await {
-                        Ok(watched) => watched,
+                    // However long it takes to have room: who does not read is cut off.
+                    changes = match self.whole(number, stream, part, None).await {
+                        Ok(changes) => changes,
                         Err(ended) => return ended,
                     };
                     finished = false;
-                    self.outbox.state(number, watched.state.clone());
                 }
-                change = watched.changes.next(), if !finished => match change {
+                change = changes.next(), if !finished => match change {
                     Some(Change::Event(event)) => self.outbox.event(number, event),
                     Some(Change::Lost(count)) => self.outbox.lost(number, count),
                     Some(Change::Ended(ended)) => return ended,
                     None => finished = true,
                 },
+            }
+        }
+    }
+
+    /// Sends the whole state, and gives what comes after it. While too much waits to be
+    /// written the state is not kept, but asked for again when there is room, which may take
+    /// `most`.
+    async fn whole(
+        &self,
+        number: u64,
+        stream: u16,
+        part: &Body,
+        most: Option<Duration>,
+    ) -> Result<BoxStream<'static, Change>, Body> {
+        loop {
+            let Watched { state, changes } = self.begin(stream, part).await?;
+            let size = state.length() as usize;
+            if self.outbox.state(number, state) {
+                return Ok(changes);
+            }
+            drop(changes);
+            let has_room = self.outbox.has_bytes(size);
+            let late = match most {
+                Some(most) => timeout(most, has_room).await.is_err(),
+                None => {
+                    has_room.await;
+                    false
+                }
+            };
+            if late {
+                self.turned_away(number, NotDone::Busy);
+                let busy = Refused::NotDone(NotDone::Busy);
+                return Err(api::ended(&Ended::Refused(busy)));
             }
         }
     }

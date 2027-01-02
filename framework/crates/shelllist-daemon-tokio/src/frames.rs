@@ -74,8 +74,28 @@
 //! - **A frame has 5 seconds** to be taken once its first byte is offered
 //!   ([`FrameLimits::write`]). After that the connection is closed: a reader that is this slow is
 //!   cut off, and must connect again.
-//! - There may be 64 watches on a connection ([`FrameLimits::watches`]). One more ends with
-//!   [`NotDone::Busy`], also one that follows an answer.
+//! - **A caller has 30 seconds to catch up** ([`FrameLimits::behind`]). This is for one that
+//!   takes each frame in time and never comes to the last. Only the time in which it lets the
+//!   daemon wait counts, and it counts from nothing again when the caller has read everything.
+//!   Then the connection is closed.
+//! - There may be 64 watches on a connection ([`FrameLimits::watches`]) and 1024 in all
+//!   ([`FrameLimits::all_watches`]). One more ends with [`NotDone::Busy`], also one that follows
+//!   an answer.
+//! - **What waits to be written has a limit for the whole daemon**, 256 MiB
+//!   ([`FrameLimits::all_unsent_bytes`]), and one connection may have 64 MiB of that
+//!   ([`FrameLimits::unsent_bytes`]). The first state counts as an event does, and a body that
+//!   several connections share counts for each. A single state can be 64 MiB: no stream is
+//!   declared with more, and one that were would go over the limit by what it has more. When
+//!   there is no room:
+//!   - An event is left out, and the reader is a slow one: `Missed`, and then the whole state.
+//!   - The whole state is not kept. The service is asked for it again when there is room. After
+//!     `Missed` this may take as long as it takes, because who does not read is cut off. A
+//!     watch that begins has 30 seconds ([`FrameLimits::state`]) and ends with
+//!     [`NotDone::Busy`] then.
+//!   - While nothing at all is left, a new watch ends with [`NotDone::Busy`] at once.
+//!   - The end of a watch is always sent. It can be over the limit, by 64 KiB for each.
+//!
+//!   Answers have a limit of their own: each has a place among the calls until it is written.
 //! - If the service panics, the watch ends with [`Refused::Failed`] and a ticket.
 //!
 //! # The end of a connection
@@ -133,12 +153,14 @@ mod outbox;
 mod places;
 mod refusal;
 mod room;
+mod shares;
 mod states;
 mod tables;
 
 use places::Places;
 pub use refusal::{refusal, refuse, say};
 use room::Room;
+use shares::Shares;
 pub use states::States;
 #[doc(hidden)]
 pub use tables::of_the_macro;
@@ -358,10 +380,16 @@ pub struct FrameLimits {
     pub calls: usize,
     /// Of one connection.
     pub watches: usize,
+    /// Of all connections together.
+    pub all_watches: usize,
     /// Of one watch.
     pub unsent_events: usize,
     /// Of one watch.
     pub unsent_event_bytes: usize,
+    /// Of states and events, on one connection.
+    pub unsent_bytes: usize,
+    /// The same of all connections together.
+    pub all_unsent_bytes: usize,
     /// Last frames that wait on one connection before its caller is not heard any more.
     pub unsent_ends: usize,
     /// Work that still runs although nobody waits for it.
@@ -369,6 +397,8 @@ pub struct FrameLimits {
     pub opening: Duration,
     /// For one frame.
     pub write: Duration,
+    /// For a caller that is being written to all the time, until it has read everything.
+    pub behind: Duration,
     /// For a service to give the whole state.
     pub state: Duration,
     /// For calls that are under way when the daemon goes away.
@@ -384,12 +414,16 @@ impl Default for FrameLimits {
             many_connections: 64,
             calls: 64,
             watches: 64,
+            all_watches: 1024,
             unsent_events: 16,
             unsent_event_bytes: 4 * 1024 * 1024,
+            unsent_bytes: 64 * 1024 * 1024,
+            all_unsent_bytes: 256 * 1024 * 1024,
             unsent_ends: 128,
             abandoned: 64,
             opening: Duration::from_secs(5),
             write: Duration::from_secs(5),
+            behind: Duration::from_secs(30),
             state: Duration::from_secs(30),
             closing: Duration::from_secs(3),
             cleanup: Duration::from_secs(10),
@@ -405,15 +439,24 @@ impl FrameLimits {
                 self.many_connections,
                 self.calls,
                 self.watches,
+                self.all_watches,
                 self.unsent_events,
+                self.unsent_bytes,
+                self.all_unsent_bytes,
                 self.unsent_ends,
                 self.abandoned,
             ]
             .iter()
             .all(|it| *it > 0)
-                && [self.opening, self.write, self.state, self.cleanup]
-                    .iter()
-                    .all(|it| !it.is_zero()),
+                && [
+                    self.opening,
+                    self.write,
+                    self.behind,
+                    self.state,
+                    self.cleanup
+                ]
+                .iter()
+                .all(|it| !it.is_zero()),
             "the limits of a socket must be more than nothing"
         );
         Ok(())
@@ -453,6 +496,7 @@ impl FrameListener {
         let daemon = Arc::new(Daemon {
             service,
             places: Places::new(limits.calls),
+            shares: Shares::new(&limits),
             abandoned: AbandonedWork::new(limits.abandoned),
             limits,
         });
@@ -486,6 +530,7 @@ struct Daemon<S> {
     service: Arc<S>,
     limits: FrameLimits,
     places: Arc<Places>,
+    shares: Shares,
     abandoned: Arc<AbandonedWork>,
 }
 
