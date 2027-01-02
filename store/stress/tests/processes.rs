@@ -669,6 +669,17 @@ fn processes_with_files_of_their_own_lose_nothing() {
     stress(&arguments);
 }
 
+/// Every second kill comes while a process empties its log, or stores the first change after
+/// that.
+#[test]
+fn processes_killed_while_their_logs_begin_again_lose_nothing() {
+    let mut arguments = vec!["--layer", "store", "--files", "per-namespace"];
+    arguments.extend(["--seconds", "12", "--workers", "4", "--rows", "40"]);
+    arguments.extend(["--kill-every-ms", "200", "--restarts", "mixed"]);
+    arguments.extend(["--aim", "log"]);
+    stress(&arguments);
+}
+
 /// One file is damaged, its owner is killed again and again while it restores
 /// it, and the others go on.
 #[test]

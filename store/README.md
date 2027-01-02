@@ -368,8 +368,9 @@ A stress run with real processes, killed at random, judged afterwards:
 cargo run --profile store -p store-stress -- run --seconds 60 --workers 6 --kill-every-ms 200 --restarts mixed
 ```
 
-With `--damage-at 15` the first worker's file is overwritten after 15 seconds; the workers
-answer the question as a person would. The same with large transactions, killed at the
+With `--aim log` every second kill comes while a worker empties its log, or stores the first
+change after that, and the run says what each has left. With `--damage-at 15` the first worker's
+file is overwritten after 15 seconds; the workers answer the question as a person would. The same with large transactions, killed at the
 worst moment; the cases are `cold`, `overlap`, `twins`, `snapshot`, `restore` and
 `survivor`:
 

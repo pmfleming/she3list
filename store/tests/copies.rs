@@ -2759,18 +2759,21 @@ async fn a_log_without_a_finished_change_is_an_empty_one() {
 /// Another process for the next test. It writes rows until it is killed, and says of each in
 /// a file that it is stored.
 #[tokio::test(flavor = "multi_thread")]
-#[ignore = "only as another process of `a_killed_process_leaves_a_log_that_is_known`"]
+#[ignore = "only as another process of the two tests below"]
 async fn writes_until_it_is_killed() {
     use std::io::Write as _;
     let Some(root) = std::env::var_os("SHE3LIST_KILLED").map(PathBuf::from) else {
         return;
     };
+    let length = std::env::var("SHE3LIST_KILLED_LENGTH").ok();
+    let length = length.map_or(900, |length| length.parse::<usize>().unwrap());
     let store = start(&root, alpha(Copies::Never));
     let handle = ready(&store, "alpha").await;
-    let mut row = bodies(&handle, "alpha").await.len();
+    let count = handle.query(sql!("SELECT count(*) FROM alpha__notes"));
+    let mut row = count.await.unwrap()[0].integer(0).unwrap() as usize;
     let mut stored = std::fs::File::create(root.join("stored")).unwrap();
     loop {
-        let text = format!("row {row} {}", "x".repeat(row % 7 * 900));
+        let text = format!("row {row} {}", "x".repeat(row % 7 * length));
         add(&handle, "alpha", &text).await.unwrap();
         writeln!(stored, "{row}").unwrap();
         row += 1;
@@ -2842,6 +2845,89 @@ async fn a_killed_process_leaves_a_log_that_is_known() {
         assert!(!store.health().files[0].without_log, "{round}");
         assert!(store.shutdown(SOON).await);
         older = old;
+    }
+}
+
+/// The other process is really killed while it empties its log, and in the first change after
+/// that, when the store knows least about it. Its note says when that is. By the time a signal
+/// arrives the moment may be over, so the process is stopped first, and goes on if it is.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_process_killed_while_its_log_begins_again_loses_nothing() {
+    use rustix::process::{Pid, Signal, kill_process};
+    let root = tempfile::tempdir().unwrap();
+    let (main, stored) = (main_file(root.path()), root.path().join("stored"));
+    let note = main.with_extension("written");
+    let log = log_of(&main);
+    let says = |moment: &str| {
+        let text = std::fs::read(&note).unwrap_or_default();
+        // While it is being emptied there is still something in it.
+        let full = || std::fs::metadata(&log).is_ok_and(|log| log.len() > 1 << 20);
+        text.starts_with(moment.as_bytes()) && (moment == "log=begun" || full())
+    };
+    for (round, moment) in ["log=emptied", "log=begun"]
+        .into_iter()
+        .cycle()
+        .take(12)
+        .enumerate()
+    {
+        let case = format!("{round}, {moment}");
+        let _ = std::fs::remove_file(&stored);
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "writes_until_it_is_killed", "--ignored"])
+            .env("SHE3LIST_KILLED", root.path())
+            .env("SHE3LIST_KILLED_LENGTH", "60000")
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let acknowledged = || {
+            let text = std::fs::read_to_string(&stored).unwrap_or_default();
+            text.lines()
+                .last()
+                .map_or(0, |row| row.parse().unwrap_or(0))
+        };
+        // Not at its start, where nothing was written yet.
+        until("it has written", || acknowledged() > 0).await;
+        let signal = |signal| {
+            kill_process(Pid::from_raw(child.id().cast_signed()).unwrap(), signal).unwrap();
+        };
+        let stopped = || {
+            let state = std::fs::read_to_string(format!("/proc/{}/stat", child.id()));
+            let state = state.unwrap();
+            state.rsplit(')').next().unwrap().starts_with(" T")
+        };
+        let since = std::time::Instant::now();
+        loop {
+            assert!(since.elapsed() < SOON * 2, "{case}: it never came");
+            if !says(moment) {
+                std::thread::yield_now();
+                continue;
+            }
+            signal(Signal::STOP);
+            while !stopped() {
+                std::thread::yield_now();
+            }
+            if says(moment) {
+                break;
+            }
+            signal(Signal::CONT);
+        }
+        child.kill().unwrap();
+        child.wait().unwrap();
+
+        let last = acknowledged();
+        let store = start(root.path(), alpha(Copies::Never));
+        looked_at(&store).await;
+        assert_eq!(store.namespace("alpha").broken(), None, "{case}");
+        let rows = bodies(&ready(&store, "alpha").await, "alpha").await;
+        assert!(rows.len() > last, "{case}: {} of {last}", rows.len());
+        for (number, row) in rows.iter().enumerate() {
+            assert!(row.starts_with(&format!("row {number} ")), "{case}");
+        }
+        let health = store.health();
+        assert!(!health.files[0].without_log, "{case}");
+        assert_eq!(health.set_aside, NOTHING, "{case}");
+        assert_eq!(health.last_recovery, None, "{case}");
+        assert!(store.shutdown(SOON).await);
     }
 }
 
