@@ -880,11 +880,10 @@ async fn a_history_is_given_up_only_when_everything_in_it_is_too_old() {
             })
             .await;
         } else {
-            let now = daemon.service.persistence();
-            let part = now.parts.first().unwrap();
+            // Not while the store looks again just now.
+            let part = daemon.until_history_is_away("keeps trying until 20").await;
             assert_eq!(part.last_recovery, None, "{age:?}: it was given up");
             assert!(part.retrying, "{age:?}: {part:?}");
-            assert!(part.detail.contains("keeps trying until 20"), "{part:?}");
             daemon.runs_without_a_history().await;
             daemon.set_category("text").await.unwrap();
         }

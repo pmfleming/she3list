@@ -244,6 +244,7 @@ impl Storage {
     pub(crate) fn state(&self) -> Persistence {
         let file = self.file();
         let last_recovery = file.as_ref().and_then(last_recovery);
+        let replaced = last_recovery.as_ref().map(|last| last.at_ms);
         let Err(error) = self.ready() else {
             return Persistence {
                 detail: file.as_ref().map(remarks).unwrap_or_default(),
@@ -261,7 +262,7 @@ impl Storage {
             },
             detail: match &broken {
                 // The store's text ends with what can be chosen.
-                Some(broken) if !person => match kept_until(broken) {
+                Some(broken) if !person => match kept_until(broken, replaced) {
                     Some(until) => {
                         format!("{}; {KEEPS_TRYING} {} (UTC)", broken.detail, day(until))
                     }
@@ -394,7 +395,8 @@ impl Storage {
                 Ok(false) => return,
                 Err(_) => {}
             }
-            if kept_until(&broken).is_some() {
+            let replaced = self.file().and_then(|file| file.last_recovery);
+            if kept_until(&broken, replaced.map(|last| last.at_ms)).is_some() {
                 // The store does not look at every file again by itself.
                 let again = namespace.recover(broken.found_ms, Request::TryAgain);
                 if let Err(error) = again.await {
@@ -458,13 +460,17 @@ impl Storage {
 /// clock was wrong and the time has not come yet, it counts as the time of the question.
 ///
 /// `None`: nothing is there, it is damaged, or another engine wrote it. This one will never
-/// read that.
-fn kept_until(broken: &Broken) -> Option<i64> {
-    let lost = matches!(
-        broken.problem,
-        store::Problem::Damaged | store::Problem::OtherEngine
-    );
-    if lost || only_the_log(broken) {
+/// read that. But if the history was `replaced` a short time ago and is damaged again, it is
+/// the disk, and one empty database would follow the other. Then it waits as well.
+fn kept_until(broken: &Broken, replaced: Option<i64>) -> Option<i64> {
+    let lost = match broken.problem {
+        store::Problem::OtherEngine => true,
+        store::Problem::Damaged => {
+            replaced.is_none_or(|at_ms| at_ms < broken.found_ms - WORTHLESS_AFTER_MS)
+        }
+        _ => only_the_log(broken),
+    };
+    if lost {
         return None;
     }
     let until = broken.last_write_ms?.min(broken.found_ms) + WORTHLESS_AFTER_MS;
