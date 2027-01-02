@@ -27,21 +27,15 @@ impl Fingerprint {
     }
     // Signed timestamps are encoded as their two's-complement u64 bytes.
     fn entry(&mut self, path: &Path, meta: &Metadata) {
-        self.place(path, meta);
-        self.written(meta, (meta.ctime(), meta.ctime_nsec()));
-    }
-    fn place(&mut self, path: &Path, meta: &Metadata) {
         let bytes = path.as_os_str().as_bytes();
         self.bytes(&(bytes.len() as u64).to_le_bytes());
         self.bytes(bytes);
         self.bytes(&[u8::from(meta.is_dir())]);
-        for value in [meta.dev(), meta.ino()] {
+        for value in [meta.dev(), meta.ino(), meta.len()] {
             self.bytes(&value.to_le_bytes());
         }
-    }
-    fn written(&mut self, meta: &Metadata, (ctime, ctime_nsec): (i64, i64)) {
-        self.bytes(&meta.len().to_le_bytes());
-        for value in [meta.mtime(), meta.mtime_nsec(), ctime, ctime_nsec] {
+        let (mtime, ctime) = (meta.mtime(), meta.ctime());
+        for value in [mtime, meta.mtime_nsec(), ctime, meta.ctime_nsec()] {
             self.bytes(&value.to_le_bytes());
         }
     }
@@ -121,30 +115,6 @@ pub(crate) struct Tree {
     pub dirs: Vec<(PathBuf, Metadata)>,
     pub summary: Summary,
 }
-impl Tree {
-    // The identity of every entry that is not `gone`, in one number: a tree that
-    // was partly removed has it again when it is measured anew, unless anything was
-    // added to it, changed or taken away meanwhile. Removing an entry changes the
-    // times of its directory and, where it had other names, the ctime of the file:
-    // directories count without their times, and `ctime` tells that of a file.
-    pub(crate) fn left(
-        &self,
-        gone: &dyn Fn(&Path) -> bool,
-        ctime: &dyn Fn(&Metadata) -> (i64, i64),
-    ) -> u64 {
-        let mut digest = Fingerprint::new();
-        for (path, meta) in self.files.iter().chain(&self.dirs) {
-            if gone(path) {
-                continue;
-            }
-            digest.place(path, meta);
-            if !meta.is_dir() {
-                digest.written(meta, ctime(meta));
-            }
-        }
-        digest.0
-    }
-}
 // Names a candidate of this kind may not contain. Agent scratch is not under
 // a workspace: what a session left there, nested repositories and source
 // manifests included, is its own, and is unlinked without being followed.
@@ -220,6 +190,7 @@ fn traverse(
         kind,
         links: links_allowed(kind),
         device: fs::symlink_metadata(path)?.dev(),
+        mount: mount(path)?,
         result: Summary::default(),
         digest: Fingerprint::new(),
     };
@@ -248,12 +219,23 @@ fn traverse(
     walk.result.fingerprint = walk.digest.0;
     Ok(walk.result)
 }
+// Which mount a path is on. Two mounts of one file system have the same device.
+pub(crate) fn mount(path: &Path) -> Result<u64> {
+    use rustix::fs::{AtFlags, CWD, StatxFlags, statx};
+    let found = statx(CWD, path, AtFlags::SYMLINK_NOFOLLOW, StatxFlags::MNT_ID)?;
+    ensure!(
+        found.stx_mask & StatxFlags::MNT_ID.bits() != 0,
+        "The file system does not say where it is mounted"
+    );
+    Ok(found.stx_mnt_id)
+}
 // One traversal's checks and running totals. Every entry is observed in the
 // order it is met, which is what makes the fingerprint.
 struct Traversal {
     kind: Kind,
     links: bool,
     device: u64,
+    mount: u64,
     result: Summary,
     digest: Fingerprint,
 }
@@ -267,6 +249,11 @@ impl Traversal {
                 && dm.dev() == self.device
                 && owned(directory),
             "Unsafe artifact directory"
+        );
+        // A folder of the same file system that is mounted here is somewhere else too.
+        ensure!(
+            mount(directory)? == self.mount,
+            "Something is mounted in the artifact"
         );
         self.result.observe(&mut self.digest, directory, &dm);
         self.result.bytes += dm.blocks() * 512;

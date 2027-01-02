@@ -36,7 +36,9 @@ fn agent_sessions_are_listed_and_left_alone_by_every_run_that_names_none() {
     let at = now() + 31 * DAY;
     let snapshot = scratch.measured(at);
     let sessions = Scratch::sessions(&snapshot);
-    let paths: Vec<_> = sessions.iter().map(|c| c.path.clone()).collect();
+    // The older one first, and nobody knows which one that is.
+    let mut paths: Vec<_> = sessions.iter().map(|c| c.path.clone()).collect();
+    paths.sort();
     assert_eq!(paths, [scratch.session(SESSION), scratch.session(OTHER)]);
     for session in &sessions {
         // Its own owner, with size and last use, never reclaimable now.
@@ -258,9 +260,9 @@ fn a_named_session_is_unlinked_without_following_anything_out_of_it() {
     let listed = Scratch::sessions(&snapshot);
     let candidate = listed.iter().find(|c| c.path == session).unwrap();
     assert!(!candidate.protected, "{candidate:?}");
-    // Stopped after one unlink: kept for a request that names it again.
+    // Stopped after one unlink. It is out of its place, and nothing of it was followed.
     let before = files(&session);
-    let expired = |_| files(&session) < before;
+    let expired = |_| !session.exists() && on_its_way(&scratch.config) < before;
     let named = [session.clone()];
     let stopped = {
         let holder = Owner::assumed(&scratch.config);
@@ -278,20 +280,12 @@ fn a_named_session_is_unlinked_without_following_anything_out_of_it() {
         run.unwrap()
     };
     assert_eq!(stopped.partial, vec![session.clone()], "{stopped:?}");
-    let marked = state::interrupted(&scratch.config).unwrap();
-    assert_eq!(marked[0].kind, Kind::AgentScratch);
-    assert!(caches::resumable(&scratch.config, &marked[0].candidate()));
-    // Neither an unattended run nor a request for everything finishes it.
-    for trigger in [Trigger::Shutdown, Trigger::Pressure, Trigger::Manual] {
-        let run = scratch.run(&snapshot, trigger, &[]);
-        assert!(run.resumed.is_empty(), "{trigger:?}");
-        assert_eq!(state::interrupted(&scratch.config).unwrap(), marked);
-    }
-    let run = scratch.run(&snapshot, Trigger::Manual, &[SESSION]);
-    assert_eq!(run.resumed, vec![session.clone()], "{:?}", run.details);
-    assert!(!session.exists());
-    assert!(state::interrupted(&scratch.config).unwrap().is_empty());
-    assert!(scratch.session(OTHER).exists());
+    assert_eq!((stopped.removed, session.exists()), (1, false));
+    assert_eq!(on_its_way(&scratch.config), before - 1);
+    // Somebody has named it. What is left of it goes with the next cleanup, whoever asks.
+    scratch.run(&snapshot, Trigger::Manual, &[OTHER]);
+    assert_eq!(on_its_way(&scratch.config), 0);
+    assert!(!scratch.session(OTHER).exists());
     for (name, contents) in OUTSIDE {
         assert_eq!(fs::read_to_string(outside.join(name)).unwrap(), contents);
     }

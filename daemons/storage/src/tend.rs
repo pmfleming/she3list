@@ -4,7 +4,7 @@ use crate::{
     clean::{self, Cleanup, Outcome, Rescan, Terms},
     model::{GIB, Policy, Report as _, Run, Snapshot, Trigger, seconds},
     scan,
-    state::{self, Owner},
+    state::{self, Kept, Owner, Standing},
 };
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
@@ -20,7 +20,6 @@ const BACKOFF: u64 = 3600;
 const RETRY: u64 = 15 * 60;
 // A pressure run reuses an inventory this recent instead of scanning first.
 const RECENT: u64 = 30 * 60;
-const TENDING: &str = "tend.json";
 
 // When housekeeping last ran and until when pressure waits, so that each run
 // knows, also in the next session. Unreadable reads as never: at worst one run too many.
@@ -43,22 +42,27 @@ pub(crate) fn due(holder: &Owner, at: u64) -> bool {
         at,
         cancel: &AtomicBool::new(false),
         progress: &|_| {},
+        close: &|| true,
     };
     tend.due().is_some()
 }
 // `at` is the time ages, intervals and last use are judged against: now,
-// except in tests. `cancel` stops the run at its next step.
+// except in tests. `cancel` stops the run at its next step. `close` is asked once, before the
+// last inventory is saved: from then on nobody can stop it any more. It says no when somebody
+// has.
 pub(crate) fn tend(
     holder: &Owner,
     at: u64,
     cancel: &AtomicBool,
     progress: &dyn Fn(Doing),
+    close: &dyn Fn() -> bool,
 ) -> Result<Option<Run>> {
     Tend {
         cleanup: Cleanup::live(holder),
         at,
         cancel,
         progress,
+        close,
     }
     .run()
 }
@@ -69,33 +73,35 @@ struct Tend<'a> {
     cancel: &'a AtomicBool,
     // Told what the run does next, before it does it.
     progress: &'a dyn Fn(Doing),
+    close: &'a dyn Fn() -> bool,
 }
 impl Tend<'_> {
     fn run(&self) -> Result<Option<Run>> {
-        let Some((trigger, policy, tending)) = self.due() else {
+        let Some((trigger, standing, tending)) = self.due() else {
             return Ok(None);
         };
         let result = match trigger {
-            Trigger::Pressure => self.pressure(&policy, tending),
-            _ => self.housekeeping(&policy, tending),
+            Trigger::Pressure => self.pressure(&standing, tending),
+            _ => self.housekeeping(&standing, tending),
         };
         // An attempt that could not run is recorded, unless it was stopped.
         if let Err(error) = &result
             && !self.cancel.load(Ordering::Relaxed)
         {
-            clean::failed(self.cleanup.config(), trigger, self.at, error);
+            clean::failed(self.cleanup.holder, trigger, self.at, error);
         }
         result.map(Some)
     }
     // Which run is due, with the policy and timing it was judged by. Pressure
     // first; an unknown free space is never pressure.
-    fn due(&self) -> Option<(Trigger, Policy, Tending)> {
-        let config = self.cleanup.config();
-        let policy = state::policy(config);
-        if !Trigger::Pressure.permitted(&policy) {
+    fn due(&self) -> Option<(Trigger, Standing, Tending)> {
+        let (holder, config) = (self.cleanup.holder, self.cleanup.config());
+        let standing = state::policy(holder);
+        let policy = &standing.policy;
+        if !Trigger::Pressure.permitted(policy) {
             return None;
         }
-        let tending: Tending = state::read(&state::file(config, TENDING))
+        let tending: Tending = state::read(holder, Kept::Tending)
             .ok()
             .flatten()
             .unwrap_or_default();
@@ -112,15 +118,15 @@ impl Tend<'_> {
         } else {
             return None;
         };
-        Some((trigger, policy, tending))
+        Some((trigger, standing, tending))
     }
     // Clean towards the target. When the next pressure run may start: an
     // hour on when this one found nothing it could select or failed, a short
     // while on when it reclaimed under 1 GiB (skipped for locks or changes,
     // or out of time), at the next look otherwise. A run that was
     // stopped leaves the timing as it was.
-    fn pressure(&self, policy: &Policy, tending: Tending) -> Result<Run> {
-        let outcome = self.relieve(policy);
+    fn pressure(&self, standing: &Standing, tending: Tending) -> Result<Run> {
+        let outcome = self.relieve(standing);
         if self.cancel.load(Ordering::Relaxed) {
             return outcome.map(|outcome| outcome.run);
         }
@@ -141,32 +147,31 @@ impl Tend<'_> {
     // From the saved inventory while it is recent, measured again once
     // within the run when it falls short, else from a fresh one; measured
     // again afterwards only when something was removed since.
-    fn relieve(&self, policy: &Policy) -> Result<Outcome> {
-        let config = self.cleanup.config();
-        let recent =
-            state::snapshot(config).filter(|s| self.at.saturating_sub(s.scanned_at) <= RECENT);
+    fn relieve(&self, standing: &Standing) -> Result<Outcome> {
+        let recent = state::snapshot(self.cleanup.holder)
+            .filter(|s| self.at.saturating_sub(s.scanned_at) <= RECENT);
         let reused = recent.is_some();
         let mut notes = vec![];
         let snapshot = match recent {
             Some(snapshot) => snapshot,
-            None => self.inventory(policy, &mut notes)?,
+            None => self.inventory(standing, false, &mut notes)?,
         };
-        let rescan = |run: &mut Run| self.rescan(policy, run);
+        let rescan = |run: &mut Run| self.rescan(standing, run);
         let terms = Terms {
             seconds: seconds(Trigger::Pressure),
             notes,
             rescan: reused.then_some(&rescan as Rescan),
         };
-        let outcome = self.clean(policy, &snapshot, Trigger::Pressure, terms)?;
+        let outcome = self.clean(&standing.policy, &snapshot, Trigger::Pressure, terms)?;
         if outcome.changed {
-            self.refresh(policy);
+            self.refresh(standing);
         }
         Ok(outcome)
     }
     // A fresh inventory for a pressure run to try once more from.
-    fn rescan(&self, policy: &Policy, run: &mut Run) -> Option<Snapshot> {
+    fn rescan(&self, standing: &Standing, run: &mut Run) -> Option<Snapshot> {
         let mut notes = vec![];
-        let fresh = self.inventory(policy, &mut notes);
+        let fresh = self.inventory(standing, false, &mut notes);
         (self.progress)(Doing::Cleanup);
         for note in notes {
             run.note(note);
@@ -185,8 +190,8 @@ impl Tend<'_> {
     // when something was removed. Recorded as done afterwards, failed or
     // not, so a failing attempt also waits for the next interval; a run
     // that was stopped is done at a later look instead.
-    fn housekeeping(&self, policy: &Policy, tending: Tending) -> Result<Run> {
-        let result = self.tidy(policy);
+    fn housekeeping(&self, standing: &Standing, tending: Tending) -> Result<Run> {
+        let result = self.tidy(standing);
         if !self.cancel.load(Ordering::Relaxed) {
             self.save(Tending {
                 housekept_at: self.at,
@@ -195,17 +200,17 @@ impl Tend<'_> {
         }
         result
     }
-    fn tidy(&self, policy: &Policy) -> Result<Run> {
+    fn tidy(&self, standing: &Standing) -> Result<Run> {
         let mut notes = vec![];
-        let snapshot = self.inventory(policy, &mut notes)?;
+        let snapshot = self.inventory(standing, false, &mut notes)?;
         let terms = Terms {
             seconds: seconds(Trigger::Housekeeping),
             notes,
             rescan: None,
         };
-        let outcome = self.clean(policy, &snapshot, Trigger::Housekeeping, terms)?;
+        let outcome = self.clean(&standing.policy, &snapshot, Trigger::Housekeeping, terms)?;
         if outcome.changed {
-            self.refresh(policy);
+            self.refresh(standing);
         }
         Ok(outcome.run)
     }
@@ -223,19 +228,27 @@ impl Tend<'_> {
     // the end of the session. A stopped one is neither used nor saved. One that cannot be
     // saved (a full disk, when pressure matters most) is cleaned from as
     // measured, with its band membership, and `notes` says so.
-    fn inventory(&self, policy: &Policy, notes: &mut Vec<String>) -> Result<Snapshot> {
+    fn inventory(
+        &self,
+        standing: &Standing,
+        last: bool,
+        notes: &mut Vec<String>,
+    ) -> Result<Snapshot> {
         let config = self.cleanup.config();
         let activity = self.cleanup.activity;
         let proc = self.cleanup.proc;
         (self.progress)(Doing::Inventory);
-        let previous = state::snapshot(config);
+        let previous = state::snapshot(self.cleanup.holder);
         // Judged by the run's own clock, never one read later: the cleanup
         // that follows must not be earlier than the scan it cleans from.
         let quick = (scan::Observation::Quick(previous.as_ref()), self.at);
-        let snapshot =
+        let policy = &standing.policy;
+        let mut snapshot =
             scan::scan_with_activity(config, policy, self.cancel, activity, proc, quick)?;
-        ensure!(!self.cancel.load(Ordering::Relaxed), "Stopped");
-        if let Err(error) = state::save_snapshot(config, &snapshot) {
+        let stopped = self.cancel.load(Ordering::Relaxed);
+        ensure!(!stopped && (!last || (self.close)()), "Stopped");
+        let holder = self.cleanup.holder;
+        if let Err(error) = state::save_snapshot(holder, &mut snapshot, standing.generation) {
             notes.push(format!(
                 "Inventory not saved: {error:#}; cleaned from the one measured"
             ));
@@ -244,36 +257,37 @@ impl Tend<'_> {
     }
     // The cleanup is already recorded; a failed follow-up inventory leaves
     // the previous one for the next run.
-    fn refresh(&self, policy: &Policy) {
+    fn refresh(&self, standing: &Standing) {
         if self.cancel.load(Ordering::Relaxed) {
             return;
         }
         let mut notes = vec![];
-        let refreshed = self.inventory(policy, &mut notes);
+        let refreshed = self.inventory(standing, true, &mut notes);
         for note in notes {
             tracing::error!("after cleanup: {note}");
         }
-        if let Err(error) = refreshed {
+        if let Err(error) = refreshed
+            && !self.cancel.load(Ordering::Relaxed)
+        {
             tracing::error!("inventory after cleanup failed: {error:#}");
         }
     }
     // Best effort: on a full disk this may fail, and the next run repeats
     // the work it would have skipped.
     fn save(&self, tending: Tending) {
-        let path = state::file(self.cleanup.config(), TENDING);
-        if let Err(error) = state::save(&path, &tending) {
-            tracing::error!("{TENDING} not saved: {error:#}");
+        if let Err(error) = state::save(self.cleanup.holder, Kept::Tending, &tending) {
+            tracing::error!("{} not saved: {error:#}", Kept::Tending.name());
         }
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{Cleanup, Doing, TENDING, Tend, Tending};
+    use super::{Cleanup, Doing, Kept, Tend, Tending};
     use crate::clean::{Owners, SHORT};
     use crate::{
         model::{Config, DAY, GIB, Kind, NOTHING_LEFT, Policy, Run, Trigger, now},
-        state,
+        state::made as state,
     };
     use std::{
         cell::{Cell, RefCell},
@@ -313,7 +327,7 @@ mod tests {
             auto_enabled: true,
             ..Policy::default()
         };
-        state::save_policy(config, &armed).unwrap();
+        state::save_policy(config, &armed);
     }
     fn idle(_: Kind) -> bool {
         false
@@ -362,6 +376,7 @@ mod tests {
             at,
             cancel,
             progress: &|doing| PROGRESS.with_borrow_mut(|told| told.push(doing)),
+            close: &|| true,
         };
         tend.run().unwrap()
     }
@@ -373,9 +388,7 @@ mod tests {
         tend_with(config, at, available, &past)
     }
     fn tending(config: &Config) -> Tending {
-        state::load(&state::file(config, TENDING))
-            .unwrap()
-            .unwrap_or_default()
+        state::load(config, Kept::Tending).unwrap_or_default()
     }
     fn history(config: &Config) -> Vec<Run> {
         state::history(config)
@@ -394,7 +407,7 @@ mod tests {
         configured.policy.auto_enabled = true;
         assert!(tend_at(&configured, at, &low).is_none());
         fs::create_dir_all(state::directory(&config)).unwrap();
-        fs::write(state::file(&config, "policy.json"), "{").unwrap();
+        fs::write(state::file(&config, Kept::Policy), "{").unwrap();
         assert!(tend_at(&config, at, &low).is_none());
         // On, with space above the floor and housekeeping done an hour ago.
         arm(&config);
@@ -402,7 +415,7 @@ mod tests {
             housekept_at: at - 3600,
             backoff_until: 0,
         };
-        state::save(&state::file(&config, TENDING), &recent).unwrap();
+        state::save(&config, Kept::Tending, &recent);
         assert!(tend_at(&config, at, &plenty).is_none());
         // None of these measured or touched anything.
         assert!(PROGRESS.with_borrow(Vec::is_empty));
@@ -422,7 +435,7 @@ mod tests {
             housekept_at: at,
             backoff_until: 0,
         };
-        state::save(&state::file(&config, TENDING), &recent).unwrap();
+        state::save(&config, Kept::Tending, &recent);
         // Freeing a cache stands in for 60 GiB: the target of 150 GiB is
         // reached once two of the three are gone.
         let freed = || modules.iter().filter(|m| !present(m)).count() as u64;
@@ -467,7 +480,7 @@ mod tests {
         let cancel = AtomicBool::new(false);
         let mut saved = crate::scan::scan(&config, &config.policy, &cancel).unwrap();
         saved.scanned_at = at - 60;
-        state::save_snapshot(&config, &saved).unwrap();
+        state::save_snapshot(&config, &saved);
         fs::write(modules[0].join("pkg/new.js"), "installed again").unwrap();
         let available = |_: &Path| Ok(if present(&modules[0]) { 10 } else { 150 } * GIB);
         let run = tend_at(&config, at, &available).unwrap();
@@ -491,7 +504,7 @@ mod tests {
             housekept_at: at - 13 * 3600,
             backoff_until: 0,
         };
-        state::save(&state::file(&config, TENDING), &before).unwrap();
+        state::save(&config, Kept::Tending, &before);
         for available in [&low as &dyn Fn(&Path) -> anyhow::Result<u64>, &plenty] {
             // SIGTERM arrives while it removes.
             let cancel = AtomicBool::new(false);
@@ -544,7 +557,7 @@ mod tests {
             units_enabled: true,
             ..Policy::default()
         };
-        state::save_policy(config, &pruning).unwrap();
+        state::save_policy(config, &pruning);
         unit
     }
 
@@ -575,7 +588,7 @@ mod tests {
         assert_eq!((run.removed, run.skipped), (2, 0), "{run:?}");
         assert!(run.details[0].starts_with("Inventory not saved"), "{run:?}");
         assert!(!unit.exists());
-        assert!(!state::file(&config, "units.json").exists());
+        assert!(!state::file(&config, Kept::Units).exists());
     }
 
     #[test]
@@ -630,7 +643,7 @@ mod tests {
             housekept_at: at,
             backoff_until: 0,
         };
-        state::save(&state::file(&config, TENDING), &housekept).unwrap();
+        state::save(&config, Kept::Tending, &housekept);
         let deadline = Cell::new(None);
         let started = Instant::now();
         let expired = |limit: Instant| {

@@ -4,7 +4,7 @@ use crate::{
         Category, Config, DAY, GIB, Held, Kind, Policy, Reason, Run, Snapshot, Trigger, now, plan,
     },
     scan,
-    state::{self, Owner},
+    state::{Kept, Owner, made as state},
 };
 use std::{
     fs,
@@ -92,9 +92,7 @@ fn execute(config: &Config, s: &Snapshot) -> Run {
     clean_as(config, s, Trigger::Manual, false).unwrap()
 }
 fn history(config: &Config) -> Vec<Run> {
-    state::load(&state::directory(config).join("history.json"))
-        .unwrap()
-        .unwrap_or_default()
+    state::load(config, Kept::History).unwrap_or_default()
 }
 #[test]
 fn custom_profiles_are_cleaned_but_source_locks_and_lock_data_remain() {
@@ -398,14 +396,12 @@ fn configuration_follows_nixos_etc_symlink() {
     let link = config.home.join("storage-daemon.json");
     symlink(&real, &link).unwrap();
     assert_eq!(state::load_config(&link).unwrap().home, config.home);
-    // Private state keeps its no-follow reader.
-    assert!(state::load::<Config>(&link).is_err());
 }
 #[test]
 fn shutdown_outcomes_are_distinguishable_and_idle_runs_do_not_flood_history() {
     let (_temp, c) = fixture();
     // Only the owner's saved policy arms shutdown cleanup.
-    state::save_policy(&c, &c.policy).unwrap();
+    state::save_policy(&c, &c.policy);
     // No inventory: nothing runs and nothing is recorded.
     assert!(shutdown(&c, 30, now()).unwrap().is_none());
     assert!(history(&c).is_empty());
@@ -413,8 +409,8 @@ fn shutdown_outcomes_are_distinguishable_and_idle_runs_do_not_flood_history() {
     let p = profile(&c.workspace_roots[0], "target");
     let fresh = measure(&c);
     assert!(!fresh.candidates[0].eligible);
-    let path = state::directory(&c).join("snapshot.json");
-    state::save(&path, &fresh).unwrap();
+    let path = state::file(&c, Kept::Snapshot);
+    state::save(&c, Kept::Snapshot, &fresh);
     for _ in 0..3 {
         assert_eq!(shutdown(&c, 30, now()).unwrap().unwrap().removed, 0);
     }
@@ -422,7 +418,7 @@ fn shutdown_outcomes_are_distinguishable_and_idle_runs_do_not_flood_history() {
     // An exhausted budget is a time limit, not a cancellation.
     let mut aged = fresh.clone();
     aged.candidates[0].newest = 1;
-    state::save(&path, &aged).unwrap();
+    state::save(&c, Kept::Snapshot, &aged);
     let run = shutdown(&c, 0, now()).unwrap().unwrap();
     assert!(run.cancelled && run.timed_out);
     assert!(p.join("deps/artifact").exists());
@@ -435,7 +431,7 @@ fn shutdown_outcomes_are_distinguishable_and_idle_runs_do_not_flood_history() {
     assert_eq!(recorded[0].trigger, Trigger::Shutdown);
     assert!(recorded[0].error.is_some());
     assert!(p.join("deps/artifact").exists());
-    state::save(&path, &aged).unwrap();
+    state::save(&c, Kept::Snapshot, &aged);
     let run = shutdown(&c, 30, now() + 31 * DAY).unwrap().unwrap();
     assert_eq!(run.removed, 1);
     assert!(!run.timed_out && run.error.is_none());
@@ -443,35 +439,29 @@ fn shutdown_outcomes_are_distinguishable_and_idle_runs_do_not_flood_history() {
 }
 
 #[test]
-fn shutdown_cleanup_is_opt_in_and_a_policy_without_the_field_keeps_it_off() {
+fn shutdown_cleanup_is_opt_in_and_a_policy_that_is_not_whole_keeps_it_off() {
     assert!(!Policy::default().shutdown_enabled);
     let (_temp, mut c) = fixture();
     c.policy = Policy::default();
     let p = profile(&c.workspace_roots[0], "target");
     let mut aged = measure(&c);
     aged.candidates[0].newest = 1;
-    let directory = state::directory(&c);
-    state::save(&directory.join("snapshot.json"), &aged).unwrap();
+    state::save(&c, Kept::Snapshot, &aged);
     // No policy saved (a fresh machine): nothing is deleted at shutdown.
     assert!(shutdown(&c, 30, now()).unwrap().is_none());
     assert!(p.join("deps/artifact").exists());
-    // A policy written without the field means no opt-in, not the old default.
-    fs::write(
-        directory.join("policy.json"),
-        r#"{"project_budget_gib":32}"#,
-    )
-    .unwrap();
-    let policy = state::policy(&c);
-    assert_eq!(policy.project_budget_gib, 32);
-    assert!(!policy.shutdown_enabled);
-    assert!(shutdown(&c, 30, now()).unwrap().is_none());
+    // One that is not whole is none, whatever it switches on.
+    let partly = r#"{"format":3,"is":{"generation":1,"policy":{"shutdown_enabled":true}}}"#;
+    fs::write(state::file(&c, Kept::Policy), partly).unwrap();
+    assert_eq!(state::policy(&c), Policy::default());
+    assert!(shutdown(&c, 30, now() + 31 * DAY).unwrap().is_none());
     assert!(p.join("deps/artifact").exists());
     // An explicit opt-in still runs.
     let armed = Policy {
         shutdown_enabled: true,
         ..Policy::default()
     };
-    state::save(&directory.join("policy.json"), &armed).unwrap();
+    state::save_policy(&c, &armed);
     assert_eq!(
         shutdown(&c, 30, now() + 31 * DAY).unwrap().unwrap().removed,
         1

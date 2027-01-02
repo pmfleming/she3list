@@ -1,25 +1,22 @@
-use super::{Done, INVENTORY, Limits, Pace, QUIET, Storage, Work};
+use super::{Course, Done, INVENTORY, Limits, Pace, QUIET, Storage, Work};
 use crate::{
     model::{
         Advisory, Candidate, Category, Config, DAY, GIB, Held, Kind, Observed, Policy, Reason, Run,
         Snapshot, Space, Trigger, Usage, now, plan,
     },
-    scan, state,
+    scan,
+    state::{Kept, made as state},
 };
 use shelllist_daemon_core::{
     field_name,
     socket::{NotDone, Refused, Rule},
 };
-use shelllist_daemon_tokio::frames::FrameListener;
 use std::{
     fs,
     os::unix::fs::PermissionsExt as _,
     path::{Path, PathBuf},
-    sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-    },
-    time::Duration,
+    sync::{Arc, atomic::AtomicBool, mpsc},
+    time::{Duration, Instant},
 };
 use storage_api::{
     model::{About, BegunBy, Detail, Doing, RootsIn, Selection, State},
@@ -30,10 +27,10 @@ use tempfile::TempDir;
 
 // A month from now, so that a fixture written just now is past retention
 // when cleanup measures its last use again (ctime cannot be backdated).
-fn next_month() -> u64 {
+pub(super) fn next_month() -> u64 {
     now() + 31 * DAY
 }
-fn fixture() -> (TempDir, Config) {
+pub(super) fn fixture() -> (TempDir, Config) {
     let temp = tempfile::tempdir().unwrap();
     let home = temp.path().canonicalize().unwrap();
     let config = Config {
@@ -47,26 +44,26 @@ fn fixture() -> (TempDir, Config) {
     fs::create_dir(home.join("Projects")).unwrap();
     (temp, config)
 }
-fn profile(config: &Config) -> PathBuf {
+pub(super) fn profile(config: &Config) -> PathBuf {
     let profile = config.workspace_roots[0].join("p/target/debug");
     fs::create_dir_all(profile.join("deps")).unwrap();
     fs::write(profile.join(".cargo-lock"), "").unwrap();
     fs::write(profile.join("deps/artifact"), "artifact").unwrap();
     profile
 }
-fn artifact(profile: &Path) -> bool {
+pub(super) fn artifact(profile: &Path) -> bool {
     profile.join("deps/artifact").exists()
 }
 // An inventory that is saved, planned at `at`.
-fn measured(config: &Config, at: u64) -> Snapshot {
+pub(super) fn measured(config: &Config, at: u64) -> Snapshot {
     let cancel = AtomicBool::new(false);
     let mut shown = scan::scan(config, &config.policy, &cancel).unwrap();
     plan(&mut shown, &config.policy, at, Trigger::Manual, u64::MAX);
-    state::save_snapshot(config, &shown).unwrap();
+    state::save_snapshot(config, &shown);
     shown
 }
 fn saved(config: &Config) -> Option<Snapshot> {
-    state::load(&state::file(config, state::SNAPSHOT)).unwrap()
+    state::load(config, Kept::Snapshot)
 }
 fn set_aside(config: &Config, name: &str) -> usize {
     let names = fs::read_dir(state::directory(config)).unwrap().flatten();
@@ -83,13 +80,13 @@ fn no_floor() -> Policy {
         ..Policy::default()
     }
 }
-fn automatic() -> Policy {
+pub(super) fn automatic() -> Policy {
     Policy {
         auto_enabled: true,
         ..no_floor()
     }
 }
-async fn settled(storage: &Storage) -> State {
+pub(super) async fn settled(storage: &Storage) -> State {
     let idle = storage.idle();
     tokio::time::timeout(Duration::from_secs(60), idle)
         .await
@@ -99,7 +96,7 @@ async fn settled(storage: &Storage) -> State {
     state
 }
 // The daemon after this one. The thread of its last work may have it a little longer.
-async fn next_daemon(storage: Arc<Storage>, clock: fn() -> u64) -> Arc<Storage> {
+pub(super) async fn next_daemon(storage: Arc<Storage>, clock: fn() -> u64) -> Arc<Storage> {
     let config = storage.config().clone();
     drop(storage);
     for _ in 0..1000 {
@@ -111,14 +108,18 @@ async fn next_daemon(storage: Arc<Storage>, clock: fn() -> u64) -> Arc<Storage> 
     panic!("the state is not free")
 }
 // Work that lasts until it is told to end.
-fn occupy(storage: &Arc<Storage>, doing: Doing, begun_by: BegunBy) {
+pub(super) fn occupy(storage: &Arc<Storage>, doing: Doing, begun_by: BegunBy) {
     let mut view = storage.view();
-    storage.begin(&mut view, Work { doing, begun_by }, |_, cancel| {
-        while !cancel.load(Ordering::Relaxed) {
+    storage.begin(&mut view, Work { doing, begun_by }, |_, course| {
+        while !course.cancelled() {
             std::thread::sleep(Duration::from_millis(1));
         }
         Done::measured(None, Err(anyhow::anyhow!("Stopped")))
     });
+}
+
+fn publish(storage: &Storage, done: Done) {
+    storage.publish(done, &Course::default(), Duration::ZERO);
 }
 
 // What is done.
@@ -160,7 +161,7 @@ async fn a_cleanup_judges_last_use_again_by_its_own_time() {
     // Shown as aged out, and written just now.
     let mut shown = measured(&config, next_month());
     shown.candidates[0].newest = 1;
-    state::save_snapshot(&config, &shown).unwrap();
+    state::save_snapshot(&config, &shown);
     let storage = Storage::new(config).unwrap();
     storage.clean(CleanParams::all(shown.revision)).unwrap();
     assert_eq!(settled(&storage).await.error, None);
@@ -258,7 +259,7 @@ async fn work_that_fails_or_breaks_off_says_so_and_ends() {
         doing: Doing::Inventory,
         begun_by: BegunBy::Person,
     };
-    let fail = |_: &Storage, _: &AtomicBool| {
+    let fail = |_: &Storage, _: &Course| {
         let cause = anyhow::anyhow!("no room").context("Not measured");
         Done::measured(None, Err(cause))
     };
@@ -278,7 +279,7 @@ fn a_cleanup_whose_history_could_not_be_saved_is_shown_and_not_lost() {
     let (_temp, config) = fixture();
     let storage = Storage::new(config).unwrap();
     let run = Run::begun("unsaved".into(), Trigger::Manual, 1);
-    storage.publish(Done::measured(Some(run.clone()), Ok(None)), false);
+    publish(&storage, Done::measured(Some(run.clone()), Ok(None)));
     assert_eq!(storage.history(), [run]);
     let error = storage.state().error.unwrap();
     assert_eq!(error, "Cleanup finished, but its history was not saved");
@@ -296,14 +297,14 @@ async fn a_preview_that_is_not_in_its_file_any_more_is_refused() {
         revision: "other".into(),
         ..shown.clone()
     };
-    state::save_snapshot(&config, &other).unwrap();
+    state::save_snapshot(&config, &other);
     assert_eq!(storage.clean(CleanParams::all(&shown.revision)), changed);
     settled(&storage).await;
     assert!(artifact(&profile));
     // From then on that is what there is to look at.
     assert_eq!(storage.inventory().unwrap().revision, "other");
     // And none at all.
-    fs::remove_file(state::file(&config, state::SNAPSHOT)).unwrap();
+    fs::remove_file(state::file(&config, Kept::Snapshot)).unwrap();
     assert_eq!(storage.clean(CleanParams::all("other")), changed);
     settled(&storage).await;
     assert!(artifact(&profile) && storage.history().is_empty());
@@ -322,7 +323,7 @@ async fn a_preview_holds_only_for_the_policy_it_was_made_under() {
         ..Policy::default()
     };
     // The policy is saved, and there is no room for the inventory with its new plan.
-    state::FULL.with_borrow_mut(|full| *full = vec![state::SNAPSHOT]);
+    state::FULL.with_borrow_mut(|full| *full = vec![Kept::Snapshot.name()]);
     let set = storage.set_policy(policy.clone());
     state::FULL.with_borrow_mut(Vec::clear);
     assert_eq!(set, Ok(policy.clone()));
@@ -333,7 +334,7 @@ async fn a_preview_holds_only_for_the_policy_it_was_made_under() {
         assert!(artifact(&profile));
     }
     // The same with the daemon that comes after it.
-    state::save_snapshot(&config, &shown).unwrap();
+    state::save_snapshot(&config, &shown);
     let storage = next_daemon(storage, next_month).await;
     assert_eq!(storage.state().policy, policy);
     assert_eq!(storage.clean(CleanParams::all(&shown.revision)), changed);
@@ -363,7 +364,7 @@ async fn it_is_idle_only_when_nothing_goes_on() {
         running
     };
     for _ in 0..500 {
-        let nothing = |_: &Storage, _: &AtomicBool| Done::measured(None, Ok(None));
+        let nothing = |_: &Storage, _: &Course| Done::measured(None, Ok(None));
         storage.begin(&mut storage.view(), work, nothing);
         while differs() {}
     }
@@ -377,12 +378,12 @@ fn history_and_what_a_run_says_about_itself_stay_within_their_bounds() {
         ..Run::begun(id, Trigger::Manual, 1)
     };
     for number in 0..60 {
-        state::record(&config, &run(number.to_string())).unwrap();
+        state::record(&config, &run(number.to_string()));
     }
     let storage = Storage::new(config.clone()).unwrap();
     assert_eq!(storage.history().len(), 50);
     let unsaved = Done::measured(Some(run("unsaved".into())), Ok(None));
-    storage.publish(unsaved, false);
+    publish(&storage, unsaved);
     let history = storage.history();
     assert_eq!((history.len(), history[0].id.as_str()), (50, "unsaved"));
     drop(storage);
@@ -391,8 +392,8 @@ fn history_and_what_a_run_says_about_itself_stay_within_their_bounds() {
         details: vec!["skipped".into(); 64],
         ..run("dead".into())
     };
-    state::save(&state::checkpoint(&config), &dead).unwrap();
-    state::recover(&config).unwrap();
+    state::save(&config, Kept::Running, &dead);
+    state::recover(&config);
     let recorded = &state::history(&config)[0];
     assert_eq!((recorded.id.as_str(), recorded.details.len()), ("dead", 64));
     assert_eq!(recorded.details_left_out, 1);
@@ -410,7 +411,7 @@ fn a_change_of_the_policy_keeps_what_was_measured_and_asks_for_another_look() {
         complete: true,
         ..Default::default()
     };
-    state::save_snapshot(&config, &original).unwrap();
+    state::save_snapshot(&config, &original);
     let storage = Storage::new(config.clone()).unwrap();
     let policy = storage.state().policy;
     assert_eq!(storage.set_policy(policy.clone()), Ok(policy.clone()));
@@ -436,7 +437,7 @@ fn a_change_of_the_policy_keeps_what_was_measured_and_asks_for_another_look() {
 }
 
 #[test]
-fn a_policy_that_breaks_a_rule_or_cannot_be_saved_changes_nothing() {
+fn a_policy_that_breaks_a_rule_changes_nothing_and_one_that_has_no_room_is_not_taken() {
     let (_temp, config) = fixture();
     let shown = measured(&config, now());
     let storage = Storage::new(config.clone()).unwrap();
@@ -461,6 +462,7 @@ fn a_policy_that_breaks_a_rule_or_cannot_be_saved_changes_nothing() {
     let state = storage.state();
     assert_eq!(state.policy, Policy::default());
     assert_eq!(state.inventory, Some(shown.revision));
+    assert!(state.switched_off.is_some());
     assert_eq!(state::policy(&config), Policy::default());
 }
 
@@ -481,41 +483,48 @@ fn a_missing_corrupt_or_invalid_policy_leaves_every_switch_off() {
         target_free_gib: 40,
         ..config.policy.clone()
     };
-    let path = state::file(&config, "policy.json");
+    let path = state::file(&config, Kept::Policy);
+    // What there is when it is saved, changed in one place.
+    state::save_policy(&config, &armed);
+    let whole = fs::read_to_string(&path).unwrap();
+    let but = |from: &str, to: &str| {
+        assert!(whole.contains(from), "{from} in {whole}");
+        whole.replacen(from, to, 1)
+    };
     let unusable = [
-        "{",
-        r#"{"auto_enabled": true, "min_free_gib": 50, "target_free_gib": 40}"#,
-        r#"{"auto_enabled": true, "min_free_gib": 0}"#,
-        r#"{"units_enabled": true, "unit_retention_days": 1}"#,
-        r#"{"shutdown_enabled": true, "project_budget_gib": 0}"#,
+        "{".into(),
+        String::new(),
+        but(r#""min_free_gib":20"#, r#""min_free_gib":50"#),
+        but(r#""min_free_gib":20"#, r#""min_free_gib":0"#),
+        but(r#""unit_retention_days":7"#, r#""unit_retention_days":1"#),
+        // Another format, or none.
+        but(r#""format":3"#, r#""format":2"#),
+        but(r#""format":3,"#, ""),
+        // A field too few, and one too many.
+        but(r#""warm_hours":24,"#, ""),
+        but(r#""warm_hours":24,"#, r#""warm_hours":24,"new":1,"#),
+        but(r#""generation":1,"#, ""),
     ];
-    for unusable in unusable {
-        state::save_policy(&config, &armed).unwrap();
+    for unusable in &unusable {
+        state::save_policy(&config, &armed);
         assert_eq!(state::policy(&config), armed);
         fs::write(&path, unusable).unwrap();
-        // What is off takes its place: the next read cannot fall back either.
+        // It is written down that everything is off: the next read is no wiser.
         for _ in 0..2 {
             assert_eq!(state::policy(&config), off, "{unusable}");
         }
     }
     assert_eq!(set_aside(&config, "policy.json"), unusable.len());
-    // A field that is not there has its default, and one that nobody knows is
-    // no reason to forget the others.
-    fs::write(
-        &path,
-        r#"{"shutdown_enabled":true,"warm_hours":48,"new":1}"#,
-    )
-    .unwrap();
-    let expected = Policy {
-        shutdown_enabled: true,
-        warm_hours: 48,
-        ..Policy::default()
-    };
-    assert_eq!(state::policy(&config), expected);
-    // The daemon starts with everything off when nothing usable is saved.
-    fs::remove_file(&path).unwrap();
-    let state = Storage::new(config).unwrap().state();
+    // The daemon starts with everything off when nothing usable is saved, and says why.
+    let storage = Storage::new(config).unwrap();
+    let state = storage.state();
     assert_eq!((state.policy, state.at_shutdown), (off, None));
+    let why = state.switched_off.expect("it does not say why");
+    assert!(why.contains("cannot be read"), "{why}");
+    // Until somebody says again what they want.
+    storage.set_policy(armed.clone()).unwrap();
+    let state = storage.state();
+    assert_eq!((state.policy, state.switched_off), (armed, None));
 }
 
 // What is known.
@@ -540,7 +549,7 @@ fn the_state_says_what_the_end_of_the_session_would_take_beyond_the_inventory() 
         candidates: vec![candidate],
         ..Default::default()
     };
-    state::save_snapshot(&config, &snapshot).unwrap();
+    state::save_snapshot(&config, &snapshot);
     let storage = Storage::new(config).unwrap();
     assert_eq!(storage.state().at_shutdown, None);
     let armed = Policy {
@@ -613,7 +622,7 @@ fn what_was_measured_is_shown_as_it_was_and_nothing_is_measured_for_an_answer() 
         }],
         ..Default::default()
     };
-    state::save_snapshot(&config, &snapshot).unwrap();
+    state::save_snapshot(&config, &snapshot);
     // The disk now differs from what was measured.
     fs::write(observed.join("data"), vec![1u8; 1 << 20]).unwrap();
     let storage = Storage::new(config.clone()).unwrap();
@@ -631,14 +640,13 @@ fn what_was_measured_is_shown_as_it_was_and_nothing_is_measured_for_an_answer() 
 fn state_that_cannot_be_read_is_set_aside_and_everything_is_off() {
     let (_temp, config) = fixture();
     let files = [
-        ("snapshot.json", "garbage"),
-        ("policy.json", "{"),
-        ("history.json", "[1,"),
-        ("running.json", "nope"),
-        ("resume.json", "{\"path\":"),
+        (Kept::Snapshot, "garbage"),
+        (Kept::Policy, "{"),
+        (Kept::History, "[1,"),
+        (Kept::Running, "nope"),
     ];
     // The folder is one of this daemon.
-    state::save_policy(&config, &Policy::default()).unwrap();
+    state::save_policy(&config, &Policy::default());
     for (name, contents) in files {
         fs::write(state::file(&config, name), contents).unwrap();
     }
@@ -646,22 +654,22 @@ fn state_that_cannot_be_read_is_set_aside_and_everything_is_off() {
     let state = storage.state();
     assert_eq!((state.inventory, state.at_shutdown), (None, None));
     assert_eq!(state.policy, Policy::default());
-    assert_eq!((state.last_run, state.interrupted), (None, vec![]));
+    assert_eq!((state.last_run, state.leftovers), (None, vec![]));
     assert!(storage.inventory().is_none() && storage.history().is_empty());
     for (name, _) in files {
-        assert_eq!(set_aside(&config, name), 1, "{name}");
+        assert_eq!(set_aside(&config, name.name()), 1, "{name:?}");
     }
 }
 
 #[test]
 fn a_cleanup_that_died_with_its_daemon_is_in_the_history_of_the_next() {
     let (_temp, config) = fixture();
-    let checkpoint = state::checkpoint(&config);
+    let checkpoint = state::file(&config, Kept::Running);
     let dead = Run {
         removed: 7,
         ..Run::begun("dead".into(), Trigger::Pressure, 5)
     };
-    state::save(&checkpoint, &dead).unwrap();
+    state::save(&config, Kept::Running, &dead);
     let history = Storage::new(config).unwrap().history();
     assert_eq!(history.len(), 1);
     assert_eq!((history[0].removed, history[0].cancelled), (7, true));
@@ -765,7 +773,7 @@ async fn it_measures_thoroughly_at_the_first_look_and_then_twelve_hours_later() 
             observed,
             ..Default::default()
         };
-        let mut view = super::View::read(&config, at);
+        let mut view = super::View::read(&state::Owner::assumed(&config), at);
         view.snapshot = Some(Arc::new(snapshot));
         view.inventory_at = begun;
         view.inventory_due(at)
@@ -836,7 +844,7 @@ async fn it_begins_nothing_for_an_hour_after_a_person_has_ended_what_it_began() 
 async fn the_hour_after_a_person_has_ended_something_goes_on_in_the_next_session() {
     let (_temp, config) = fixture();
     let profile = profile(&config);
-    state::save_policy(&config, &automatic()).unwrap();
+    state::save_policy(&config, &automatic());
     let storage = Storage::with_clock(config.clone(), next_month).unwrap();
     occupy(&storage, Doing::Cleanup, BegunBy::Schedule);
     assert!(storage.cancel());
@@ -863,8 +871,10 @@ fn an_inventory_of_its_own_that_was_stopped_replaces_nothing() {
     profile(&config);
     let shown = measured(&config, now());
     let storage = Storage::new(config.clone()).unwrap();
-    let cancel = AtomicBool::new(true);
-    let stopped = storage.measure_thoroughly(&config.policy, &cancel);
+    let course = Course::default();
+    course.cancel();
+    let standing = storage.view().standing.clone();
+    let stopped = storage.measure_thoroughly(&standing, &course);
     assert!(!matches!(stopped, Ok(Some(_))));
     assert_eq!(saved(&config).unwrap().revision, shown.revision);
 }
@@ -873,7 +883,7 @@ fn an_inventory_of_its_own_that_was_stopped_replaces_nothing() {
 async fn it_keeps_looking_for_as_long_as_it_is_waited_for() {
     let (_temp, config) = fixture();
     let profile = profile(&config);
-    state::save_policy(&config, &automatic()).unwrap();
+    state::save_policy(&config, &automatic());
     let storage = Storage::with_clock(config, next_month).unwrap();
     let pace = Pace {
         first: Duration::from_millis(1),
@@ -901,7 +911,9 @@ async fn what_has_had_its_time_is_ended_and_says_so() {
         grace: Duration::from_secs(60),
         ..Limits::default()
     };
-    let storage = Storage::with(config.clone(), now, limits).unwrap();
+    let (told, expired) = mpsc::channel();
+    let expire = move || told.send(()).unwrap();
+    let storage = Storage::with(config.clone(), now, limits, expire).unwrap();
     occupy(&storage, Doing::Inventory, BegunBy::Person);
     let state = settled(&storage).await;
     let expected = "Ended after 0 minutes, the most it may take";
@@ -910,41 +922,45 @@ async fn what_has_had_its_time_is_ended_and_says_so() {
     // What the daemon had begun is not begun again at the next look.
     occupy(&storage, Doing::Cleanup, BegunBy::Schedule);
     assert_eq!(settled(&storage).await.error.as_deref(), Some(expected));
-    assert!(state::quiet_since(&config).is_some());
+    assert!(state::load::<u64>(&config, Kept::Quiet).is_some());
     storage.look(true);
     assert!(storage.view().running.is_none());
     // The next one has its own time, and nobody waits for what has ended.
-    assert!(!*storage.stuck.borrow());
+    assert!(expired.try_recv().is_err());
     storage.scan().unwrap();
     settled(&storage).await;
 }
 
 #[tokio::test]
-async fn a_daemon_ends_when_a_step_does_not() {
+async fn a_daemon_ends_when_a_step_does_not_whoever_holds_its_state_meanwhile() {
     let (_temp, config) = fixture();
-    let run = config.home.join("run");
-    fs::create_dir(&run).unwrap();
-    fs::set_permissions(&run, fs::Permissions::from_mode(0o700)).unwrap();
     let limits = Limits {
         other: Duration::from_millis(20),
-        grace: Duration::from_millis(20),
+        grace: Duration::from_millis(50),
         ..Limits::default()
     };
-    let storage = Storage::with(config, now, limits).unwrap();
-    let (release, held) = std::sync::mpsc::channel::<()>();
+    let (told, expired) = mpsc::channel();
+    let expire = move || told.send(Instant::now()).unwrap();
+    let storage = Storage::with(config.clone(), now, limits, expire).unwrap();
+    let (release, held) = mpsc::channel::<()>();
     let work = Work {
         doing: Doing::Cleanup,
         begun_by: BegunBy::Schedule,
     };
+    let begun = Instant::now();
     storage.begin(&mut storage.view(), work, move |_, _| {
         let _ = held.recv();
         Done::measured(None, Ok(None))
     });
-    let listener = FrameListener::bind(&run, "storage-daemon").await.unwrap();
-    let daemon = crate::daemon::serve(listener, Arc::clone(&storage), std::future::pending());
-    let ended = tokio::time::timeout(Duration::from_secs(60), daemon).await;
-    let error = ended.expect("the daemon goes on").unwrap_err();
-    assert!(error.to_string().contains("does not end"), "{error:#}");
+    // Somebody waits for the disk with the state in their hands, for longer than that.
+    let view = storage.view();
+    let ended = expired.recv_timeout(Duration::from_secs(60));
+    let took = ended.expect("the daemon goes on") - begun;
+    assert!(took >= Duration::from_millis(70), "{took:?}");
+    assert!(took < Duration::from_millis(400), "{took:?}");
+    drop(view);
+    // Nothing was written for that, and the next daemon still knows that it has to wait.
+    assert!(state::load::<u64>(&config, Kept::Quiet).is_none());
     drop(release);
     settled(&storage).await;
 }

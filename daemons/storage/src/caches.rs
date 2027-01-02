@@ -33,7 +33,8 @@ pub(crate) fn uid() -> u32 {
 pub(crate) fn owned(path: &Path) -> bool {
     fs::symlink_metadata(path).is_ok_and(|m| m.uid() == uid() && !m.file_type().is_symlink())
 }
-// This user's directories directly inside `path`, sorted.
+// This user's directories directly inside `path`, sorted, without one that this daemon has
+// made there for what is on its way out.
 pub(crate) fn owned_dirs(path: &Path) -> Vec<PathBuf> {
     let mut paths: Vec<_> = fs::read_dir(path)
         .into_iter()
@@ -41,6 +42,7 @@ pub(crate) fn owned_dirs(path: &Path) -> Vec<PathBuf> {
         .flatten()
         .map(|e| e.path())
         .filter(|p| p.is_dir() && owned(p))
+        .filter(|p| !p.file_name().is_some_and(crate::clean::elsewhere))
         .collect();
     paths.sort();
     paths
@@ -180,8 +182,8 @@ pub(crate) fn unit_hash(path: &Path) -> bool {
     })
 }
 // Cargo's lock set alone: .cargo-lock, and .cargo-build-lock when present.
-// This is what remains of either layout once an interrupted removal has
-// emptied build/, deps/ or incremental/.
+// This is what remains of either layout once a removal has emptied build/, deps/ or
+// incremental/.
 fn cargo_lock_set(path: &Path) -> bool {
     let build = path.join(".cargo-build-lock");
     owned_file(&path.join(".cargo-lock"))
@@ -259,38 +261,28 @@ pub(crate) fn build_output(path: &Path, category: Category) -> Option<Kind> {
         auxiliary(path).then_some(Kind::CargoAux)
     }
 }
-// Whether a planned or interrupted candidate is still a cache layout this
-// daemon recognizes, at a location where it may exist.
+// Whether a planned candidate is still a cache layout this daemon recognizes, at a
+// location where it may exist.
 pub(crate) fn recognized(config: &Config, candidate: &Candidate) -> bool {
-    recognize(config, candidate, profile)
-}
-// Whether an interrupted removal may still be finished. A Cargo profile needs
-// only its lock set: the removal itself may already have emptied the build/,
-// deps/ or incremental/ that recognized it. The caller still requires the
-// marker's root identity and every other guard.
-pub(crate) fn resumable(config: &Config, candidate: &Candidate) -> bool {
-    recognize(config, candidate, cargo_lock_set)
-}
-fn recognize(config: &Config, candidate: &Candidate, cargo: fn(&Path) -> bool) -> bool {
     let path = &candidate.path;
     if has_parent_dir(path) {
         return false;
     }
     match candidate.kind {
         Kind::Logs => config.in_workspace(path) && completed_logs(path),
-        Kind::Cargo => config.in_workspace(path) && cargo(path),
+        Kind::Cargo => config.in_workspace(path) && profile(path),
         Kind::CargoAux => config.in_workspace(path) && auxiliary(path),
         Kind::NodeModules => config.in_workspace(path) && node_modules(path),
         Kind::CargoUnits | Kind::CargoIncremental => band(config, path, candidate.kind),
-        kind => recognize_at_home(config, kind, path, cargo),
+        kind => recognized_at_home(config, kind, path),
     }
 }
 // The kinds that live under home rather than in a workspace.
-fn recognize_at_home(config: &Config, kind: Kind, path: &Path, cargo: fn(&Path) -> bool) -> bool {
+fn recognized_at_home(config: &Config, kind: Kind, path: &Path) -> bool {
     let home = |suffix: &str| config.home.join(suffix);
     let parent_is = |suffix: &str| path.parent() == Some(home(suffix).as_path());
     match kind {
-        Kind::CargoShared => path.starts_with(home(RQLENS_HELPERS)) && cargo(path),
+        Kind::CargoShared => path.starts_with(home(RQLENS_HELPERS)) && profile(path),
         Kind::AgentScratch => {
             (config.agent_scratch.as_deref()).is_some_and(|root| agent_session(root, path))
         }
@@ -308,8 +300,7 @@ fn recognize_at_home(config: &Config, kind: Kind, path: &Path, cargo: fn(&Path) 
     }
 }
 // A band of cold units: the build/ or incremental/ directory of a profile
-// recognized where profiles may be, never by its lock set alone (a band is
-// never resumed), and build/ only in Cargo 1.100's layout.
+// recognized where profiles may be, and build/ only in Cargo 1.100's layout.
 fn band(config: &Config, path: &Path, kind: Kind) -> bool {
     let Some(profile) = units::profile_of(path, kind) else {
         return false;
@@ -344,7 +335,7 @@ fn uuid(name: &[u8]) -> bool {
 // directories and open files, read once from a proc directory.
 #[derive(Debug, Default)]
 pub(crate) struct Processes {
-    commands: Vec<Vec<u8>>,
+    commands: Vec<String>,
     paths: Vec<PathBuf>,
     // Something of one of this user's processes could not be read; nothing
     // can then be shown unused.
@@ -386,7 +377,7 @@ impl Processes {
             _ => gone(error),
         };
         match fs::read(process.join("cmdline")) {
-            Ok(command) => self.commands.push(command),
+            Ok(command) => (self.commands).push(String::from_utf8_lossy(&command).into_owned()),
             Err(error) => return gone(error),
         }
         match fs::read_link(process.join("cwd")) {
@@ -409,11 +400,15 @@ impl Processes {
     // Whether a process names the session's id on its command line, or works
     // or holds a file inside its directory. Unknown counts as in use.
     pub(crate) fn using(&self, session: &Path) -> bool {
-        let id = session.file_name().map_or(&[][..], |name| name.as_bytes());
+        let id = session.file_name().unwrap_or_default().to_string_lossy();
         self.unknown
             || id.is_empty()
-            || (self.commands.iter()).any(|command| command.windows(id.len()).any(|w| w == id))
-            || self.paths.iter().any(|path| path.starts_with(session))
+            || self.commands.iter().any(|command| command.contains(&*id))
+            || self.inside(session)
+    }
+    // Whether a process works or holds a file inside this directory.
+    pub(crate) fn inside(&self, directory: &Path) -> bool {
+        self.paths.iter().any(|path| path.starts_with(directory))
     }
 }
 // A lock held for a removal, and the path it was opened at.

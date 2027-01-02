@@ -8,7 +8,8 @@ use crate::{
     },
     scan::{self, Observation, Probes},
     service::Storage,
-    state, tree,
+    state::{Kept, made as state},
+    tree,
 };
 use std::{
     fs::{self, FileTimes},
@@ -237,11 +238,11 @@ fn a_scans_unit_membership_is_exact_and_kept_beside_the_snapshot() {
         assert_eq!(freed(&path), unit.bytes, "{unit:?}");
     }
     // Saved privately beside the snapshot, never with it.
-    state::save_snapshot(&profile.config, &snapshot).unwrap();
-    let saved = state::directory(&profile.config).join("units.json");
-    let private: Membership = state::load(&saved).unwrap().unwrap();
+    state::save_snapshot(&profile.config, &snapshot);
+    let saved = state::file(&profile.config, Kept::Units);
+    let private: Membership = state::load(&profile.config, Kept::Units).unwrap();
     assert_eq!(private.bands.len(), 2);
-    let shown = fs::read_to_string(state::directory(&profile.config).join("snapshot.json"));
+    let shown = fs::read_to_string(state::file(&profile.config, Kept::Snapshot));
     let shown = shown.unwrap();
     assert!(!shown.contains("0000000000000001") && !shown.contains("membership"));
     let parent = snapshot
@@ -253,7 +254,7 @@ fn a_scans_unit_membership_is_exact_and_kept_beside_the_snapshot() {
     // A scan without cold units removes the stale membership.
     let fresh = profile.scan(&Policy::default(), now(), true);
     assert!(profile.band(&fresh, Kind::CargoUnits).is_none());
-    state::save_snapshot(&profile.config, &fresh).unwrap();
+    state::save_snapshot(&profile.config, &fresh);
     assert!(!saved.exists());
 }
 
@@ -335,7 +336,7 @@ fn armed() -> Policy {
 // Scanned and saved as an inventory is, with its membership.
 fn inventory(profile: &Profile, policy: &Policy) -> Snapshot {
     let snapshot = profile.scan(policy, profile.at, true);
-    state::save_snapshot(&profile.config, &snapshot).unwrap();
+    state::save_snapshot(&profile.config, &snapshot);
     snapshot
 }
 fn noted(run: &Run, text: &str) -> bool {
@@ -422,8 +423,9 @@ fn cold_units_are_removed_while_warm_run_and_other_entries_and_linked_artifacts_
     assert_eq!(fs::read(&binary).unwrap(), vec![b'x'; 5000]);
     assert_eq!(fs::metadata(&binary).unwrap().nlink(), 1);
     assert!(profile.path.join("build/pkg").is_dir());
-    // Nothing to resume, and the next scan finds no cold unit left.
-    assert!(state::interrupted(&profile.config).unwrap().is_empty());
+    // Nothing is on its way any more, and the next scan finds no cold unit left.
+    let removals = state::removals(&profile.config);
+    assert_eq!(fs::read_dir(removals).unwrap().count(), 0);
     let again = profile.scan(&policy, profile.at, true);
     assert!(again.candidates.iter().all(|c| !super::band(c.kind)));
     assert!(caches::recognized(&profile.config, &again.candidates[0]));
@@ -487,20 +489,20 @@ fn a_band_is_refused_whole_on_a_backward_clock_or_without_its_membership() {
     snapshot.membership = None;
     // Another scan's membership is not this snapshot's.
     let measured = profile.scan(&policy, profile.at, true);
-    state::save_snapshot(&profile.config, &measured).unwrap();
+    state::save_snapshot(&profile.config, &measured);
     let run = clean(&profile, &snapshot, &policy, Trigger::Shutdown);
     untouched(&run, "Unit membership unavailable");
     let other = Snapshot {
         membership: None,
         ..measured.clone()
     };
-    let membership = state::directory(&profile.config).join("units.json");
+    let membership = state::file(&profile.config, Kept::Units);
     fs::write(&membership, "{").unwrap();
     let run = clean(&profile, &other, &policy, Trigger::Shutdown);
     untouched(&run, "Unit membership unavailable");
     assert!(!membership.exists(), "set aside");
     // Missing altogether.
-    state::save_snapshot(&profile.config, &other).unwrap();
+    state::save_snapshot(&profile.config, &other);
     assert!(!membership.exists());
     let run = clean(&profile, &other, &policy, Trigger::Shutdown);
     untouched(&run, "Unit membership unavailable");

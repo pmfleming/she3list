@@ -1,7 +1,7 @@
 //! Made-up values with every optional part present and no two numbers alike.
 use crate::model::{
-    About, Advisory, BegunBy, Candidate, Category, Detail, Doing, Held, Interrupted, Inventory,
-    Kind, Observed, Policy, Reason, RootsIn, Run, Selection, Space, State, Trigger, Usage, Work,
+    About, Advisory, BegunBy, Candidate, Category, Detail, Doing, Held, Inventory, Kind, Leftover,
+    Observed, Policy, Reason, RootsIn, Run, Selection, Space, State, Trigger, Usage, Work,
 };
 
 const PROJECT: &str = "/home/user/Projects/example";
@@ -26,6 +26,7 @@ pub fn state() -> State {
         }),
         error: Some("Cleanup finished, but its history was not saved".into()),
         policy: policy(),
+        switched_off: Some("The saved policy cannot be read".into()),
         live: Some(Space {
             total: 1_000,
             used: 600,
@@ -37,10 +38,10 @@ pub fn state() -> State {
             bytes: 11,
             candidates: 12,
         }),
-        interrupted: vec![Interrupted {
-            path: "/home/user/.gradle/caches/8.14".into(),
-            project: "/home/user/.gradle/caches".into(),
-            kind: Kind::Gradle,
+        leftovers: vec![Leftover {
+            path: Some("/home/user/.gradle/caches/8.14/transforms".into()),
+            at: "/home/user/.local/state/she3list-storage/removals/1767139100-4711-0.held".into(),
+            kept: true,
         }],
         advisories: vec![Advisory {
             about: About::NixGcRoots(RootsIn::Workspace),
@@ -127,7 +128,6 @@ pub fn run() -> Run {
         details: vec!["Free space still below the target".into()],
         details_left_out: 54,
         partial: vec![PROFILE.into()],
-        resumed: vec!["/home/user/.cache/pip/http".into()],
         ..Run::begun(
             "1767139100000000000-4711".into(),
             Trigger::Pressure,

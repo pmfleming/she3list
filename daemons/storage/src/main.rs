@@ -4,7 +4,7 @@ use std::{
     io::{IsTerminal as _, Write as _},
     path::{Path, PathBuf},
 };
-use storage_daemon::{report, state};
+use storage_daemon::{load_config, report};
 use tracing_subscriber::EnvFilter;
 
 const USAGE: &str = "Usage: storage-daemon [daemon|scan]
@@ -59,6 +59,6 @@ async fn daemon() -> Result<()> {
     let shutdown = Shutdown::register()?;
     let path = std::env::var_os("STORAGE_DAEMON_CONFIG");
     let path = path.map_or_else(|| "/etc/storage-daemon.json".into(), PathBuf::from);
-    let config = state::load_config(Path::new(&path))?;
+    let config = load_config(Path::new(&path))?;
     storage_daemon::run(config, &runtime_dir()?, shutdown.wait()).await
 }

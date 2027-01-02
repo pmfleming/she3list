@@ -134,6 +134,8 @@ pub struct Snapshot {
     pub revision: String,
     // What it was planned under last. A person's cleanup takes no other plan.
     pub policy: Policy,
+    // The number of that policy. The same policy has another one when it is saved again.
+    pub policy_generation: u64,
     pub scanned_at: u64,
     pub complete: bool,
     // The filesystem holding home, when the scan started.
@@ -218,7 +220,6 @@ impl Report for Run {
             && !self.cancelled
             && self.error.is_none()
             && self.partial.is_empty()
-            && self.resumed.is_empty()
             && (self.details.is_empty() || self.details == [NOTHING_LEFT])
     }
     fn note(&mut self, message: String) {
@@ -236,38 +237,6 @@ impl Report for Run {
         self.details.push(message);
     }
 }
-// A cache whose removal stopped mid-tree. The next cleanup finishes it before
-// anything else, without age gating, while every other guard still applies.
-// It is only valid for the same root directory, and only while that holds exactly
-// what the removal had measured and not yet removed (`left`, see `Tree::left`).
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
-pub struct Interrupted {
-    pub path: PathBuf,
-    pub project: PathBuf,
-    pub kind: Kind,
-    pub dev: u64,
-    pub ino: u64,
-    pub left: u64,
-}
-impl Interrupted {
-    pub(crate) fn new(candidate: &Candidate, (dev, ino): (u64, u64), left: u64) -> Self {
-        Self {
-            path: candidate.path.clone(),
-            project: candidate.project.clone(),
-            kind: candidate.kind,
-            dev,
-            ino,
-            left,
-        }
-    }
-    pub(crate) fn candidate(&self) -> Candidate {
-        Candidate {
-            eligible: true,
-            ..Candidate::of(&self.path, &self.project, self.kind)
-        }
-    }
-}
-
 // How long a cleanup may spend removing. At shutdown it must fit the unit's stop
 // limit.
 pub(crate) fn seconds(trigger: Trigger) -> u64 {

@@ -1,13 +1,13 @@
 // The storage of one person: what is known about it, and the one thing at a time
 // that is done with it. Callers ask for that, or the daemon begins it by itself.
 use crate::{
-    clean::{Cleanup, Owners},
+    clean::{self, Cleanup, Owners},
+    course::{Course, Deadline},
     model::{
-        Config, Interrupted, Inventory, Policy, Run, Snapshot, Trigger, now, plan, replan,
-        revision, seconds,
+        Config, Inventory, Policy, Run, Snapshot, Trigger, now, plan, replan, revision, seconds,
     },
     scan,
-    state::{self, Owner},
+    state::{self, Owner, Standing},
     tend::{self, waiting},
 };
 use anyhow::{Context as _, Result};
@@ -18,14 +18,11 @@ use shelllist_daemon_core::{
 use shelllist_daemon_tokio::frames::refusal;
 use std::{
     path::PathBuf,
-    sync::{
-        Arc, Mutex, MutexGuard, PoisonError,
-        atomic::{AtomicBool, Ordering},
-    },
+    sync::{Arc, Mutex, MutexGuard, PoisonError},
     time::Duration,
 };
 use storage_api::{
-    model::{self, BegunBy, Doing, Selection, State, Work},
+    model::{BegunBy, Doing, Leftover, Selection, State, Work},
     params::{CleanParams, MOST_OWNERS},
     refusals::{Busy, NotCleaned},
 };
@@ -58,7 +55,7 @@ pub(crate) struct Limits {
     // Anything else. Cleaning under pressure is the longest: an inventory, 10 minutes
     // of removing with another inventory in between, and one afterwards.
     pub(crate) other: Duration,
-    // How long it then has to come to its end.
+    // How long it then has to come to its end, before the process ends.
     pub(crate) grace: Duration,
 }
 impl Default for Limits {
@@ -70,6 +67,8 @@ impl Default for Limits {
         }
     }
 }
+// What the process ends with when something in it does not.
+const DOES_NOT_END: i32 = 70;
 // How long a thorough inventory holds.
 const INVENTORY: u64 = 12 * 3600;
 // How long the daemon begins nothing by itself after a person has ended what it began,
@@ -79,11 +78,10 @@ const QUIET: u64 = 3600;
 // What is in the files, as it was read or written last.
 struct View {
     snapshot: Option<Arc<Snapshot>>,
-    policy: Policy,
+    standing: Standing,
     history: Vec<Run>,
-    // Caches a stopped cleanup left partially deleted; the next cleanup that
-    // reaches them finishes them first.
-    interrupted: Vec<Interrupted>,
+    // What cleanups have taken out of caches and not deleted to the end.
+    leftovers: Vec<Leftover>,
     running: Option<Running>,
     error: Option<String>,
     // The daemon is going away and begins nothing new.
@@ -100,30 +98,27 @@ struct Running {
     work: Work,
     // Whether it has come to removing anything.
     cleans: bool,
-    cancel: Arc<AtomicBool>,
-    // The time that it had, once that is over.
-    overdue: Option<Duration>,
+    course: Arc<Course>,
 }
 impl View {
     // Unreadable state is set aside and reads as defaults.
-    fn read(config: &Config, at: u64) -> Self {
-        let interrupted = state::interrupted(config).unwrap_or_default();
+    fn read(holder: &Owner, at: u64) -> Self {
         // A checkpoint that cannot be recorded yet (full disk) stays for the
         // next attempt; it must not keep the daemon from starting.
-        if let Err(error) = state::recover(config) {
+        if let Err(error) = state::recover(holder) {
             tracing::error!("interrupted cleanup not recovered: {error:#}");
         }
-        let policy = state::policy(config);
+        let standing = state::policy(holder);
         Self {
-            snapshot: preview(config, &policy, at),
-            policy,
-            history: state::history(config),
-            interrupted,
+            snapshot: preview(holder, &standing, at),
+            standing,
+            history: state::history(holder),
+            leftovers: clean::settle(holder),
             running: None,
             error: None,
             ending: false,
             cut_short: false,
-            quiet_since: state::quiet_since(config),
+            quiet_since: None,
             inventory_at: None,
         }
     }
@@ -147,21 +142,32 @@ impl View {
     }
 }
 
-// The saved inventory with a plan of `policy`. What was planned under another one gets
+// The saved inventory with a plan of the policy that holds. What was planned under another
+// one, or under the same one before it was another one for a while, gets
 // a new plan, and a new revision, so that it is looked at before a cleanup takes it. A
 // cleanup takes only what is in the file: without room for it there, it is shown and
 // refused.
-fn preview(config: &Config, policy: &Policy, at: u64) -> Option<Arc<Snapshot>> {
-    let mut snapshot = state::snapshot(config)?;
-    if snapshot.policy != *policy {
+fn preview(holder: &Owner, standing: &Standing, at: u64) -> Option<Arc<Snapshot>> {
+    let mut snapshot = state::snapshot(holder)?;
+    if !planned_under(&snapshot, standing) {
         snapshot.revision = revision();
-        let available = scan::available(&config.home);
-        plan(&mut snapshot, policy, at, Trigger::Manual, available);
-        if let Err(error) = state::save_snapshot(config, &snapshot) {
+        let available = scan::available(&holder.config().home);
+        plan(
+            &mut snapshot,
+            &standing.policy,
+            at,
+            Trigger::Manual,
+            available,
+        );
+        if let Err(error) = state::save_snapshot(holder, &mut snapshot, standing.generation) {
             tracing::warn!("inventory not saved with its new plan: {error:#}");
         }
     }
     Some(Arc::new(snapshot))
+}
+
+fn planned_under(snapshot: &Snapshot, standing: &Standing) -> bool {
+    snapshot.policy_generation == standing.generation && snapshot.policy == standing.policy
 }
 
 pub(crate) struct Storage {
@@ -169,8 +175,7 @@ pub(crate) struct Storage {
     holder: Owner,
     view: Mutex<View>,
     busy: watch::Sender<bool>,
-    // Something has not ended although its time was over.
-    stuck: watch::Sender<bool>,
+    deadline: Deadline,
     limits: Limits,
     // The time ages and last use are judged against: now, except in tests.
     clock: fn() -> u64,
@@ -200,6 +205,7 @@ struct UntilDone<'a>(&'a Storage, AbortHandle);
 impl Drop for UntilDone<'_> {
     fn drop(&mut self) {
         self.1.abort();
+        self.0.deadline.lift();
         let mut view = self.0.view();
         if std::thread::panicking() {
             view.error = Some("The work broke off; the journal says where".into());
@@ -213,20 +219,31 @@ impl Drop for UntilDone<'_> {
 impl Storage {
     // Takes the state for as long as this lives.
     pub(crate) fn new(config: Config) -> Result<Arc<Self>> {
-        Self::with(config, now, Limits::default())
+        let expire = || std::process::exit(DOES_NOT_END);
+        Self::with(config, now, Limits::default(), expire)
     }
     #[cfg(test)]
     pub(crate) fn with_clock(config: Config, clock: fn() -> u64) -> Result<Arc<Self>> {
-        Self::with(config, clock, Limits::default())
+        Self::with(config, clock, Limits::default(), || ())
     }
-    fn with(config: Config, clock: fn() -> u64, limits: Limits) -> Result<Arc<Self>> {
+    fn with(
+        config: Config,
+        clock: fn() -> u64,
+        limits: Limits,
+        expire: impl FnOnce() + Send + 'static,
+    ) -> Result<Arc<Self>> {
         config.validate()?;
         let holder = state::own(config)?;
+        let at = clock();
+        let view = View {
+            quiet_since: state::quiet_since(&holder, at),
+            ..View::read(&holder, at)
+        };
         Ok(Arc::new(Self {
-            view: Mutex::new(View::read(holder.config(), clock())),
+            view: Mutex::new(view),
             holder,
             busy: watch::Sender::new(false),
-            stuck: watch::Sender::new(false),
+            deadline: Deadline::new(expire)?,
             limits,
             clock,
         }))
@@ -246,20 +263,16 @@ impl Storage {
         let live = scan::space(&self.config().home).ok();
         let view = self.view();
         let snapshot = view.snapshot.clone();
-        let interrupted = view.interrupted.iter().map(|it| model::Interrupted {
-            path: it.path.clone(),
-            project: it.project.clone(),
-            kind: it.kind,
-        });
         let state = State {
             work: view.running.as_ref().map(|it| it.work),
             error: view.error.clone(),
-            policy: view.policy.clone(),
+            policy: view.standing.policy.clone(),
+            switched_off: view.standing.switched_off.clone(),
             live,
             inventory: snapshot.as_ref().map(|it| it.revision.clone()),
             last_run: view.history.first().map(|run| run.id.clone()),
             at_shutdown: None,
-            interrupted: interrupted.collect(),
+            leftovers: view.leftovers.clone(),
             // As the scan measured it: never read from the disk here.
             advisories: (snapshot.as_ref()).map_or_else(Vec::new, |it| it.advisories.clone()),
         };
@@ -293,14 +306,14 @@ impl Storage {
     pub(crate) fn scan(self: &Arc<Self>) -> Answer<(), Busy> {
         let mut view = self.view();
         view.free(Busy::Running)?;
-        view.policy = state::policy(self.config());
-        let policy = view.policy.clone();
+        view.standing = state::policy(&self.holder);
+        let standing = view.standing.clone();
         let work = Work {
             doing: Doing::Inventory,
             begun_by: BegunBy::Person,
         };
-        self.begin(&mut view, work, move |storage, cancel| {
-            Done::measured(None, storage.measure(&policy, cancel).map(Some))
+        self.begin(&mut view, work, move |storage, course| {
+            Done::measured(None, storage.measure(&standing, course).map(Some))
         });
         Ok(())
     }
@@ -310,11 +323,11 @@ impl Storage {
         view.free(NotCleaned::Running)?;
         // What is in the files, and not what was there when the daemon read them last:
         // the plan that was looked at, of the policy that holds.
-        view.policy = state::policy(self.config());
-        let policy = view.policy.clone();
-        let shown = |it: &Snapshot| it.revision == asked.revision && it.policy == policy;
-        let Some(reviewed) = state::snapshot(self.config()).filter(shown) else {
-            view.snapshot = preview(self.config(), &policy, (self.clock)());
+        view.standing = state::policy(&self.holder);
+        let standing = view.standing.clone();
+        let shown = |it: &Snapshot| it.revision == asked.revision && planned_under(it, &standing);
+        let Some(reviewed) = state::snapshot(&self.holder).filter(shown) else {
+            view.snapshot = preview(&self.holder, &standing, (self.clock)());
             return Err(Refused::Said(NotCleaned::PreviewChanged));
         };
         let known = |owner: &PathBuf| reviewed.candidates.iter().any(|c| c.project == *owner);
@@ -326,46 +339,45 @@ impl Storage {
             doing: Doing::Cleanup,
             begun_by: BegunBy::Person,
         };
-        self.begin(&mut view, work, move |storage, cancel| {
-            storage.clean_reviewed(&policy, &reviewed, owners.as_deref(), cancel)
+        self.begin(&mut view, work, move |storage, course| {
+            storage.clean_reviewed(&standing, &reviewed, owners.as_deref(), course)
         });
         Ok(())
     }
+    // Nothing is written here: what the daemon has begun has its mark already, and when
+    // that is over it writes down since when it is to be quiet.
     pub(crate) fn cancel(&self) -> bool {
         let mut view = self.view();
         let Some(running) = &view.running else {
             return false;
         };
-        running.cancel.store(true, Ordering::Relaxed);
+        if !running.course.cancel() {
+            return false;
+        }
         if running.work.begun_by == BegunBy::Schedule {
-            self.be_quiet(&mut view);
+            // It cannot be over before it has this view, to publish what it has done.
+            running.course.be_quiet_after();
+            view.quiet_since = Some((self.clock)());
         }
         true
-    }
-    // Begins nothing by itself for a while, and neither does the next daemon.
-    fn be_quiet(&self, view: &mut View) {
-        let at = (self.clock)();
-        view.quiet_since = Some(at);
-        if let Err(error) = state::save_quiet_since(self.config(), at) {
-            tracing::error!("only this session knows that it was told to be quiet: {error:#}");
-        }
     }
     pub(crate) fn set_policy(&self, policy: Policy) -> Answer<Policy, Busy> {
         policy.check()?;
         let mut view = self.view();
         view.free(Busy::Running)?;
-        if policy == state::policy(self.config()) {
-            view.policy = policy.clone();
+        let standing = state::policy(&self.holder);
+        // What is in doubt is saved again, also when it is the same.
+        if policy == standing.policy && standing.switched_off.is_none() {
+            view.standing = standing;
             return Ok(policy);
         }
-        // Nothing has changed until this is saved.
-        state::save_policy(self.config(), &policy)
-            .context("save the policy")
-            .map_err(refusal)?;
-        view.policy = policy.clone();
+        let saved = state::save_policy(&self.holder, &policy).context("save the policy");
+        // Also when it was not saved: everything may be off by now.
+        view.standing = state::policy(&self.holder);
         // Keep measured identities for the end of the session, but let whoever shows
         // the inventory acknowledge a newly planned revision before a cleanup.
-        view.snapshot = preview(self.config(), &policy, (self.clock)());
+        view.snapshot = preview(&self.holder, &view.standing, (self.clock)());
+        saved.map_err(refusal)?;
         Ok(policy)
     }
 
@@ -375,7 +387,7 @@ impl Storage {
         self: &Arc<Self>,
         view: &mut View,
         work: Work,
-        task: impl FnOnce(&Self, &AtomicBool) -> Done + Send + 'static,
+        task: impl FnOnce(&Self, &Course) -> Done + Send + 'static,
     ) {
         self.begin_within(self.limits.other, view, work, task);
     }
@@ -384,53 +396,50 @@ impl Storage {
         limit: Duration,
         view: &mut View,
         work: Work,
-        task: impl FnOnce(&Self, &AtomicBool) -> Done + Send + 'static,
+        task: impl FnOnce(&Self, &Course) -> Done + Send + 'static,
     ) {
-        let cancel = Arc::new(AtomicBool::new(false));
+        let scheduled = work.begun_by == BegunBy::Schedule;
+        if scheduled && let Err(error) = state::save_begun(&self.holder) {
+            // The next daemon would not know that it was told to be quiet.
+            tracing::error!("{:?} not begun: {error:#}", work.doing);
+            return;
+        }
+        let course = Arc::new(Course::default());
         view.running = Some(Running {
             work,
             cleans: work.doing == Doing::Cleanup,
-            cancel: Arc::clone(&cancel),
-            overdue: None,
+            course: Arc::clone(&course),
         });
         view.error = None;
         self.busy.send_replace(true);
-        let (storage, grace) = (Arc::downgrade(self), self.limits.grace);
+        self.deadline.set(limit + self.limits.grace);
+        let overdue = Arc::clone(&course);
         let watch = tokio::spawn(async move {
             tokio::time::sleep(limit).await;
-            if let Some(storage) = storage.upgrade() {
-                storage.end_overdue(limit);
-            }
-            tokio::time::sleep(grace).await;
-            if let Some(storage) = storage.upgrade() {
-                storage.stuck.send_replace(true);
-            }
+            overdue.time_is_over();
+            tracing::error!("{work:?} ended after {limit:?}, its limit");
         });
         let watch = watch.abort_handle();
         let storage = Arc::clone(self);
         tokio::task::spawn_blocking(move || {
             let over = UntilDone(&storage, watch);
-            let done = task(&storage, &cancel);
-            storage.publish(done, cancel.load(Ordering::Relaxed));
+            let done = task(&storage, &course);
+            course.close();
+            storage.publish(done, &course, limit);
+            if scheduled {
+                storage.ended_by_itself(&course);
+            }
             drop(over);
         });
     }
-    // What goes on has had its time.
-    fn end_overdue(&self, limit: Duration) {
-        let mut view = self.view();
-        let Some(running) = &mut view.running else {
-            return;
-        };
-        running.overdue = Some(limit);
-        running.cancel.store(true, Ordering::Relaxed);
-        tracing::error!("{:?} ended after {limit:?}, its limit", running.work);
-        if running.work.begun_by == BegunBy::Schedule {
-            self.be_quiet(&mut view);
+    // After something that the daemon had begun. If a person or its time has ended it, the
+    // daemon is quiet from now on.
+    fn ended_by_itself(&self, course: &Course) {
+        let quiet = course.quiet_after().then(self.clock);
+        if quiet.is_some() {
+            self.view().quiet_since = quiet;
         }
-    }
-    // Ready when work goes on although its time is over, and its grace too.
-    pub(crate) async fn stuck(&self) {
-        let _ = self.stuck.subscribe().wait_for(|stuck| *stuck).await;
+        state::end_begun(&self.holder, quiet);
     }
     fn progress(&self, doing: Doing) {
         let mut view = self.view();
@@ -440,20 +449,23 @@ impl Storage {
         }
     }
     // An inventory someone waits for.
-    fn measure(&self, policy: &Policy, cancel: &AtomicBool) -> Result<Snapshot> {
-        let config = self.config();
-        let previous = state::snapshot(config);
-        let snapshot = scan::rescan(config, policy, cancel, previous.as_ref())?;
-        state::save_snapshot(config, &snapshot)?;
+    fn measure(&self, standing: &Standing, course: &Course) -> Result<Snapshot> {
+        let previous = state::snapshot(&self.holder);
+        let (policy, cancel) = (&standing.policy, course.flag());
+        let mut snapshot = scan::rescan(self.config(), policy, cancel, previous.as_ref())?;
+        if !course.close() {
+            scan::stopped(&mut snapshot);
+        }
+        state::save_snapshot(&self.holder, &mut snapshot, standing.generation)?;
         Ok(snapshot)
     }
     // What a person has looked at, and then an inventory of what is left.
     fn clean_reviewed(
         &self,
-        policy: &Policy,
+        standing: &Standing,
         reviewed: &Snapshot,
         owners: Option<&[PathBuf]>,
-        cancel: &AtomicBool,
+        course: &Course,
     ) -> Done {
         let trigger = Trigger::Manual;
         let cleanup = Cleanup {
@@ -461,31 +473,39 @@ impl Storage {
             ..Cleanup::live(&self.holder)
         };
         let (limit, at) = (seconds(trigger), (self.clock)());
-        match cleanup.run(policy, reviewed, trigger, cancel, limit, at) {
+        match cleanup.run(
+            &standing.policy,
+            reviewed,
+            trigger,
+            course.flag(),
+            limit,
+            at,
+        ) {
             Ok(run) => {
                 self.progress(Doing::Inventory);
-                Done::measured(Some(run), self.measure(policy, cancel).map(Some))
+                Done::measured(Some(run), self.measure(standing, course).map(Some))
             }
             Err(error) => Done::measured(None, Err(error)),
         }
     }
     // The inventory that the daemon makes by itself. One that was stopped is not
     // saved: what there is already is about more of the disk.
-    fn measure_thoroughly(&self, policy: &Policy, cancel: &AtomicBool) -> Result<Option<Snapshot>> {
-        let snapshot = scan::inventory(self.config(), policy, cancel, (self.clock)())?;
-        if cancel.load(Ordering::Relaxed) {
+    fn measure_thoroughly(&self, standing: &Standing, course: &Course) -> Result<Option<Snapshot>> {
+        let (policy, cancel) = (&standing.policy, course.flag());
+        let mut snapshot = scan::inventory(self.config(), policy, cancel, (self.clock)())?;
+        if !course.close() {
             return Ok(None);
         }
-        state::save_snapshot(self.config(), &snapshot)?;
+        state::save_snapshot(&self.holder, &mut snapshot, standing.generation)?;
         Ok(Some(snapshot))
     }
-    fn publish(&self, done: Done, cancelled: bool) {
+    fn publish(&self, done: Done, course: &Course, limit: Duration) {
         // Files that hold a few megabytes are read without the lock: nobody else
         // writes them before the work is over.
-        let mut now = View::read(self.config(), (self.clock)());
+        let mut now = View::read(&self.holder, (self.clock)());
         let mut error = match done.error {
             // Who ended it knows why it did not come to its end.
-            Some(_) if cancelled => None,
+            Some(_) if course.cancelled() => None,
             Some(error) => {
                 tracing::error!("storage work failed: {error:#}");
                 Some(format!("{error:#}"))
@@ -502,16 +522,16 @@ impl Storage {
             error.get_or_insert("Cleanup finished, but its history was not saved".into());
         }
         let mut view = self.view();
-        if let Some(limit) = view.running.as_ref().and_then(|it| it.overdue) {
+        if course.overdue() {
             let minutes = limit.as_secs() / 60;
             error = Some(format!(
                 "Ended after {minutes} minutes, the most it may take"
             ));
         }
         view.snapshot = done.snapshot.map(Arc::new).or(now.snapshot);
-        view.policy = now.policy;
+        view.standing = now.standing;
         view.history = now.history;
-        view.interrupted = now.interrupted;
+        view.leftovers = now.leftovers;
         view.error = error;
     }
 
@@ -543,22 +563,24 @@ impl Storage {
             return;
         }
         // It may have been found unreadable, and everything off then.
-        view.policy = state::policy(self.config());
-        let policy = view.policy.clone();
+        view.standing = state::policy(&self.holder);
+        let standing = view.standing.clone();
         let work = Work {
             doing: Doing::Inventory,
             begun_by: BegunBy::Schedule,
         };
         let limits = self.limits;
         if view.inventory_due(at) {
-            view.inventory_at = Some(at);
-            self.begin_within(limits.inventory, &mut view, work, move |storage, cancel| {
-                Done::measured(None, storage.measure_thoroughly(&policy, cancel))
+            self.begin_within(limits.inventory, &mut view, work, move |storage, course| {
+                Done::measured(None, storage.measure_thoroughly(&standing, course))
             });
+            if view.running.is_some() {
+                view.inventory_at = Some(at);
+            }
         } else if settled && tend::due(&self.holder, at) {
-            self.begin(&mut view, work, move |storage, cancel| {
-                let progress = |doing| storage.progress(doing);
-                match tend::tend(&storage.holder, at, cancel, &progress) {
+            self.begin(&mut view, work, move |storage, course| {
+                let (progress, close) = (|doing| storage.progress(doing), || course.close());
+                match tend::tend(&storage.holder, at, course.flag(), &progress, &close) {
                     Ok(run) => Done::measured(run, Ok(None)),
                     Err(error) => Done::measured(None, Err(error)),
                 }
@@ -575,18 +597,26 @@ impl Storage {
         let Some(running) = &view.running else {
             return;
         };
-        running.cancel.store(true, Ordering::Relaxed);
+        running.course.cancel();
         view.cut_short |= running.cleans;
     }
     pub(crate) async fn idle(&self) {
         // It fails when the sender is gone, which is `self`.
         let _ = self.busy.subscribe().wait_for(|busy| !busy).await;
     }
-    // The last thing of a session, if the owner wants it. Not after a cleanup that the
+    // Whether the owner wants a last cleanup when the session ends. Not after one that the
     // end has just stopped: another one would go on with what was to end.
-    pub(crate) fn clean_at_the_end(&self) {
-        if self.view().cut_short {
+    pub(crate) fn may_clean_at_the_end(&self) -> bool {
+        let view = self.view();
+        let wanted = Trigger::Shutdown.permitted(&view.standing.policy);
+        if wanted && view.cut_short {
             tracing::info!("not cleaned at the end of the session: a cleanup was under way");
+        }
+        wanted && !view.cut_short
+    }
+    // The last thing of a session. What permits it is read from the files again.
+    pub(crate) fn clean_at_the_end(&self) {
+        if !self.may_clean_at_the_end() {
             return;
         }
         let limit = seconds(Trigger::Shutdown);
@@ -617,5 +647,7 @@ fn valid_owners(owners: Option<Vec<PathBuf>>) -> Answer<Option<Vec<PathBuf>>, No
     Err(Refused::Invalid { field, rule })
 }
 
+#[cfg(test)]
+mod certain;
 #[cfg(test)]
 mod tests;

@@ -20,6 +20,10 @@ pub struct State {
     /// Why the last work did not come to its end, or what of it was not saved. A sentence.
     pub error: Option<String>,
     pub policy: Policy,
+    /// Why the daemon has switched off everything that it does by itself, which `policy`
+    /// shows: it is not certain what the owner has saved last. It stays off until somebody
+    /// saves a policy, also the same one. A sentence. `None`: it has not.
+    pub switched_off: Option<String>,
     /// The file system that holds the home folder, as it is now. `None`: it does not say.
     pub live: Option<Space>,
     /// The `revision` of [`Inventory`](crate::storage::Inventory). Another one means: ask
@@ -32,9 +36,8 @@ pub struct State {
     /// inventory shows as eligible: things are older by now, and what was in use when it was
     /// measured is looked at again then. `None`: it is off, or nothing was measured.
     pub at_shutdown: Option<Selection>,
-    /// Removals that stopped in the middle. The next cleanup that reaches them finishes them
-    /// first.
-    pub interrupted: Vec<Interrupted>,
+    /// What cleanups have taken out of caches and not deleted to the end. At most 64.
+    pub leftovers: Vec<Leftover>,
     /// Advice about what the daemon measures and never deletes, as the last inventory found
     /// it.
     pub advisories: Vec<Advisory>,
@@ -69,13 +72,16 @@ pub struct Selection {
     pub candidates: usize,
 }
 
-/// A removal that stopped in the middle.
+/// Something that is not in its cache any more, and still on the disk.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Interrupted {
-    pub path: PathBuf,
-    /// Whose it is, as `project` of a [`Candidate`].
-    pub project: PathBuf,
-    pub kind: Kind,
+pub struct Leftover {
+    /// Where it was. `None`: that could not be written down.
+    pub path: Option<PathBuf>,
+    /// Where it is now.
+    pub at: PathBuf,
+    /// It is not what was measured, and could not be put back because something else is
+    /// there. Nobody deletes it. Otherwise the next cleanup does, before anything else.
+    pub kept: bool,
 }
 
 /// A file system.
@@ -90,8 +96,7 @@ pub struct Space {
 
 /// What the owner lets the daemon do, and the limits it does it by.
 ///
-/// Each of the three switches is off until the owner saves a policy with it on. A field that
-/// is not in the file that the daemon keeps has its default.
+/// Each of the three switches is off until the owner saves a policy with it on.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Policy {
@@ -110,7 +115,8 @@ pub struct Policy {
     pub retention_days: u64,
     pub log_retention_days: u64,
     /// Absolute paths. Nothing below them is ever eligible, and nothing that they are in. At most
-    /// [`MOST_EXCLUDED`](Self::MOST_EXCLUDED).
+    /// [`MOST_EXCLUDED`](Self::MOST_EXCLUDED). The daemon keeps where a path leads to: a link is
+    /// answered with its target. One that leads nowhere breaks a rule.
     pub excluded_projects: Vec<PathBuf>,
     /// Remove units that nobody uses any more from inside Cargo profiles that are in use. It
     /// holds for every cleanup, also one that a person asks for.
@@ -456,10 +462,8 @@ pub struct Run {
     pub details: Vec<String>,
     /// How many more there were.
     pub details_left_out: usize,
-    /// What this cleanup took only a part of.
+    /// What this cleanup took only a part of, or has not deleted to the end.
     pub partial: Vec<PathBuf>,
-    /// What an earlier cleanup had taken a part of, and this one the rest.
-    pub resumed: Vec<PathBuf>,
 }
 
 impl Run {
@@ -480,7 +484,6 @@ impl Run {
             details: Vec::new(),
             details_left_out: 0,
             partial: Vec::new(),
-            resumed: Vec::new(),
         }
     }
 }

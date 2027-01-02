@@ -1,10 +1,11 @@
-use super::{Cleanup, Owner, Owners, Parents, Path, PathBuf, caches, state};
+use super::{Cleanup, Owner, Owners, Path, PathBuf, caches};
 use crate::model::{
     Candidate, Category, Config, DAY, Held, Kind, Policy, Reason, Run, Snapshot, Trigger,
     attended_only, now, plan,
 };
 use crate::scan;
-use rustix::fs::AtFlags;
+use crate::state::{Kept, made as state};
+
 use std::fs::{self, File};
 use std::{
     cell::Cell,
@@ -115,9 +116,18 @@ fn files(path: &Path) -> usize {
         .sum()
 }
 fn history(config: &Config) -> Vec<Run> {
-    state::load(&state::directory(config).join("history.json"))
-        .unwrap()
-        .unwrap_or_default()
+    state::load(config, Kept::History).unwrap_or_default()
+}
+// What has left its cache and is still there, without the links that say from where, and
+// where else.
+fn on_its_way(config: &Config) -> usize {
+    tree_files(&state::removals(config))
+        .iter()
+        .filter(|path| {
+            let name = path.file_name().unwrap().to_string_lossy();
+            !name.ends_with(".from") && !name.starts_with("at-")
+        })
+        .count()
 }
 struct Full;
 impl Full {
@@ -131,14 +141,18 @@ impl Drop for Full {
         state::FULL.with_borrow_mut(Vec::clear);
     }
 }
-// A shutdown whose budget runs out after one unlink: the loop check, one
-// file, then the budget is spent. It resumes a pending marker first.
-fn interrupt(config: &Config) -> Run {
-    let calls = Cell::new(0);
-    let expired = |_| {
-        calls.set(calls.get() + 1);
-        calls.get() > 2
+// A shutdown whose budget runs out as soon as one file of these is deleted.
+fn interrupt(config: &Config, cache: &Path) -> Run {
+    // Also when it is taken to a folder beside it, with a link to where it was.
+    let owner = cache.parent().unwrap();
+    let links = || {
+        tree_files(owner)
+            .into_iter()
+            .filter(|it| it.extension().is_some_and(|it| it == "from"))
     };
+    let count = || tree_files(owner).len() - links().count() + on_its_way(config);
+    let before = count();
+    let expired = |_| count() < before;
     let at = now() + 31 * DAY;
     let snapshot = measured(config, at, &idle);
     run(config, &snapshot, Trigger::Shutdown, at, &idle, &expired)
@@ -328,5 +342,5 @@ mod domain;
 mod guards;
 mod locks;
 mod pressure;
-mod resume;
 mod sessions;
+mod stopped;

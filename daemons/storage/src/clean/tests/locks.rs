@@ -2,34 +2,6 @@
 use super::*;
 
 #[test]
-fn a_parent_is_looked_for_at_its_place_for_every_entry() {
-    let temporary = tempfile::tempdir().unwrap();
-    let parent = temporary.path().canonicalize().unwrap().join("parent");
-    fs::create_dir(&parent).unwrap();
-    let measured = [(parent.clone(), fs::metadata(&parent).unwrap())];
-    let parents = Parents::new(&measured);
-    let file = parent.join("file");
-    fs::write(&file, "artifact").unwrap();
-    let (fd, name) = parents.entry(&file).unwrap();
-    assert!(rustix::fs::statat(&fd, name, AtFlags::SYMLINK_NOFOLLOW).is_ok());
-    // Gone, another one in its place, and a link to where it is now.
-    let saved = parent.with_file_name("saved");
-    fs::rename(&parent, &saved).unwrap();
-    assert!(parents.entry(&file).is_err());
-    fs::create_dir(&parent).unwrap();
-    assert!(parents.entry(&file).is_err());
-    fs::remove_dir(&parent).unwrap();
-    std::os::unix::fs::symlink(&saved, &parent).unwrap();
-    assert!(parents.entry(&file).is_err());
-    // Back at its place it is the measured one again.
-    fs::remove_file(&parent).unwrap();
-    fs::rename(&saved, &parent).unwrap();
-    assert!(parents.entry(&file).is_ok());
-    // Entries of a parent the tree never measured are refused.
-    assert!(parents.entry(&parent.join("other/file")).is_err());
-}
-
-#[test]
 fn shared_caches_recheck_tools_at_deletion_and_shutdown_after_tools_exit() {
     use std::os::unix::fs::PermissionsExt;
     for (suffix, kind, writer) in [

@@ -13,8 +13,8 @@ pub struct CleanParams {
     /// The `revision` of the inventory that the person saw.
     pub revision: String,
     /// The `project` of candidates, from 1 to [`MOST_OWNERS`]. Only what these have is
-    /// touched: what is eligible, the agent sessions named here, and removals that stopped in
-    /// the middle. `None` is everyone, but no agent session.
+    /// touched: what is eligible, and the agent sessions named here. `None` is everyone, but no
+    /// agent session.
     pub owners: Option<Vec<PathBuf>>,
 }
 

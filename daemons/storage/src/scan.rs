@@ -237,13 +237,18 @@ fn scan_budgeted(
     // Also when only what is observed was left: a walk there that is stopped has notes,
     // as one that reached its budget has, and that is no fault of the inventory.
     if cancel.load(Ordering::Relaxed) {
-        result.complete = false;
-        result.errors.truncate(MAX_ERRORS - 1);
-        result
-            .errors
-            .push("Inventory stopped before its end".into());
+        stopped(&mut result);
     }
     Ok(result)
+}
+// Somebody has ended the inventory. Once.
+pub(crate) fn stopped(snapshot: &mut Snapshot) {
+    const STOPPED: &str = "Inventory stopped before its end";
+    snapshot.complete = false;
+    if snapshot.errors.last().is_none_or(|last| last != STOPPED) {
+        snapshot.errors.truncate(MAX_ERRORS - 1);
+        snapshot.errors.push(STOPPED.into());
+    }
 }
 
 // Live available bytes for planning. Unknown free space is never pressure.
@@ -809,6 +814,7 @@ impl Scanner<'_> {
         let walk = Walk {
             root,
             device: top.dev(),
+            mount: tree::mount(root).unwrap_or(0),
             category,
         };
         let mut todo = vec![(root.to_path_buf(), owner.to_path_buf(), discover)];
@@ -841,6 +847,9 @@ impl Scanner<'_> {
         if dir && self.counted_before(walk, &path, &meta) {
             return vec![];
         }
+        // What is mounted here is somewhere else too, and not this workspace's to lose.
+        let here = |path: &Path| tree::mount(path).is_ok_and(|it| it == walk.mount);
+        let discover = discover && (!dir || here(&path));
         let category = row_category(&owner, &path, discover && dir, walk.category);
         if dir && discover && self.discover(&path, &mut owner, category) {
             return vec![];
@@ -864,13 +873,15 @@ impl Scanner<'_> {
 // A child still to visit. Discovery stops at a repository's own data and at
 // anything this user does not own.
 fn pending(child: PathBuf, owner: &Path, discover: bool) -> (PathBuf, PathBuf, bool) {
-    let discover = discover && child.file_name().is_none_or(|n| n != ".git") && owned(&child);
+    let ours = |name| name != ".git" && !clean::elsewhere(name);
+    let discover = discover && child.file_name().is_none_or(ours) && owned(&child);
     (child, owner.into(), discover)
 }
 // What stays the same for every entry of one walk.
 struct Walk<'w> {
     root: &'w Path,
     device: u64,
+    mount: u64,
     category: Category,
 }
 // The category an entry counts under: a quality-run tree's evidence is kept
