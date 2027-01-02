@@ -179,6 +179,7 @@ async fn launch_entry_command(
         .context("start desktop action")
 }
 
+const NOTIFY_SOCKET: &str = "NOTIFY_SOCKET";
 const LAUNCH_HANDOFF_TIMEOUT: Duration = Duration::from_secs(10);
 
 async fn activate_dbus(id: &str, action: Option<&str>) -> anyhow::Result<LaunchReceipt> {
@@ -283,6 +284,8 @@ async fn checked_handoff_with_timeout(
     // daemon shutdown. A pipe drainer would still expose descendants to SIGPIPE.
     let diagnostics = tempfile::tempfile().context("create launcher diagnostic sink")?;
     let mut child = command
+        // It is for what the daemon itself tells systemd, not for an application.
+        .env_remove(NOTIFY_SOCKET)
         .kill_on_drop(true)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -432,7 +435,8 @@ fn systemd_command(program: &str, unit: &str, launcher: bool) -> Command {
             "--same-dir",
         ]);
         for (name, _) in std::env::vars_os() {
-            if let Some(name) = name.to_str().filter(|name| !name.contains('=')) {
+            let passed = |name: &&str| !name.contains('=') && *name != NOTIFY_SOCKET;
+            if let Some(name) = name.to_str().filter(passed) {
                 command.arg(format!("--setenv={name}"));
             }
         }

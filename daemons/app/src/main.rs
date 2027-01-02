@@ -1,6 +1,6 @@
 use std::io::IsTerminal;
 
-use anyhow::{Context, Result};
+use anyhow::Result;
 use app_daemon::Config;
 use clap::{Parser, Subcommand};
 use tracing_subscriber::EnvFilter;
@@ -29,21 +29,11 @@ async fn main() -> Result<()> {
         )
         .init();
     match Cli::parse().command {
-        Command::Daemon => app_daemon::run(Config::from_environment(), stop_signal()?).await,
-    }
-}
-
-/// SIGTERM or SIGINT. Both are listened for from this call on, before the daemon answers
-/// on its socket. A client may ask for the end while old launches are still being recovered;
-/// the signal is kept for a clean shutdown, where the default would kill the process.
-fn stop_signal() -> Result<impl Future<Output = ()>> {
-    use tokio::signal::unix::{SignalKind, signal};
-    let mut terminate = signal(SignalKind::terminate()).context("listen for SIGTERM")?;
-    let mut interrupt = signal(SignalKind::interrupt()).context("listen for SIGINT")?;
-    Ok(async move {
-        tokio::select! {
-            _ = terminate.recv() => {}
-            _ = interrupt.recv() => {}
+        Command::Daemon => {
+            // Before the daemon answers on its socket. A client may ask for the end while old
+            // launches are still being recovered, and that is kept for a clean end.
+            let shutdown = shelllist_daemon_tokio::Shutdown::register()?;
+            app_daemon::run(Config::from_environment(), shutdown.wait()).await
         }
-    })
+    }
 }
