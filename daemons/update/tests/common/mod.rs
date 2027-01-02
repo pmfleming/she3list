@@ -34,9 +34,40 @@ pub async fn terminate(child: &mut tokio::process::Child, seconds: u64) -> ExitS
         .unwrap()
 }
 
+/// The played worker, and none from before the last change: a run of one test target does not
+/// build it, and would say of the old one what is not so of the new.
+fn effects_template() -> PathBuf {
+    let built = built_effects();
+    let at = fs::metadata(&built).and_then(|it| it.modified()).unwrap();
+    let sources = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let newer = ["src", "tests/support"].map(|it| newer_file(&sources.join(it), at));
+    if let Some(source) = newer.into_iter().flatten().next() {
+        panic!(
+            "{} is older than {}: cargo build --locked -p update-worker --example test-effects",
+            built.display(),
+            source.display()
+        );
+    }
+    built
+}
+
+/// Cargo goes by the same times.
+fn newer_file(directory: &Path, than: std::time::SystemTime) -> Option<PathBuf> {
+    let entries = fs::read_dir(directory).into_iter().flatten().flatten();
+    entries
+        .filter_map(|entry| {
+            let (path, meta) = (entry.path(), entry.metadata().ok()?);
+            if meta.is_dir() {
+                return newer_file(&path, than);
+            }
+            (meta.modified().ok()? > than).then_some(path)
+        })
+        .next()
+}
+
 /// `cargo test` builds `examples/test-effects`; `--all-targets` (coverage) only the hashed
 /// build, which Cargo keeps in `examples` or, in newer releases, `build/update-worker/*/out`.
-fn effects_template() -> PathBuf {
+fn built_effects() -> PathBuf {
     let profile = Path::new(env!("CARGO_BIN_EXE_update-worker"))
         .parent()
         .unwrap();

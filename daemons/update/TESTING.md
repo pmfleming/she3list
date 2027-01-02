@@ -61,7 +61,8 @@ no test prunes real workspace caches.
 as `examples/test-effects`; `--all-targets` (including `cargo llvm-cov`) builds it
 only as `test_effects-HASH` in its build directory, which the native tests also accept, so coverage
 needs no extra step. Before a selected `--test native` run on a clean tree, and after each
-change of the worker, build it. An old one is another build, and the tests say so:
+change of the worker, build it. The tests refuse one that is older than `src` or
+`tests/support`:
 
 ```sh
 cargo build --locked --example test-effects
