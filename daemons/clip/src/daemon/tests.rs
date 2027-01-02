@@ -4,15 +4,15 @@ use std::sync::Arc;
 
 use clip_api::{
     clipboard::{
-        CancelOperation, EditBegin, EditCancel, EditCommit, HistoryQuery, Interactive, Operation,
-        OperationStatus, WipePrepare,
+        CancelOperation, Details, EditBegin, EditCancel, EditCommit, HistoryChanged, HistoryQuery,
+        HistoryRevision, Interactive, Operation, OperationStatus, WipePrepare,
     },
-    model::OperationStatus as Status,
+    model::{HistoryState, OperationStatus as Status},
     params::{
         EditCancelParams, EditCommitParams, EntryParams, InteractiveScreenshot, OperationParams,
         QueryParams, ScreenshotMode,
     },
-    refusals::{NoOperation, NoPage, NotCancelled},
+    refusals::{NoEntry, NoHistory, NoOperation, NoPage, NotCancelled},
 };
 use shelllist_daemon_core::socket::{Ended, NotDone, Refused, Secret};
 use tokio::{sync::oneshot, task::JoinHandle, time::Duration};
@@ -22,6 +22,7 @@ use crate::{
     api::ApiService,
     backend::ClipboardBackend,
     fake::{DetailsGate, FakeBackend, text_entry, until_inactive},
+    history::HistoryBackend,
 };
 
 #[path = "../../../../framework/crates/shelllist-daemon-tokio/tests/support/peer.rs"]
@@ -35,15 +36,15 @@ const REGION: InteractiveScreenshot = InteractiveScreenshot {
     annotate: false,
 };
 
-struct Running {
+struct Running<B = FakeBackend> {
     folder: tempfile::TempDir,
     stop: oneshot::Sender<()>,
     daemon: JoinHandle<anyhow::Result<()>>,
-    backend: Arc<FakeBackend>,
+    backend: Arc<B>,
 }
 
-impl Running {
-    async fn start(backend: FakeBackend) -> Self {
+impl<B: ClipboardBackend + 'static> Running<B> {
+    async fn start(backend: B) -> Self {
         let folder = tempfile::tempdir().unwrap();
         let mine = std::os::unix::fs::PermissionsExt::from_mode(0o700);
         std::fs::set_permissions(folder.path(), mine).unwrap();
@@ -277,6 +278,30 @@ async fn a_question_does_not_keep_the_daemon_from_its_end() {
     let answer = asked.answer().await.unwrap();
     assert_eq!(answer, Err(Refused::NotDone(NotDone::Stopping)));
     stopping.await.unwrap();
+}
+
+/// The real backend, with no history to ask. It is not called damaged, so nobody is asked what
+/// is to become of it.
+#[tokio::test]
+async fn a_history_that_cannot_be_asked_now_is_not_called_damaged() {
+    const NOW: NoHistory = NoHistory::Unavailable;
+    let running = Running::start(HistoryBackend::default()).await;
+    let mut peer = running.peer().await;
+    let revision = peer.call::<HistoryRevision>(&()).await.unwrap();
+    assert_eq!(revision, Err(Refused::Said(NOW)));
+    let page = QueryParams::default();
+    let page = peer.call::<HistoryQuery>(&page).await.unwrap();
+    assert_eq!(page, Err(Refused::Said(NoPage::History(NOW))));
+    let entry = EntryParams {
+        entry_id: "made up".into(),
+        revision: None,
+    };
+    let details = peer.call::<Details>(&entry).await.unwrap().map(drop);
+    assert_eq!(details, Err(Refused::Said(NoEntry::History(NOW))));
+    let mut states = peer.watch::<HistoryChanged>(&()).await.unwrap();
+    let state = states.state().await.unwrap();
+    assert_eq!(state, HistoryState::Unreadable(NOW));
+    running.stop().await;
 }
 
 /// Whoever types asks with every letter. The older question is refused in a word.

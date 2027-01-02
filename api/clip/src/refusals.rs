@@ -22,7 +22,9 @@ pub enum NoPage {
     /// The history has changed since the page before, or that was too long ago, or the cursor
     /// is for another question. Begin again with the first page.
     CursorOver,
-    /// The caller has asked for another text meanwhile, so nobody waits for this answer.
+    /// The caller has asked for another text meanwhile, so nobody waits for this answer. Of
+    /// two that are sent in the same moment it may be the newer one: ask again if this is still
+    /// the text that is wanted.
     Superseded,
 }
 

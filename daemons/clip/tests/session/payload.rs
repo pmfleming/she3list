@@ -1,26 +1,35 @@
 //! The largest messages, against the limits that the api promises for them, and a reader that
 //! does not take its answers.
+use std::fmt::Debug;
+
 use anyhow::{Result, ensure};
 use clip_api::{
-    MAX_CONTENT_BYTES, MAX_FILES, MAX_QUERY_LIMIT, MAX_TEXT_BYTES, MOST_PAGE_BYTES,
+    ClipDaemon, MAX_CONTENT_BYTES, MAX_FILES, MAX_QUERY_LIMIT, MAX_TEXT_BYTES, MOST_PAGE_BYTES,
     clipboard::{
-        CaptureChanged, Details, EditBegin, EditCommit, HistoryChanged, HistoryQuery,
+        Action, CaptureChanged, Details, EditBegin, EditCommit, HistoryChanged, HistoryQuery,
         HistoryRevision, Interactive, OperationStatus, Publish, SetPaused, UpdateSettings,
     },
-    model::{CaptureState, EntryDetails, EntryKind, OperationStatus as Status},
+    model::{
+        CaptureState, EntryDetails, EntryKind, EntrySummary, HistoryState,
+        OperationStatus as Status,
+    },
     params::{
-        EditCommitParams, EntryParams, InteractiveScreenshot, OperationParams, PauseParams,
-        PublishParams, QueryParams, ScreenshotMode, SettingsUpdate,
+        ActionParams, EditCommitParams, EntryAction, EntryParams, InteractiveScreenshot,
+        OperationParams, PauseParams, PublishParams, QueryParams, ScreenshotMode, SettingsUpdate,
     },
     refusals::{NoOperation, NotPublished},
 };
 use shelllist_daemon_core::{
-    api::Call as _,
+    api::{Call as _, WatchOf},
     socket::{Event, Refused, Secret},
 };
 use tokio::time::{Duration, sleep, timeout};
 
-use crate::support::{Peer, Session, Slow, copied, history, no, peer::PATIENCE, until};
+use crate::support::{
+    Peer, Session, Slow, copied, history, no,
+    peer::{PATIENCE, Watching},
+    until,
+};
 
 /// The whole content of the clipboard, and not a byte more.
 const MOST: usize = MAX_CONTENT_BYTES;
@@ -189,45 +198,38 @@ async fn the_largest_page_fits() -> Result<()> {
 
 /// Somebody who reads too slowly is told how much they have missed, and then how it is.
 /// Everybody else hears each change meanwhile.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_slow_reader_misses_events_and_then_has_the_whole_state() -> Result<()> {
+async fn a_slow_reader_misses<W: WatchOf<ClipDaemon, Part = ()>>(
+    mut change: impl AsyncFnMut(&mut Peer, &mut Watching<W>, &EntrySummary, usize) -> Result<W::State>,
+) -> Result<()>
+where
+    W::State: Debug + PartialEq,
+    W::Refused: Debug + PartialEq,
+{
     let (mut session, mut healthy) = Session::recording().await?;
     let text = "🦀".repeat(MAX_TEXT_BYTES / 4).leak();
     let entry = copied(&session, &mut healthy, "text/plain", text.as_bytes()).await?;
     let (reader, mut slow) = Slow::peer(&session).await?;
-    let mut theirs = slow.watch::<CaptureChanged>(&()).await?;
+    let mut theirs = slow.watch::<W>(&()).await?;
     theirs.state().await?;
-    let mut ours = healthy.watch::<CaptureChanged>(&()).await?;
-    ours.state().await?;
+    let mut ours = healthy.watch::<W>(&()).await?;
+    let mut now = ours.state().await?;
     reader.reads_only(0);
     // More than lies between the two, and than they read before the end.
     let params = EntryParams {
-        entry_id: entry.id,
+        entry_id: entry.id.clone(),
         revision: None,
     };
     let mut asked = Vec::new();
     for _ in 0..8 {
         asked.push(slow.ask::<Details>(&params).await?);
     }
-    for (change, private_mode) in [true, false].repeat(12).into_iter().enumerate() {
+    for count in 0..25 {
         // An answer now and then, or the daemon would take them for somebody who hangs.
-        if change % 4 == 3 {
+        if count % 4 == 3 {
             reader.reads_only(MAX_TEXT_BYTES as u64);
         }
-        let wanted = PauseParams {
-            paused: true,
-            private_mode,
-        };
-        healthy.call::<SetPaused>(&wanted).await?.map_err(no)?;
-        let is = |it: &CaptureState| it.verified && it.private_mode == private_mode;
-        ours.until(|it| it.paused == Some(true) && is(it)).await?;
+        now = change(&mut healthy, &mut ours, &entry, count).await?;
     }
-    let last = PauseParams {
-        paused: true,
-        private_mode: true,
-    };
-    healthy.call::<SetPaused>(&last).await?.map_err(no)?;
-    let now = ours.until(|it| it.private_mode && it.verified).await?;
     reader.reads_everything();
     for mut asked in asked {
         asked.answer().await?.map_err(no)?;
@@ -240,6 +242,41 @@ async fn a_slow_reader_misses_events_and_then_has_the_whole_state() -> Result<()
     }
     assert_eq!(theirs.next().await?, Ok(Event::State(now)));
     session.shutdown().await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_slow_reader_misses_events_and_then_has_the_whole_state() -> Result<()> {
+    a_slow_reader_misses::<CaptureChanged>(async |healthy, ours, _, count| {
+        let private_mode = count % 2 == 0;
+        let wanted = PauseParams {
+            paused: true,
+            private_mode,
+        };
+        healthy.call::<SetPaused>(&wanted).await?.map_err(no)?;
+        let is = |it: &CaptureState| it.verified && it.private_mode == private_mode;
+        ours.until(|it| it.paused == Some(true) && is(it)).await
+    })
+    .await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_slow_reader_misses_changes_of_the_history_and_then_has_the_last() -> Result<()> {
+    let mut revision = None;
+    a_slow_reader_misses::<HistoryChanged>(async |healthy, ours, entry, count| {
+        let action = [EntryAction::Favorite, EntryAction::Unfavorite][count % 2];
+        let seen = revision.unwrap_or(entry.revision);
+        let favorite = ActionParams::of(&entry.id, seen, action);
+        healthy.call::<Action>(&favorite).await?.map_err(no)?;
+        let newer =
+            |it: &HistoryState| matches!(it, HistoryState::Readable(it) if it.revision > seen);
+        let now = ours.until(newer).await?;
+        if let HistoryState::Readable(now) = &now {
+            // That of the history is that of its newest change.
+            revision = Some(now.revision);
+        }
+        Ok(now)
+    })
+    .await
 }
 
 /// A shell that hangs keeps nobody waiting, and what it has begun ends with it.

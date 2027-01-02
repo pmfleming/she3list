@@ -14,12 +14,12 @@ use anyhow::{Result, bail, ensure};
 use clip_api::{
     ClipDaemon, WIPE,
     clipboard::{
-        GetSettings, HistoryChanged, HistoryQuery, HistoryRevision, HistorySearch, SetPaused,
-        UpdateSettings, WipeCommit, WipePrepare,
+        Details, GetSettings, HistoryChanged, HistoryQuery, HistoryRevision, HistorySearch,
+        SetPaused, UpdateSettings, WipeCommit, WipePrepare,
     },
     model::HistoryState,
-    params::{PauseParams, QueryParams, SearchParams, SettingsUpdate, WipeParams},
-    refusals::{NoHistory, NoPage, NotSwitched, NotUpdated, NotWiped},
+    params::{EntryParams, PauseParams, QueryParams, SearchParams, SettingsUpdate, WipeParams},
+    refusals::{NoEntry, NoHistory, NoPage, NotSwitched, NotUpdated, NotWiped},
 };
 use clip_daemon::{
     Config,
@@ -164,6 +164,12 @@ async fn without_a_history(peer: &mut Peer, config: &Config) -> Result<()> {
     assert_eq!(page, no_page);
     let page = peer.call::<HistorySearch>(&SearchParams::default()).await?;
     assert_eq!(page, Err(Refused::Said(NoPage::History(DAMAGED))));
+    let entry = EntryParams {
+        entry_id: "made up".into(),
+        revision: None,
+    };
+    let details = peer.call::<Details>(&entry).await?.map(drop);
+    assert_eq!(details, Err(Refused::Said(NoEntry::History(DAMAGED))));
     let revision = peer.call::<HistoryRevision>(&()).await?;
     assert_eq!(revision, Err(Refused::Said(DAMAGED)));
     let mut states = peer.watch::<HistoryChanged>(&()).await?;

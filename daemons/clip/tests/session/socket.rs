@@ -6,17 +6,19 @@ use clip_api::{
     ClipDaemon, LEFT_AFTER_DELETING, WIPE,
     clipboard::{
         Action, CancelOperation, CaptureChanged, Details, EditBegin, EditCancel, EditCommit,
-        HistoryChanged, Interactive, Operation, OperationStatus, SessionBegin, SessionHidden,
-        SessionWait, SetPaused, WipeCommit, WipePrepare,
+        HistoryChanged, HistoryQuery, HistoryRevision, Interactive, Operation, OperationStatus,
+        SessionBegin, SessionEnd, SessionHidden, SessionWait, SetPaused, Thumbnail, WipeCommit,
+        WipePrepare,
     },
     model::{EntrySummary, HistoryState, OperationStatus as Status, SessionState},
     params::{
         ActionParams, EditCancelParams, EditCommitParams, EntryAction, EntryParams,
-        InteractiveScreenshot, OperationParams, PauseParams, ScreenshotMode, SessionParams,
-        WipeParams,
+        InteractiveScreenshot, OperationParams, PauseParams, QueryParams, ScreenshotMode,
+        SessionParams, ThumbnailParams, WipeParams,
     },
-    refusals::{NoOperation, NoSession, NotActed, NotCancelled, NotSaved},
+    refusals::{NoOperation, NoPage, NoSession, NotActed, NotCancelled, NotSaved},
 };
+use clip_daemon::history_store::{HistoryStore, StorePolicy};
 use shelllist_daemon_core::{
     BlockingCaller, CannotConnect,
     api::{Call as _, Daemon as _},
@@ -28,6 +30,56 @@ use shelllist_daemon_core::{
 use tokio::time::{Duration, Instant, sleep, timeout};
 
 use crate::support::{Peer, Session, copied, history, no, peer, png, until};
+
+/// Whoever types asks with every letter, and nobody waits for the older answers.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_newer_question_ends_the_older_ones_in_a_real_history() -> Result<()> {
+    const ASKED: &str = "0123456789cfghijklnqstvxyz";
+    let mut session = Session::start_with(|root, _| {
+        let database = root.join("data/clip-daemon/history/history.db");
+        let store = HistoryStore::open(&database).unwrap();
+        let policy = StorePolicy {
+            admission: true,
+            ..StorePolicy::default()
+        };
+        store.apply_policy(policy).unwrap();
+        // Only the oldest one has what is asked for, so each question goes through them all.
+        for entry in 0..20 {
+            let start = if entry == 0 { ASKED } else { "made up" };
+            let text = format!("{start} {} {}", "b".repeat(entry), "word ".repeat(400_000));
+            store.insert("text/plain", text.as_bytes()).unwrap();
+        }
+        store.shutdown().unwrap();
+    })
+    .await?;
+    let mut peer = session.peer().await?;
+    // With little to do the older one is answered first, and with much to do the daemon may
+    // begin with the newer one. Neither says anything wrong, and neither happens each time.
+    let mut begun = 0..ASKED.len() - 2;
+    until("a newer question ends an older one", async || {
+        let typed = begun.next().context("no older one was ended")?;
+        let ask = |length| QueryParams {
+            query: ASKED[typed..typed + length].into(),
+            ..QueryParams::default()
+        };
+        let mut older = peer.ask::<HistoryQuery>(&ask(2)).await?;
+        sleep(Duration::from_millis(2)).await;
+        let mut newer = peer.ask::<HistoryQuery>(&ask(3)).await?;
+        let answers = (older.answer().await?, newer.answer().await?);
+        let superseded = |it: &_| matches!(it, Err(Refused::Said(NoPage::Superseded)));
+        let ended = (superseded(&answers.0), superseded(&answers.1));
+        assert_ne!(ended, (true, true));
+        for found in [answers.0, answers.1]
+            .into_iter()
+            .filter(|it| !superseded(it))
+        {
+            assert_eq!(found.map_err(no)?.total, 1);
+        }
+        Ok((ended == (true, false)).then_some(()))
+    })
+    .await?;
+    session.shutdown().await
+}
 
 const REGION: InteractiveScreenshot = InteractiveScreenshot {
     mode: ScreenshotMode::Region,
@@ -235,6 +287,51 @@ async fn whoever_watches_hears_that_the_daemon_goes() -> Result<()> {
     session.ended().await
 }
 
+/// Hyprland has much to do. The person still pastes where they were.
+#[tokio::test]
+async fn a_compositor_that_takes_its_time_still_names_the_window() -> Result<()> {
+    let mut session = Session::start().await?;
+    std::fs::write(session.root.path().join("hyprland-is-slow"), "")?;
+    let mut peer = session.peer().await?;
+    let window = peer.call::<SessionBegin>(&()).await?.map_err(no)?;
+    assert!(window.target_available);
+    session.shutdown().await
+}
+
+/// What another window has begun can neither be waited for nor ended.
+#[tokio::test]
+async fn a_paste_session_is_for_its_own_connection_alone() -> Result<()> {
+    let (mut session, mut peer) = Session::recording().await?;
+    let entry = copied(&session, &mut peer, "text/plain", b"made-up text").await?;
+    let mut other = session.peer().await?;
+    let window = peer.call::<SessionBegin>(&()).await?.map_err(no)?;
+    let paste = ActionParams {
+        session_id: Some(window.id.clone()),
+        ..ActionParams::of(&entry.id, entry.revision, EntryAction::Paste)
+    };
+    peer.call::<Action>(&paste).await?.map_err(no)?;
+    let window = SessionParams {
+        session_id: window.id,
+    };
+    let not_known = || Err(Refused::Said(NoSession::NotKnown));
+    // It is told nothing of it, and it goes on.
+    let ended = other.call::<SessionEnd>(&window).await?.map_err(no)?;
+    assert_eq!(
+        (ended.target_available, ended.state),
+        (false, SessionState::Ended)
+    );
+    let hidden = other.call::<SessionHidden>(&window).await?.map(drop);
+    assert_eq!(hidden, not_known());
+    peer.call::<SessionHidden>(&window).await?.map_err(no)?;
+    let waited = other.call::<SessionWait>(&window).await?.map(drop);
+    assert_eq!(waited, not_known());
+    other.call::<SessionEnd>(&window).await?.map_err(no)?;
+    let waited = peer.call::<SessionWait>(&window).await?.map_err(no)?;
+    assert_eq!(waited.state, SessionState::Finished);
+    assert_eq!(session.effects(), ["paste"]);
+    session.shutdown().await
+}
+
 /// An answer that is under way when the daemon is told to stop still comes.
 #[tokio::test]
 async fn no_answer_is_lost_when_the_daemon_goes() -> Result<()> {
@@ -331,8 +428,20 @@ async fn ends_in_time(paused: bool) -> Result<()> {
         Ok((now != before).then_some(()))
     })
     .await?;
+    // A picture waits for its turn, and nobody needs it any more.
+    let picture = ThumbnailParams {
+        entry_id: target.entry_id.clone(),
+        revision: None,
+        edge: None,
+    };
+    let mut drawing = peer.ask::<Thumbnail>(&picture).await?;
     let told = Instant::now();
     session.terminate()?;
+    let drawn = drawing.answer().await?.map(drop);
+    assert_eq!(drawn, Err(Refused::NotDone(NotDone::Stopping)));
+    // Whoever asks now is turned away at once.
+    let refused = peer.call::<HistoryRevision>(&()).await?.map(drop);
+    assert_eq!(refused, Err(Refused::NotDone(NotDone::Stopping)));
     let answer = timeout(ENDS_WITHIN, saving.answer()).await;
     let left = session.left_within(ENDS_WITHIN).await;
     let left = left.with_context(|| format!("it is there after {:?}", told.elapsed()))?;
