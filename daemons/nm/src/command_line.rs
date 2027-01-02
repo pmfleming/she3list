@@ -99,6 +99,9 @@ struct Line {
     patience: Duration,
 }
 
+/// What the stream of a method tells.
+type StateOf<M> = <<M as CallThen>::Then as Watch>::State;
+
 impl Line {
     fn run(&mut self, command: Command) -> Result<()> {
         match command {
@@ -365,8 +368,8 @@ impl Line {
         &mut self,
         params: M::Params,
         here: impl FnOnce(&Application<'_>, M::Params) -> Result<T>,
-        mut end: impl FnMut(<M::Then as Watch>::State) -> Option<std::result::Result<T, String>>,
-        kept: Option<fn(ConnectProgress) -> <M::Then as Watch>::State>,
+        mut end: impl FnMut(StateOf<M>) -> Option<std::result::Result<T, String>>,
+        kept: Option<fn(ConnectProgress) -> StateOf<M>>,
     ) -> Result<T>
     where
         M: CallTo<NmDaemon, Result = Started, Refused: Why> + CallThen<Then: Watch<Refused: Why>>,
