@@ -176,6 +176,9 @@ pkgs.testers.runNixOSTest {
         # Without a file there is room for what is known of it as soon as some have gone.
         through = "The cleanup went through, but only" in said
         assert through or (way == "files" and said.endswith("None\n")), said
+        # And then the run is in the history. It is not when the state says so.
+        assert through or "History not saved" not in said, said
+        assert "only its record and" not in said or "History not saved" in said, said
         assert files(cache) == 0
         assert machine.succeed(f"ls {state}/removals") == ""
         assert given_up() > before, "it had room without that"
