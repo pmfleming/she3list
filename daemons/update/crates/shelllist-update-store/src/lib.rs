@@ -24,6 +24,9 @@ pub struct Store {
     mode: u32,
 }
 
+const ATTEMPTS: u32 = 5;
+const BETWEEN: Duration = Duration::from_millis(30);
+
 fn regular(path: &Path, write: bool, create: bool, owner: u32, mode: u32) -> Result<File> {
     // Linux O_NOFOLLOW/O_NONBLOCK: reject links and avoid waiting on special files.
     let file = OpenOptions::new()
@@ -119,6 +122,9 @@ impl Store {
         }
     }
 
+    /// Opens it. While another process opens it for the first time or closes it last, the files
+    /// beside it come and go, and it can look as if it were another database or none. So a
+    /// failure counts only when it is still there a moment later.
     pub fn open(path: &Path, write: bool, public: bool) -> Result<Self> {
         let mode = if public { 0o644 } else { 0o600 };
         let owner = trusted_directory(path, write)?;
@@ -129,6 +135,21 @@ impl Store {
         } else {
             None
         };
+        let mut attempts = 1;
+        let store = loop {
+            match Self::connect(path, write, mode, owner) {
+                Err(_) if attempts < ATTEMPTS => attempts += 1,
+                store => break store?,
+            }
+            std::thread::sleep(BETWEEN);
+        };
+        Ok(Self {
+            _lock: lock,
+            ..store
+        })
+    }
+
+    fn connect(path: &Path, write: bool, mode: u32, owner: u32) -> Result<Self> {
         check_sidecars(path, write, owner, mode)?;
         let file = regular(path, write, write, owner, mode)?;
         let database = block_on(
@@ -148,7 +169,7 @@ impl Store {
             connection: database.connect()?,
             _database: database,
             _file: file,
-            _lock: lock,
+            _lock: None,
             path: path.into(),
             mode,
         };

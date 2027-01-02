@@ -237,3 +237,19 @@ fn turso_coordination_sidecar_is_private_and_rejects_substitution() {
     assert!(Store::open(&path, true, false).is_err());
     assert_eq!(fs::metadata(saved).unwrap().mode() & 0o777, 0o600);
 }
+
+/// What another process leaves half done for a moment is not a broken database.
+#[test]
+fn an_opening_that_fails_for_a_moment_is_tried_again() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join(FILE_NAME);
+    let alone = root.path().join(format!("{FILE_NAME}-wal"));
+    std::fs::write(&alone, b"").unwrap();
+    assert!(Store::open(&path, true, false).is_err(), "it stays so");
+    let other = std::thread::spawn(move || {
+        std::thread::sleep(super::BETWEEN + super::BETWEEN / 2);
+        std::fs::remove_file(alone).unwrap();
+    });
+    Store::open(&path, true, false).unwrap();
+    other.join().unwrap();
+}
