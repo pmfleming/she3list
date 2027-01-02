@@ -94,11 +94,11 @@ fn the_word_of_one_bluez_does_not_count_for_another() {
 /// As the daemon does it, and only this, until the end of `story`.
 async fn looks_after_keys(backend: &BluezBackend, story: impl Future<Output = ()>) {
     let session = bus().build().await.unwrap();
-    let watches = monitor::begin(backend).await.unwrap();
+    let hearing = monitor::begin(backend).await.unwrap();
     tokio::select! {
         () = backend.keyring.watch(session) => {}
         () = super::run(backend) => {}
-        ended = monitor::run(backend, watches) => panic!("{ended:?}"),
+        ended = monitor::run(backend, hearing) => panic!("{ended:?}"),
         () = story => {}
     }
 }

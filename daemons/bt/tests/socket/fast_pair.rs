@@ -24,12 +24,12 @@ use super::{
 /// The base point of the curve: a public key that is right, and nobody's.
 pub const PUBLIC_KEY: &str = "6b17d1f2e12c4247f8bce6e563a440f277037d812deb33a0f4a13945d898c296\
                               4fe342e2fe1a7f9b8ee7eb4a7c0f9e162bce33576b315ececbb6406837bf51f5";
-const SCHEMA: (&str, &str) = (
+pub const SCHEMA: (&str, &str) = (
     "xdg:schema",
     "org.laufan.BluetoothDaemon.FastPairAccountKey",
 );
 
-async fn ends(caller: &mut Caller, key: &str, operation: DeviceOperation) -> Operation {
+pub async fn ends(caller: &mut Caller, key: &str, operation: DeviceOperation) -> Operation {
     let params = DeviceOperationParams {
         key: key.into(),
         operation,
@@ -224,13 +224,13 @@ async fn a_key_that_is_in_the_way_has_its_word() {
     }
 }
 
-fn is_there(it: &Snapshot, key: &str) -> bool {
+pub fn is_there(it: &Snapshot, key: &str) -> bool {
     let mut devices = it.devices.iter();
     devices.any(|it| it.key == key && it.state.paired)
 }
 
 /// BlueZ does not have it any more, and the daemon says what it still has of it.
-fn is_left_over(it: &Snapshot, key: &str) -> bool {
+pub fn is_left_over(it: &Snapshot, key: &str) -> bool {
     it.left_over.iter().any(|it| it.key == key)
 }
 
@@ -400,14 +400,14 @@ async fn a_key_from_before_is_found_in_the_keyring() {
 
 impl Story {
     /// Somebody removes the device with another program.
-    async fn another_hand_removes(&self, adapter: &str, last: &str) {
+    pub async fn another_hand_removes(&self, adapter: &str, last: &str) {
         let server = self.bluez.object_server();
         let path = bluez::device(adapter, last);
         // The path can stay for something else that is there.
         server.remove::<bluez::Device, _>(path).await.unwrap();
     }
 
-    fn knows_on_the_disk(&self, text: &str) -> bool {
+    pub fn knows_on_the_disk(&self, text: &str) -> bool {
         let known = self.home.join("state/known-devices.json");
         std::fs::read_to_string(known)
             .unwrap_or_default()
@@ -623,7 +623,7 @@ async fn an_adapter_that_is_pulled_out_takes_no_key_along() {
 }
 
 impl Story {
-    async fn has_a_policy(&mut self, device: &str) {
+    pub async fn has_a_policy(&mut self, device: &str) {
         let policy = DevicePolicyUpdate {
             key: device.into(),
             changes: DevicePolicyChange {
@@ -635,7 +635,7 @@ impl Story {
         assert!(self.keeps_a_policy_of(device));
     }
 
-    fn keeps_a_policy_of(&self, device: &str) -> bool {
+    pub fn keeps_a_policy_of(&self, device: &str) -> bool {
         let policies = self.home.join("state/known-device-policies.json");
         let policies = std::fs::read_to_string(policies).unwrap_or_default();
         policies.contains(device)
@@ -737,7 +737,7 @@ async fn a_list_that_is_lost_deletes_nothing() {
 }
 
 /// Longer than the daemon takes to be sure that a device is gone.
-const LONG: Duration = Duration::from_secs(8);
+pub const LONG: Duration = Duration::from_secs(8);
 
 /// It is not in the list of BlueZ once, and then it is again. Nobody has removed it.
 #[tokio::test]

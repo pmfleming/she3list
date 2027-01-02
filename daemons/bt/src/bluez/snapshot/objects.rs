@@ -16,9 +16,9 @@ use crate::{bluez::of_the_bus, log::peer};
 
 const SERVICE: &str = "org.bluez";
 const PATH_PREFIX: &str = "/org/bluez/";
-const ADAPTER_INTERFACE: &str = "org.bluez.Adapter1";
-const DEVICE_INTERFACE: &str = "org.bluez.Device1";
-const BATTERY_INTERFACE: &str = "org.bluez.Battery1";
+pub(in crate::bluez) const ADAPTER_INTERFACE: &str = "org.bluez.Adapter1";
+pub(in crate::bluez) const DEVICE_INTERFACE: &str = "org.bluez.Device1";
+pub(in crate::bluez) const BATTERY_INTERFACE: &str = "org.bluez.Battery1";
 
 /// Reads every BlueZ object, interface and property in one round trip.
 pub(in crate::bluez) async fn fetch(connection: &zbus::Connection) -> Result<ManagedObjects> {
@@ -172,6 +172,9 @@ pub(in crate::bluez) fn all_devices(
         if let (Some(name), Some(values)) = (adapter_name(path), interfaces.get(ADAPTER_INTERFACE))
         {
             let address: String = Properties(values).required("Address")?;
+            // As the daemon writes it down.
+            let address = address.parse::<Address>().context("parse Address")?;
+            let address = address.to_string();
             names.insert(name, address.clone());
             all.insert(address, HashSet::new());
         }
@@ -187,12 +190,12 @@ pub(in crate::bluez) fn all_devices(
     Ok(all)
 }
 
-fn adapter_name(path: &str) -> Option<&str> {
+pub(in crate::bluez) fn adapter_name(path: &str) -> Option<&str> {
     path.strip_prefix(PATH_PREFIX)
         .filter(|name| !name.is_empty() && !name.contains('/'))
 }
 
-fn device_path(path: &str) -> Option<(&str, Address)> {
+pub(in crate::bluez) fn device_path(path: &str) -> Option<(&str, Address)> {
     let (adapter, device) = path.strip_prefix(PATH_PREFIX)?.split_once('/')?;
     let address = device.strip_prefix("dev_")?;
     if adapter.is_empty() || address.contains('/') {

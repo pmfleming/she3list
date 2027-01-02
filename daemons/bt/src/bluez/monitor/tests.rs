@@ -1,137 +1,24 @@
-use std::{collections::HashMap, time::Duration};
+use std::time::Duration;
 
-use bluer::{Address, DeviceEvent, DeviceProperty};
-use futures::{StreamExt, stream};
 use tokio::time::Instant;
 
 use super::{
-    ADVERTISEMENT_REFRESH_INTERVAL, AdvertisementRefresh, DeviceFollowUp, Event, Watches,
-    device_follow_up, device_key, ended_device, is_advertisement_change,
+    ADVERTISEMENT_REFRESH_INTERVAL, AdvertisementRefresh, Change, Event, is_advertisement_change,
 };
-
-fn address() -> Address {
-    "AA:BB:CC:DD:EE:01".parse().unwrap()
-}
-
-#[test]
-fn only_per_device_subscriptions_recover_without_restarting_the_monitor() {
-    let key = device_key("hci0", address());
-    assert_eq!(key, "hci0/AA:BB:CC:DD:EE:01");
-    assert_eq!(ended_device(&key), Some(("hci0", address())));
-    for fatal in ["session", "disconnects", "hci0", "hci0/not-an-address"] {
-        assert_eq!(ended_device(fatal), None, "{fatal}");
-    }
-}
-
-#[test]
-fn a_device_that_only_lost_an_interface_keeps_its_watch_and_history() {
-    // Battery1 removed at disconnect: the device is still exported.
-    assert_eq!(
-        device_follow_up(Some(false)),
-        DeviceFollowUp {
-            watch: true,
-            forget_history: false,
-            disconnected: true,
-        }
-    );
-    // An unrelated interface went away while the link stayed up.
-    assert_eq!(
-        device_follow_up(Some(true)),
-        DeviceFollowUp {
-            watch: true,
-            forget_history: false,
-            disconnected: false,
-        }
-    );
-    // Device1 itself is gone.
-    assert_eq!(
-        device_follow_up(None),
-        DeviceFollowUp {
-            watch: false,
-            forget_history: true,
-            disconnected: true,
-        }
-    );
-}
-
-#[tokio::test]
-async fn an_ended_stream_reports_its_key_but_a_removed_watch_stays_silent() {
-    let mut watches = Watches::default();
-    let ended = device_key("hci0", address());
-    watches.insert(ended.clone(), stream::empty().boxed());
-    let Some(Event::Ended(key)) = watches.streams.next().await else {
-        panic!("a finished subscription must report Ended");
-    };
-    assert_eq!(key, ended);
-    // The handle remains until the monitor reconciles the device.
-    assert!(watches.handles.contains_key(&ended));
-
-    watches.remove(&ended);
-    let removed = device_key("hci0", "AA:BB:CC:DD:EE:02".parse().unwrap());
-    watches.insert(removed.clone(), stream::pending().boxed());
-    watches.remove(&removed);
-    assert!(watches.handles.is_empty());
-    assert!(
-        watches.streams.next().await.is_none(),
-        "aborted watches must not report Ended"
-    );
-}
-
-#[tokio::test]
-async fn re_arming_a_key_replaces_the_ended_watch() {
-    let mut watches = Watches::default();
-    let key = device_key("hci0", address());
-    watches.insert(key.clone(), stream::empty().boxed());
-    assert!(matches!(
-        watches.streams.next().await,
-        Some(Event::Ended(_))
-    ));
-    watches.remove(&key);
-    watches.insert(
-        key.clone(),
-        stream::iter([Event::Device(
-            "hci0".into(),
-            address(),
-            DeviceEvent::PropertyChanged(DeviceProperty::Connected(false)),
-        )])
-        .boxed(),
-    );
-    assert!(matches!(
-        watches.streams.next().await,
-        Some(Event::Device(
-            _,
-            _,
-            DeviceEvent::PropertyChanged(DeviceProperty::Connected(false))
-        ))
-    ));
-}
 
 #[test]
 fn advertisement_churn_is_throttled_but_state_changes_are_not() {
-    let device = |property| {
-        Event::Device(
-            "hci0".into(),
-            address(),
-            DeviceEvent::PropertyChanged(property),
-        )
+    let of_device = |change| {
+        let address = "AA:BB:CC:DD:EE:01".parse().unwrap();
+        Event::Device("hci0".into(), address, change)
     };
-    for churn in [
-        DeviceProperty::Rssi(-60),
-        DeviceProperty::TxPower(4),
-        DeviceProperty::ManufacturerData(HashMap::new()),
-        DeviceProperty::ServiceData(HashMap::new()),
-    ] {
-        assert!(is_advertisement_change(&device(churn)));
+    for churn in [Change::Rssi(-60), Change::Advertisement] {
+        assert!(is_advertisement_change(&of_device(churn)));
     }
-    for state in [
-        DeviceProperty::Connected(true),
-        DeviceProperty::Paired(true),
-        DeviceProperty::Alias("Headphones".into()),
-        DeviceProperty::BatteryPercentage(50),
-    ] {
-        assert!(!is_advertisement_change(&device(state)));
+    for state in [Change::Connected(true), Change::Paired(true), Change::Other] {
+        assert!(!is_advertisement_change(&of_device(state)));
     }
-    assert!(!is_advertisement_change(&Event::Ended("hci0".into())));
+    assert!(!is_advertisement_change(&Event::Other));
 }
 
 #[test]

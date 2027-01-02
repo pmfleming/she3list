@@ -42,6 +42,7 @@ mod observations;
 mod operations;
 mod pairings;
 mod recovery;
+mod signals;
 mod snapshot;
 
 /// Backend wrapper that restores BlueZ state after service-owner changes.
@@ -527,7 +528,7 @@ impl BluezBackend {
 
     /// When this returns, nothing that BlueZ says is missed any more.
     pub async fn start_monitoring(self: &Arc<Self>) -> Result<()> {
-        let watches = monitor::begin(self).await?;
+        let hearing = monitor::begin(self).await?;
         tracing::info!("BlueZ event monitor started");
         let backend = Arc::clone(self);
         self.tasks.spawn("bluez-link-rssi", async move {
@@ -539,14 +540,14 @@ impl BluezBackend {
         });
         let backend = Arc::clone(self);
         self.tasks.spawn("bluez-monitor", async move {
-            let mut first = Some(watches);
+            let mut first = Some(hearing);
             loop {
                 let watched = async {
-                    let watches = match first.take() {
-                        Some(watches) => watches,
+                    let hearing = match first.take() {
+                        Some(hearing) => hearing,
                         None => monitor::begin(&backend).await?,
                     };
-                    monitor::run(&backend, watches).await
+                    monitor::run(&backend, hearing).await
                 };
                 if let Err(error) = watched.await {
                     tracing::warn!(error = %error, "BlueZ event monitor is retrying");
