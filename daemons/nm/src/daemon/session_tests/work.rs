@@ -219,6 +219,98 @@ fn a_hotspot_whose_profile_stays_is_not_told_as_stopped() -> Result<()> {
     )
 }
 
+/// The hotspot has ended, and what could not be taken away of it is asked for again as often as
+/// somebody stops it. After that it is forgotten, and a profile that a person saved by then stays.
+#[test]
+fn a_profile_that_was_left_is_taken_away_later() -> Result<()> {
+    session(
+        concat!(
+            module_path!(),
+            "::a_profile_that_was_left_is_taken_away_later"
+        ),
+        with([Outcome::Connected, Outcome::Connected]),
+        async |session| {
+            let mut peer = session.peer().await?;
+            let mut wrong = Vec::new();
+            for is_saved in [false, true] {
+                start_hotspot(&mut peer).await?;
+                (session.state().keeps_profiles, session.state().deleted) = (true, 0);
+                for time in ["first", "second", "third"] {
+                    let told = peer.call::<StopHotspot>(&()).await?;
+                    if told != Err(Refused::Said(Problem::NotAllowed)) {
+                        wrong.push(format!("saved: {is_saved}, {time}: {told:?}"));
+                    }
+                }
+                session.state().keeps_profiles = false;
+                if is_saved {
+                    session.state().persist = None;
+                }
+                for time in ["taken", "forgotten"] {
+                    let told = give::<StopHotspot>(&mut peer, &()).await?.status;
+                    let did = (told, session.state().deleted);
+                    if did != (HotspotStopStatus::Noop, usize::from(!is_saved)) {
+                        wrong.push(format!("saved: {is_saved}, {time}: {did:?}"));
+                    }
+                }
+            }
+            ensure!(wrong.is_empty(), "{wrong:#?}");
+            Ok(())
+        },
+    )
+}
+
+/// It ends while the daemon reads what it is, and what is read next is not there any more. That
+/// is no hotspot, and nothing that the person or the journal has to know.
+#[test]
+fn a_hotspot_that_ends_while_it_is_read_is_none() -> Result<()> {
+    session(
+        concat!(
+            module_path!(),
+            "::a_hotspot_that_ends_while_it_is_read_is_none"
+        ),
+        with([Outcome::Connected]),
+        async |session| {
+            let mut peer = session.peer().await?;
+            start_hotspot(&mut peer).await?;
+            let mut wrong = Vec::new();
+            for what in ["no profile", "the profile", "not allowed", "the connection"] {
+                {
+                    let mut state = session.state();
+                    state.names_no_profile = what == "no profile";
+                    state.profile_is_gone = what == "the profile";
+                    state.hides_profiles = what == "not allowed";
+                }
+                if what == "the connection" {
+                    session.fake.forget_connection().await?;
+                }
+                let status = peer.call::<HotspotStatus>(&()).await?;
+                let stopped = peer.call::<StopHotspot>(&()).await?;
+                let told = (
+                    status.map(|now| now.active),
+                    stopped.map(|stopped| stopped.status),
+                );
+                let refused = Refused::Said(Problem::NotAllowed);
+                // To read it was refused, which says nothing of whether it is there.
+                let right = if what == "not allowed" {
+                    (Err(refused.clone()), Err(refused))
+                } else {
+                    (Ok(false), Ok(HotspotStopStatus::Noop))
+                };
+                if told != right {
+                    wrong.push(format!("{what}: {told:?}"));
+                }
+            }
+            let log = session.log.0.lock().unwrap().clone();
+            let log = String::from_utf8_lossy(&log);
+            if log.contains("no such object or method") {
+                wrong.push("the journal has a warning".into());
+            }
+            ensure!(wrong.is_empty(), "{wrong:#?}");
+            Ok(())
+        },
+    )
+}
+
 /// A hotspot that a person saved ends and stays saved. What is no hotspot goes on, also when the
 /// device was one a moment ago.
 #[test]

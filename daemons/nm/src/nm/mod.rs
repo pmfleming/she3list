@@ -101,6 +101,8 @@ pub(crate) struct Nm {
     wireless_telemetry: Arc<dyn WirelessTelemetry>,
     radio_restore: Mutex<RadioRestoreState>,
     profile_transaction: Mutex<()>,
+    /// The profiles of ended hotspots that NetworkManager did not let go.
+    left_hotspots: Mutex<Vec<OwnedObjectPath>>,
     statistics: statistics::StatisticsRefresh,
     scan_schedule: scan_schedule::ScanScheduler,
 }
@@ -187,6 +189,7 @@ impl Nm {
             wireless_telemetry,
             radio_restore: Mutex::new(RadioRestoreState::default()),
             profile_transaction: Mutex::new(()),
+            left_hotspots: Mutex::new(Vec::new()),
             statistics: statistics::StatisticsRefresh::default(),
             scan_schedule: scan_schedule::ScanScheduler::default(),
         })
@@ -295,6 +298,12 @@ impl Nm {
 
     pub(super) fn begin_profile_transaction(&self) -> MutexGuard<'_, ()> {
         recover_lock(&self.profile_transaction)
+    }
+
+    /// A path is not used again as long as this NetworkManager runs, and its successor has none
+    /// of them.
+    pub(super) fn left_hotspots(&self) -> MutexGuard<'_, Vec<OwnedObjectPath>> {
+        recover_lock(&self.left_hotspots)
     }
 
     pub(super) fn radio_restore_state(&self) -> MutexGuard<'_, RadioRestoreState> {
