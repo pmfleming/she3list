@@ -21,7 +21,7 @@ Only the GeoClue files carry a notice of their own; the Hypridle, Satty and Netw
 
 | Files | From | Licence |
 |---|---|---|
-| `daemons/bt/vendor/dbus-tokio` | The crate `dbus-tokio` after 0.7.6, unreleased, © 2014-2018 David Henningsson and others: [the code of its commit `dabb7e06` of 21 December 2026](daemons/bt/vendor/README.md), "dbus-tokio: Wake up the resource when the socket becomes writable (#544)", unchanged | Apache-2.0 or MIT, both beside it |
+| `daemons/bt/vendor/dbus-tokio` | The crate `dbus-tokio` after 0.7.6, unreleased, © 2014-2018 David Henningsson and others: [the code of its commit `dabb7e06` of 21 December 2026](daemons/bt/vendor/README.md), "dbus-tokio: Wake up the resource when the socket becomes writable (#544)", unchanged. A release above 0.7.6 with this commit in it ends the carrying, and an ordinary update of the dependencies will not show it | Apache-2.0 or MIT, both beside it |
 | `daemons/bar/protocols/ext-idle-notify-v1.xml` | Wayland protocol, © 2015 Martin Gräßlin, © 2022 Simon Ser | MIT, in the file |
 | `daemons/bar/protocols/hyprland-lock-notify-v1.xml` | Hyprland protocol, © 2025 Maximilian Seidler | BSD-3-Clause, in the file |
 | `ui/platform/protocols/hyprland-focus-grab-v1.xml` | Hyprland protocol, © 2024 outfoxxed | BSD-3-Clause, in the file |

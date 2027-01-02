@@ -37,4 +37,6 @@ The root `Cargo.toml` puts it in place of the published one, for the whole works
 packages need the folder too: `framework/nix/workspace-source.nix` and
 `lenses/tv/toolchain/nix/tv.nix` name it, and so does the daemon's `default.nix`.
 
-It goes, with these lines, when a release after 0.7.6 has that commit.
+It goes, with these lines, when a release after 0.7.6 has that commit. Nothing tells when that is:
+the published one is not asked for any more, so an ordinary update of the dependencies does not
+show it. Whoever updates them looks at <https://crates.io/crates/dbus-tokio> as well.
