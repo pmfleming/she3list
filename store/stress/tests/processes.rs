@@ -301,7 +301,8 @@ fn stress(arguments: &[&str]) {
     judged("run", arguments);
 }
 
-fn judged(command: &str, arguments: &[&str]) {
+/// Run the stress program, which has to find nothing wrong. What it said.
+fn judged(command: &str, arguments: &[&str]) -> String {
     let root = tempfile::tempdir().unwrap();
     let output = Command::new(PROGRAM)
         .arg(command)
@@ -310,11 +311,12 @@ fn judged(command: &str, arguments: &[&str]) {
         .args(arguments)
         .output()
         .unwrap();
-    let text = String::from_utf8_lossy(&output.stdout);
+    let text = String::from_utf8_lossy(&output.stdout).into_owned();
     assert!(
         output.status.success() && text.contains("RESULT sound"),
         "{text}"
     );
+    text
 }
 
 /// Short versions of the runs described in DECISIONS.md.
@@ -669,15 +671,32 @@ fn processes_with_files_of_their_own_lose_nothing() {
     stress(&arguments);
 }
 
-/// Every second kill comes while a process empties its log, or stores the first change after
-/// that.
+/// Every second kill is aimed at a process that empties its log, or stores the first change
+/// after that. An aimed kill may still miss, so what the killed ones left has to show that each
+/// of the two moments was hit. Most runs hit both several times; a run that did not is made
+/// again with other chances, and has to be sound as well.
 #[test]
 fn processes_killed_while_their_logs_begin_again_lose_nothing() {
-    let mut arguments = vec!["--layer", "store", "--files", "per-namespace"];
-    arguments.extend(["--seconds", "12", "--workers", "4", "--rows", "40"]);
-    arguments.extend(["--kill-every-ms", "200", "--restarts", "mixed"]);
-    arguments.extend(["--aim", "log"]);
-    stress(&arguments);
+    // The note still says that the log is being emptied, and the log has its pages.
+    const EMPTIES: &str = "\"log=emptied, with pages\"";
+    // The note was written before the first change, and no other has followed.
+    const FIRST: &str = "\"log=begun, ";
+    let mut said = String::new();
+    for seed in ["1", "2", "3"] {
+        let mut arguments = vec!["--layer", "store", "--files", "per-namespace"];
+        arguments.extend(["--seconds", "20", "--workers", "3", "--rows", "10"]);
+        arguments.extend(["--kill-every-ms", "150", "--restarts", "mixed"]);
+        arguments.extend(["--aim", "log", "--keep", "100000", "--seed", seed]);
+        let text = judged("run", &arguments);
+        let aimed = text.lines().find(|line| line.starts_with("aimed kills"));
+        said += aimed.expect("the program says what its aimed kills hit");
+        said.push('\n');
+        if said.contains(EMPTIES) && said.contains(FIRST) {
+            println!("{said}");
+            return;
+        }
+    }
+    panic!("no kill hit one of the two moments:\n{said}");
 }
 
 /// One file is damaged, its owner is killed again and again while it restores
