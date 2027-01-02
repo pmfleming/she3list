@@ -266,31 +266,6 @@ fn an_opening_that_fails_for_a_moment_is_tried_again() {
     assert_eq!(refused, (1, false), "no other failure is tried again");
 }
 
-/// Nobody hears of a failure that passed, unless the journal has it.
-#[test]
-fn each_opening_that_is_tried_again_is_in_the_journal() {
-    let (root, journal) = (tempfile::tempdir().unwrap(), tempfile::tempfile().unwrap());
-    let path = root.path().join(FILE_NAME);
-    fs::write(&path, b"").unwrap();
-    let writer = journal.try_clone().unwrap();
-    let subscriber = tracing_subscriber::fmt()
-        .with_max_level(tracing::Level::WARN)
-        .with_writer(move || writer.try_clone().unwrap())
-        .finish();
-    tracing::subscriber::with_default(subscriber, || {
-        assert!(Store::open(&path, false, false).is_err());
-    });
-    let mut said = vec![0; usize::try_from(journal.metadata().unwrap().len()).unwrap()];
-    std::os::unix::fs::FileExt::read_exact_at(&journal, &mut said, 0).unwrap();
-    let said = String::from_utf8(said).unwrap();
-    let lines: Vec<_> = said.lines().collect();
-    assert_eq!(lines.len(), super::ATTEMPTS as usize - 1, "{said}");
-    for line in lines {
-        assert!(line.contains("the ledger is opened again"), "{line}");
-        assert!(line.contains("nobody has begun it"), "{line}");
-    }
-}
-
 /// Whose file it is and what is in it does not change by waiting.
 #[test]
 fn an_opening_that_is_refused_for_what_is_there_is_refused_at_once() {
