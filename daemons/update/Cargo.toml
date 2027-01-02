@@ -44,5 +44,10 @@ path = "tests/support/effects.rs"
 # `--all-targets` (coverage) builds and runs this as `examples/test_effects-HASH`.
 harness = false
 
+# Asks root's units in a virtual machine, see `nix/tests/units.nix`.
+[[example]]
+name = "ask-root"
+path = "tests/units/ask_root.rs"
+
 [lints.rust]
 unsafe_code = "forbid"

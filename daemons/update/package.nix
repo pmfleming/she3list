@@ -132,6 +132,7 @@ let
       fixture=$(find target -type f -path '*/release/examples/test-effects' -print -quit)
       test -n "$fixture"
       cp "$fixture" "$testSupport/bin/update-worker-test-effects"
+      cp "$(dirname "$fixture")/ask-root" "$testSupport/bin/update-worker-ask-root"
       env -i PATH=/missing $out/bin/update-worker check-runtime
       env -i PATH=/missing $out/bin/ai-tools status > /dev/null
     '';

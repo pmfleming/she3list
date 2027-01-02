@@ -19,7 +19,8 @@ checks are separate packaging checks.
 | `tests/cases/worker.rs` | CLI/config trust boundaries, runtime/root guard, family/deployment locks, status failures and lanes |
 | `tests/cases/reader.rs` | What `update-worker read` answers over the connection that it was started with |
 | `tests/cases/update.rs` | One update from the plan to the next start, and building ahead: on a change, once for each plan, and never installed. What begins on which power, and a low battery, with UPower played on a private bus |
-| `tests/cases/services.rs` | Root's three programs as processes: who may ask, and the end when they are told to end |
+| `tests/cases/services.rs` | Root's three programs as processes: who may ask, what the journal says where a choice cannot be read, the end when they are told to end, and the installed programs for who is not root |
+| `nix/tests/units.nix` | The same programs in their units in a virtual machine: the sandbox of each, and what people with other accounts are answered (`nix build .#checks.x86_64-linux.update-units`). `tests/units/ask_root.rs` asks there |
 | `tests/cases/largest.rs` | The largest answers that the bounds of the worker allow, against the limit of each method |
 | `tests/cases/source_graph.rs` | Changed local graphs, stable snapshots, remote-only persistence and live-lock preservation |
 | `src/actions.rs`, `src/policy_service.rs`, `src/status.rs` and the other modules | Who may ask root for what, what the Nix modules declare, the plan, the status and its text |
@@ -61,8 +62,8 @@ no test prunes real workspace caches.
 as `examples/test-effects`; `--all-targets` (including `cargo llvm-cov`) builds it
 only as `test_effects-HASH` in its build directory, which the native tests also accept, so coverage
 needs no extra step. Before a selected `--test native` run on a clean tree, and after each
-change of the worker, build it. The tests refuse one that is older than `src` or
-`tests/support`:
+change of the worker, build it. The tests refuse one that is older than what it was made
+from:
 
 ```sh
 cargo build --locked --example test-effects
