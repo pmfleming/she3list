@@ -470,8 +470,10 @@ async fn large_contents_go_where_the_database_goes() {
                 store.snapshot().await.result.unwrap();
             }
             // It stays through a closing and a check.
+            let openings = || store.health().namespaces[0].openings;
+            let before = openings();
             store.request_check("a look").unwrap();
-            until("it is looked at", || !store.health().open).await;
+            until("it is opened again", || openings() > before).await;
             assert_eq!(large(&ready(&store, "alpha").await), ["digest"]);
 
             fault.into_iter().for_each(|fault| faults.once(fault));
