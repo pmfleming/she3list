@@ -1065,3 +1065,6 @@ fn bluez_result<T>(result: bluer::Result<T>, operation: &str) -> Result<T> {
         }
     })
 }
+
+#[cfg(test)]
+mod tests;
