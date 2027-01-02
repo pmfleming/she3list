@@ -276,12 +276,13 @@ where it was is written down beside it; what cannot be written down is not moved
 is when a person asks for a cleanup, so the daemon keeps room for that in the state directory:
 `reserve`, 8 files of 8 KiB, made at its start. When there is no block or no file left, it
 gives them up, goes on, and makes them again as soon as the cleanup has made room. So a full
-disk is cleaned like any other. Nothing is removed, and the run says why, in two cases: when
-that room was never there, because the disk was full already when the daemon started, or is
-used up and nothing was freed; and when a cache is on another disk than the state, and that
-disk is so full that the folder beside the cache, with what is written down in it, finds no
-room. As soon as somebody frees a little there, both go on.
-Directory and lock inodes survive when required:
+disk is cleaned when a person asks and when the session ends, by the last inventory: a new one
+finds no room. What the daemon would begin by itself it does not begin there, since it cannot
+write down that it does. Nothing is removed, and the run says why, in two cases: when that room
+was never there, because the disk was full already when the daemon started, or is used up and
+nothing was freed; and when a cache is on another disk than the state, and that disk is so full
+that the folder beside the cache, with what is written down in it, finds no room. As soon as
+somebody frees a little there, both go on. Directory and lock inodes survive when required:
 Cargo build outputs keep only the lock files at their root (Cargo's three, or
 rustdoc's `.lock` at a doc root) and lock manifests such as `Cargo.lock`; rustc's
 `incremental/*/s-*.lock` session locks are removed with their sessions. Other
