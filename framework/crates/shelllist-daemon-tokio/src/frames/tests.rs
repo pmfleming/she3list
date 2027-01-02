@@ -393,16 +393,21 @@ impl Door {
     }
 
     async fn caller(&self) -> Peer {
+        self.caller_if_there_is_room().await.unwrap()
+    }
+
+    async fn caller_if_there_is_room(&self) -> Option<Peer> {
         let mut stream = self.stream().await;
-        stream.write_all(&OURS.encode()).await.unwrap();
         let mut theirs = [0; OPENING_BYTES];
-        stream.read_exact(&mut theirs).await.unwrap();
+        // One that is turned away may be closed before it has written.
+        stream.write_all(&OURS.encode()).await.ok()?;
+        stream.read_exact(&mut theirs).await.ok()?;
         OURS.check(&theirs).unwrap();
-        Peer {
+        Some(Peer {
             stream,
             frames: FrameReader::new(),
             unread: Vec::new(),
-        }
+        })
     }
 }
 

@@ -1,5 +1,6 @@
 //! Who comes in.
-use super::*;
+use super::{super::room::Room, *};
+use rustix::process::{Resource, Rlimit, getrlimit, setrlimit};
 
 fn soon() -> FrameLimits {
     FrameLimits {
@@ -98,6 +99,84 @@ async fn there_are_so_many_connections_and_one_that_ends_makes_room() {
         }
         assert!(Instant::now() < end, "no room again");
         sleep(Duration::from_millis(5)).await;
+    }
+}
+
+#[tokio::test]
+async fn the_journal_is_told_once_each_time_there_are_many_connections() {
+    let (logs, _capture) = Logs::start();
+    let limits = FrameLimits {
+        connections: 5,
+        many_connections: 3,
+        ..FrameLimits::default()
+    };
+    let door = Door::open(Service::new(), limits).await;
+    let warnings = || logs.matching(&["WARN", "many connections are open", "open=3"]);
+    let mut callers = vec![door.caller().await, door.caller().await];
+    assert!(warnings().is_empty());
+    callers.push(door.caller().await);
+    assert_eq!(warnings().len(), 1);
+    callers.push(door.caller().await);
+    callers.push(door.caller().await);
+    assert_eq!(warnings().len(), 1, "told above it");
+    assert_eq!(all(&mut door.stream().await).await, b"");
+    // Two stay. The others leave their places a little later.
+    callers.truncate(2);
+    let end = Instant::now() + LONG;
+    while warnings().len() == 1 {
+        assert!(Instant::now() < end, "not told again");
+        drop(door.caller_if_there_is_room().await);
+        sleep(Duration::from_millis(5)).await;
+    }
+    assert_eq!(warnings().len(), 2);
+    assert_eq!(logs.matching(&["many connections are open"]).len(), 2);
+}
+
+#[test]
+fn only_a_rise_to_the_number_is_told() {
+    let (logs, _capture) = Logs::start();
+    let room = Room::new(&FrameLimits {
+        connections: 4,
+        many_connections: 3,
+        ..FrameLimits::default()
+    });
+    let told = || logs.matching(&["many connections are open"]).len();
+    let mut inside: Vec<_> = (0..4).map(|_| room.enter().unwrap()).collect();
+    assert_eq!(told(), 1);
+    assert!(room.enter().is_none());
+    // Down to the number and up again: it was never below.
+    inside.pop();
+    inside.push(room.enter().unwrap());
+    assert_eq!(told(), 1);
+    inside.truncate(2);
+    assert_eq!(told(), 1);
+    inside.push(room.enter().unwrap());
+    assert_eq!(told(), 2);
+}
+
+/// With real connections: each has both of its ends in this process.
+#[tokio::test]
+async fn five_hundred_and_twelve_callers_come_in_and_no_more() {
+    let (logs, _capture) = Logs::start();
+    let files = getrlimit(Resource::Nofile);
+    let enough = Rlimit {
+        current: files.maximum,
+        ..files
+    };
+    setrlimit(Resource::Nofile, enough).unwrap();
+    let door = Door::usual().await;
+    let warnings = || logs.matching(&["many connections are open"]);
+    let mut callers = Vec::new();
+    for count in 1..=512 {
+        callers.push(door.caller().await);
+        assert_eq!(warnings().len(), usize::from(count >= 64), "{count}");
+    }
+    assert!(warnings()[0].contains("open=64"), "{:?}", warnings());
+    assert!(logs.matching(&["turned away"]).is_empty());
+    assert_eq!(all(&mut door.stream().await).await, b"");
+    assert_eq!(logs.matching(&["turned away", "limit=512"]).len(), 1);
+    for caller in [0, 511] {
+        callers[caller].is_heard(1).await;
     }
 }
 

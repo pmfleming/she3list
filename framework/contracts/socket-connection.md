@@ -16,6 +16,7 @@ Of the listener. The tests are in `src/frames/` of `shelllist-daemon-tokio`.
 | Id | Promise | Held today by |
 |---|---|---|
 | `socket.listener.same_user` | Nothing is read from a caller of another user, and nothing is sent to it. | `another_user_is_turned_away_before_anything_is_said` |
+| `socket.listener.room` | A caller is turned away for the number of connections only while 512 are open. The journal has a warning once each time their number rises to 64. | `five_hundred_and_twelve_callers_come_in_and_no_more`, `the_journal_is_told_once_each_time_there_are_many_connections`, `only_a_rise_to_the_number_is_told` |
 | `socket.listener.opening` | A caller that has not sent a right opening within the time for it is closed, and no method is called for it. | `a_caller_that_speaks_lines_of_json_is_cut_off_at_the_deadline`, `each_mismatch_closes_the_connection_and_the_journal_says_which_it_was` |
 | `socket.listener.number_once` | On one connection no number is used for two requests: one that is not above all earlier ones closes the connection. | `numbers_only_go_up`, `a_number_that_is_not_above_the_earlier_ones_closes_the_connection` |
 | `socket.listener.one_last_frame` | Every number that a caller used has exactly one last frame as long as the connection holds, and no frame of it comes after that, whatever crosses. | `a_number_has_one_last_frame_whoever_comes_first`, `whatever_crosses_every_number_has_one_last_frame` |

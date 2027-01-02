@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Let 512 callers onto the binary socket instead of 16, and warn in the journal each time
+  their number rises to 64 (`FrameLimits::connections`, `FrameLimits::many_connections`).
+
 - Tell systemd after a healthy minute that the next failure counts as the first:
   `Shutdown::wait` sends `RESTART_RESET=1`. The unit needs `NotifyAccess=main`. Programs that
   a daemon starts then inherit `NOTIFY_SOCKET`; take it from those that are not its own.

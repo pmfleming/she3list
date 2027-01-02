@@ -12,9 +12,12 @@
 //!
 //! - **The user id is checked first**, as at the other door, before anything is read or sent.
 //!   Somebody else's connection is closed.
-//! - There may be 16 connections ([`FrameLimits::connections`]). One more is closed without an
-//!   opening. A connection counts from its first moment, so those that never say who they are
-//!   count too, but not for long:
+//! - **Nobody is turned away in real use.** There may be 512 connections
+//!   ([`FrameLimits::connections`]), which leaves half of the usual 1024 file descriptors to
+//!   the daemon. One more is closed without an opening. That so many are open is a fault of a
+//!   program, so the journal has a warning long before: once each time their number rises to 64
+//!   ([`FrameLimits::many_connections`]). A connection counts from its first moment, so those
+//!   that never say who they are count too, but not for long:
 //! - **The opening has 5 seconds** ([`FrameLimits::opening`]), in both directions together. A
 //!   program that speaks lines of JSON sends fewer than 72 bytes and waits. It is cut off then.
 //! - On a mismatch the connection is closed, and nothing after the opening is read. The journal
@@ -119,7 +122,7 @@ use shelllist_daemon_core::{
 };
 use tokio::{
     net::UnixStream,
-    sync::{Semaphore, broadcast, watch},
+    sync::{broadcast, watch},
     task::JoinSet,
 };
 
@@ -129,11 +132,13 @@ mod connection;
 mod outbox;
 mod places;
 mod refusal;
+mod room;
 mod states;
 mod tables;
 
 use places::Places;
 pub use refusal::{refusal, refuse, say};
+use room::Room;
 pub use states::States;
 #[doc(hidden)]
 pub use tables::of_the_macro;
@@ -347,6 +352,8 @@ pub fn new_ticket() -> u64 {
 #[derive(Debug, Clone)]
 pub struct FrameLimits {
     pub connections: usize,
+    /// The journal has a warning each time there are this many again.
+    pub many_connections: usize,
     /// Calls at once, of all callers.
     pub calls: usize,
     /// Of one connection.
@@ -373,7 +380,8 @@ pub struct FrameLimits {
 impl Default for FrameLimits {
     fn default() -> Self {
         Self {
-            connections: 16,
+            connections: 512,
+            many_connections: 64,
             calls: 64,
             watches: 64,
             unsent_events: 16,
@@ -394,6 +402,7 @@ impl FrameLimits {
         ensure!(
             [
                 self.connections,
+                self.many_connections,
                 self.calls,
                 self.watches,
                 self.unsent_events,
@@ -439,7 +448,7 @@ impl FrameListener {
             // Until the end: no other daemon begins before this one has ended.
             file: _file,
         } = self.0;
-        let connections = Arc::new(Semaphore::new(limits.connections));
+        let connections = Room::new(&limits);
         let stopping = watch::channel(false).0;
         let daemon = Arc::new(Daemon {
             service,
@@ -454,11 +463,7 @@ impl FrameListener {
                 tracing::warn!("a caller of another user was turned away");
                 return;
             }
-            let Ok(place) = connections.clone().try_acquire_owned() else {
-                tracing::warn!(
-                    limit = daemon.limits.connections,
-                    "a caller was turned away: too many connections"
-                );
+            let Some(place) = connections.enter() else {
                 return;
             };
             let connection = connection::serve(daemon.clone(), stream, stopping.subscribe());
