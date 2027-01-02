@@ -210,7 +210,8 @@ impl Operations {
             elapsed_ms: crate::deadline::duration_ms(entry.began.elapsed()),
             revision,
             last,
-            cancellation_requested: entry.cancellation.load(Ordering::Acquire),
+            // One that is lost has the same flag, and nobody asked for that.
+            cancellation_requested: entry.cancellation.load(Ordering::Acquire) && !entry.lost,
             timed_out: entry.timed_out,
         }
     }
@@ -241,14 +242,15 @@ impl Operations {
             .collect()
     }
 
-    /// A connect has had its time. That asks it to end, and does not say that it has.
+    /// A connect has had its time. That asks it to end, and does not say that it has. When it
+    /// was asked to end before, or has lost its NetworkManager, that was first and is told.
     pub(super) fn expire(&self, id: &str) -> Option<Cancelled> {
         let mut table = self.table();
         let entry = table.get_mut(id)?;
         if entry.ended.is_some() || entry.told.is_over() {
             return None;
         }
-        entry.timed_out = true;
+        entry.timed_out |= !entry.cancellation.swap(true, Ordering::AcqRel);
         Some(entry.cancel())
     }
 

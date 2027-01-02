@@ -61,8 +61,11 @@ cancellation cannot queue an activation abort. That a terminal state did not arr
 does not replace the retained outcome with a transport error.
 
 A connect whose NetworkManager goes away or begins anew ends with `Lost`, and not with
-`Cancelled`: nobody cancelled it. Whoever ended it first gives it its end, so a connect that
-was cancelled, or ran out of time, before NetworkManager went away stays `Cancelled`. A wrong
+`Cancelled`: nobody cancelled it. A cancellation, the time limit and the loss of NetworkManager
+each ask it to end, and the first of them that the daemon notices gives it its end. So a connect
+that was cancelled, or ran out of time, before NetworkManager went away stays `Cancelled`, and
+`timed_out` is set only when the time limit was the first. While a lost connect lets go,
+`cancellation_requested` and `timed_out` are both false. A wrong
 password that was found by then is remembered, however the connect ended, and the same
 password is not tried again at once.
 
