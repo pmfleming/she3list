@@ -279,6 +279,8 @@ impl Drop for UntilDone<'_> {
         let mut view = self.0.view();
         if std::thread::panicking() {
             view.error = Some("The work broke off; the journal says where".into());
+            // It may have given the reserve up, or made it anew.
+            view.reserves += 1;
         }
         view.running = None;
         // Before another thread can have the view, and begin something else with it.
