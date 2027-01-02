@@ -102,18 +102,21 @@ async fn a_reader_that_hangs_misses_something_and_then_has_everything() {
     let mut reads = story.caller.watch::<PairingPrompts>(&()).await.unwrap();
     reads.state().await.unwrap();
 
-    // More than the socket and the queue of a reader hold, and in less than the few seconds
-    // that the daemon waits for one.
-    let long = "é".repeat(50_000);
+    // The first ones are more than the socket holds, and the others more than the queue of a
+    // reader. All that in less than the few seconds that the daemon waits for one.
+    let pin = |number: u32| match number {
+        1..=4 => format!("{number} {}", "é".repeat(50_000)),
+        _ => number.to_string(),
+    };
     let shows = |state: &Prompts, number: u32| match &state.open[..] {
-        [prompt] => matches!(&prompt.asks, Asks::DisplayPin { pin }
-            if pin.reveal_secret() == &format!("{number} {long}")),
+        [prompt] => matches!(&prompt.asks, Asks::DisplayPin { pin: shown }
+            if *shown.reveal_secret() == pin(number)),
         _ => false,
     };
     const LAST: u32 = 40;
     for number in 1..=LAST {
         let device = path(bluez::STUDY, KEYBOARD);
-        let shown = story.bluez_asks("DisplayPinCode", (device, format!("{number} {long}")));
+        let shown = story.bluez_asks("DisplayPinCode", (device, pin(number)));
         shown.await.unwrap().unwrap();
         reads.until(|it| shows(it, number)).await.unwrap();
     }
