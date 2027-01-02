@@ -9,9 +9,11 @@ use super::scan_schedule::{
     ScanTurn, SharedScanOutcome, boottime_ms, is_transient_scan_rejection, rate_limit_wait,
     scan_deadline_expired, sleep_within_deadline,
 };
-use super::{Nm, WIFI_IFACE};
+use super::{DEVICE_IFACE, NM_DEVICE_STATE_DISCONNECTED, Nm, WIFI_IFACE};
 use crate::deadline::Deadline;
-use crate::error::{DomainError, ErrorCode, ErrorOperation, ErrorReport, check_cancellation};
+use crate::error::{
+    DomainError, ErrorCode, ErrorOperation, ErrorReport, Problem, check_cancellation,
+};
 use crate::generated::SCAN_RETRY_DELAY;
 use crate::model::{InterfaceName, ScanRequestOptions, WifiDevice};
 
@@ -39,10 +41,34 @@ impl Nm {
         );
         for device in devices {
             self.scan_device(&device, deadline, &options.ssid_bytes, cancellation)
+                .map_err(|error| self.why_no_scan(&device, error))
                 .with_context(|| format!("scan {}", device.iface))?;
         }
         tracing::info!("blocking Wi-Fi scan completed");
         Ok(())
+    }
+
+    /// NetworkManager turns every scan down while the device is not ready. When that took all the
+    /// time there was, also for a scan that waited for another one, it is what a person has to
+    /// know.
+    fn why_no_scan(&self, device: &WifiDevice, error: anyhow::Error) -> anyhow::Error {
+        let report = ErrorReport::from_error(&error, ErrorOperation::Scan);
+        if report.code != ErrorCode::Timeout || self.is_ready(device) {
+            return error;
+        }
+        let message = format!("{} was not ready in the time of the scan", device.iface);
+        DomainError::timeout(ErrorOperation::Scan, message)
+            .said(Problem::WifiUnavailable)
+            .with_cause(error)
+            .into()
+    }
+
+    /// Whether it could be used. Also `true` when it does not say.
+    fn is_ready(&self, device: &WifiDevice) -> bool {
+        let state = self
+            .proxy_path(&device.path, DEVICE_IFACE)
+            .and_then(|device| Ok(device.get_property::<u32>("State")?));
+        state.map_or(true, |state| state >= NM_DEVICE_STATE_DISCONNECTED)
     }
 
     fn wait_for_scan_devices(
@@ -222,6 +248,12 @@ impl Nm {
                     "NetworkManager rejected the scan request; retrying within the deadline"
                 );
                 Ok(None)
+            }
+            Err(error) if is_transient_scan_rejection(&error) => {
+                let message = "NetworkManager turned the scan down until its time was up";
+                Err(DomainError::timeout(ErrorOperation::Scan, message)
+                    .with_cause(error)
+                    .into())
             }
             Err(error) => Err(error),
         }
