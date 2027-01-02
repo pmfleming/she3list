@@ -60,8 +60,8 @@ impl State {
 /// The file that everybody may read.
 #[derive(Serialize)]
 struct PublicStatus<'a> {
-    message: &'a str,
     accepted_revision: u64,
+    message: &'a str,
 }
 /// What readers are told: the last durably saved state and status message.
 #[derive(Clone, Default)]
@@ -137,8 +137,8 @@ impl Storage {
         shelllist_daemon_tokio::write_bytes_atomic_async(
             self.status_path.clone(),
             serde_json::to_vec(&PublicStatus {
-                message,
                 accepted_revision: revision,
+                message,
             })?,
             AtomicFilePolicy {
                 directory_mode: Some(0o755),
