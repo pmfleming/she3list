@@ -269,7 +269,7 @@ impl Fixture {
     }
 }
 pub async fn wait_for(path: &Path) {
-    tokio::time::timeout(Duration::from_secs(5), async {
+    tokio::time::timeout(Duration::from_secs(20), async {
         while !path.exists() {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }

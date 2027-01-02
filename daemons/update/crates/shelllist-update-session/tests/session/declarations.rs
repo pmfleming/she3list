@@ -25,8 +25,7 @@ use super::support::{Session, executable, no, until};
 
 #[tokio::test]
 async fn every_declared_method_and_stream_reaches_its_typed_handler() -> Result<()> {
-    let mut session = Session::start().await?;
-    let run = session.place.run(Phase::Staged, 0)?;
+    let (mut session, run) = Session::start_after(Phase::Staged, 0).await?;
     executable(
         &session.place.path("bin/shelllist"),
         "echo \"$* $XDG_ACTIVATION_TOKEN\" >> \"$HOME/opened\"\n",
@@ -145,8 +144,7 @@ fn form_of_nothing(
 
 #[tokio::test]
 async fn a_journal_that_says_nothing_and_a_log_that_is_gone_are_unreadable() -> Result<()> {
-    let mut session = Session::start().await?;
-    let run = session.place.run(Phase::Current, 0)?;
+    let (mut session, run) = Session::start_after(Phase::Current, 0).await?;
     let journal = session.place.path("bin/journalctl");
     let mut peer = session.peer().await?;
     executable(&journal, "echo \"said: $*\"\n")?;
@@ -205,8 +203,7 @@ async fn what_the_worker_refuses_or_does_not_do_is_said_in_words() -> Result<()>
 /// stay.
 #[tokio::test]
 async fn a_worker_that_hangs_leaves_the_rest_of_the_overview_and_is_stopped() -> Result<()> {
-    let mut session = Session::start().await?;
-    let failed = session.place.run(Phase::Building, 1)?;
+    let (mut session, failed) = Session::start_after(Phase::Building, 1).await?;
     session.place.order("silent")?;
     let mut peer = session.peer().await?;
     // Two who ask at one time have one worker between them.

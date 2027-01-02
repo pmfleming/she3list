@@ -5,11 +5,30 @@ use update_api::overview::UpdateState;
 use update_worker::job::{Job, Outcome, Phase, Status};
 
 use super::{
-    HistoryMonitor,
+    HistoryMonitor, jobs,
     manual_tests::{publish as publish_manual, report},
     monitor, read_state,
 };
 use crate::{Config, notification::tests::Shown, state::StateStore};
+
+/// For tests that have the daemon in this process too. The database engine has one database
+/// for each path in a process, and who opens it while somebody reads it gets it to read
+/// only. The real writer is a process of its own.
+async fn publish_beside_readers(directory: &Path, phase: Phase) {
+    let written = async {
+        loop {
+            publish(directory, phase);
+            let (jobs, _) = jobs::read(directory);
+            if jobs.first().is_some_and(|job| job.phase == Some(phase)) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    };
+    timeout(Duration::from_secs(10), written)
+        .await
+        .expect("the run cannot be written down");
+}
 
 fn publish(directory: &Path, phase: Phase) {
     let (_held, mut job) = Status::start(directory, &Job::CheckOnly).unwrap().unwrap();
@@ -87,7 +106,7 @@ async fn monitor_follows_creation_replacement_removal_and_later_writes() {
         move |it: &UpdateState| it.jobs.first().is_some_and(|job| job.phase == Some(wanted))
     };
     next_state(&mut states, |it| it.history != 0 && !it.available).await;
-    publish(&directory, Phase::Ready);
+    publish_beside_readers(&directory, Phase::Ready).await;
     let first = next_state(&mut states, phase(Phase::Ready)).await;
     assert!(first.available);
 
@@ -97,13 +116,13 @@ async fn monitor_follows_creation_replacement_removal_and_later_writes() {
     fs::rename(&replacement, &directory).unwrap();
     next_state(&mut states, phase(Phase::Queued)).await;
     // What is written later must arrive through the new inode's watch.
-    publish(&directory, Phase::Staged);
+    publish_beside_readers(&directory, Phase::Staged).await;
     let later = next_state(&mut states, phase(Phase::Staged)).await;
     assert!(later.history > first.history, "the history is another one");
 
     fs::remove_dir_all(&directory).unwrap();
     next_state(&mut states, |it| !it.available).await;
-    publish(&directory, Phase::Current);
+    publish_beside_readers(&directory, Phase::Current).await;
     next_state(&mut states, phase(Phase::Current)).await;
     task.abort();
     assert!(task.await.unwrap_err().is_cancelled());

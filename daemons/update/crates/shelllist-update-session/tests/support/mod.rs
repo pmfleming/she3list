@@ -104,6 +104,14 @@ impl Session {
         Self::start_with(Place::new()?, |_| {}).await
     }
 
+    /// With a run that had ended before the daemon started. Of one that is written later it
+    /// hears a moment after that, and an answer in between does not have it.
+    pub async fn start_after(phase: Phase, code: i32) -> Result<(Self, String)> {
+        let place = Place::new()?;
+        let run = place.run(phase, code)?;
+        Ok((Self::start_with(place, |_| {}).await?, run))
+    }
+
     pub async fn start_with(place: Place, more: impl FnOnce(&mut Command)) -> Result<Self> {
         let mut command = Command::new(env!("CARGO_BIN_EXE_update-daemon"));
         command
