@@ -133,7 +133,7 @@ prescribe how the daemon writes them into its socket.
 # async fn asked_by_the_shell(namespace: Namespace, found_ms: i64, request: Request) {
 // In the state that the shell reads:
 if let Some(broken) = namespace.broken() {
-    // broken.problem       Missing, Damaged, Unclear, MissingLog or OtherEngine
+    // broken.problem       Missing, Damaged, Unclear, ForeignLog, MissingLog or OtherEngine
     // broken.detail        what exactly was found
     // broken.snapshot_ms   when the newest good snapshot was taken, if there is one
     // broken.last_write_ms when the database was last written: what lies between is lost
@@ -159,8 +159,8 @@ match namespace.recover(found_ms, request).await {
 - **To wait is to ask for nothing.** The daemon runs on without persistence, for as long
   as the person likes, also over restarts: each start looks again and asks again. What
   happens meanwhile is in memory only and lost with the process. The store looks again by
-  itself in two cases: the file has changed, or it is `Unclear` or `MissingLog` and may work
-  the next time, with pauses that grow to 32 times `retry`, about a minute.
+  itself in two cases: the file has changed, or it is `Unclear`, `ForeignLog` or `MissingLog` and
+  may work the next time, with pauses that grow to 32 times `retry`, about a minute.
 - **Once a person has been asked, nothing is replaced until he answers**, also in a namespace
   whose damage otherwise starts empty, and also after a restart, even if the next version of
   the daemon registers other `copies`. If the store cannot write down that it asks, it does not
@@ -171,10 +171,11 @@ match namespace.recover(found_ms, request).await {
   and the ending `-wal`. Whoever puts a backup in the place of the database removes the old log
   first, or puts the backup's own one there. A log that is left over from the old database would
   be read into the backup, and its rows would take the place of the backup's. The store notices
-  that in the usual cases, reads neither and asks (`Unclear`, and `detail` says it is the log).
+  that in the usual cases, reads neither and asks (`ForeignLog`; tell a person what `detail` says).
   Then remove the log, or choose anything but `TryAgain`: the store sets the log aside, checks
   the file by itself and opens it if it is sound. What it cannot notice is in
-  [DECISIONS.md](DECISIONS.md#a-file-that-somebody-puts-there).
+  [DECISIONS.md](DECISIONS.md#a-file-that-somebody-puts-there). A daemon whose data are worth no
+  question calls `go_on_without_log`, which does the same and never replaces the database.
 - **A log that is deleted while the database is in use costs nothing** in a file for one namespace: the
   store notices, closes the file and saves what was in the log. If the process was killed before that, the
   changes since `last_write_ms` are gone. The store asks, and the problem has a name of its own,

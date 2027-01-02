@@ -488,9 +488,10 @@ impl Writer {
         // before his namespace could be used. Whatever is wrong with it now, he
         // has seen nothing of it. To look again is still what he wants.
         let asked = self.question.is_some();
-        let request = shared.take_up();
+        let (request, without_log) = shared.take_up().unzip();
         let wish = Wish {
             request: request.filter(|request| asked || *request == Request::TryAgain),
+            without_log: without_log == Some(true),
             about: self.question.as_ref().and_then(|question| question.file),
             answers: self.question.as_ref().map(|question| question.diagnosis),
             asked,

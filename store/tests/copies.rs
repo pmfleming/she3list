@@ -1655,7 +1655,7 @@ async fn the_log_of_another_database_is_not_read() {
                     looked_at(&store).await;
                     let found = store.namespace("alpha").broken();
                     let found = found.unwrap_or_else(|| panic!("{case}, start {number}: ready"));
-                    assert_eq!(found.problem, Problem::Unclear, "{case}");
+                    assert_eq!(found.problem, Problem::ForeignLog, "{case}");
                     assert!(found.detail.contains("log"), "{case}: {}", found.detail);
                     assert!(std::fs::read(&main).unwrap() == theirs, "{case}");
                     assert!(std::fs::read(&log).unwrap() == old, "{case}");
@@ -2138,7 +2138,7 @@ async fn a_log_that_comes_back_too_late_is_not_read_and_kept_until_somebody_dele
             looked_at(&store).await;
             let found = store.namespace("alpha").broken();
             let found = found.unwrap_or_else(|| panic!("{case}: it was read"));
-            assert_eq!(found.problem, Problem::Unclear, "{case}");
+            assert_eq!(found.problem, Problem::ForeignLog, "{case}");
             assert!(std::fs::read(log_of(&main)).unwrap() == old, "{case}");
             let answered = answer(&store, "alpha", found.found_ms, answer_with).await;
             if killed_again {
@@ -2239,6 +2239,90 @@ async fn a_foreign_log_is_deleted_with_the_database() {
         assert_eq!(holding(root.path(), SECRET), NOTHING, "{case}");
         assert_eq!(foreign_logs(&store), NOTHING, "{case}");
     }
+}
+
+/// Whoever has data that are worth no question goes on without a log that is not the one of the
+/// database. Nothing is replaced: the log is set aside and the database used as it is. To try
+/// again is not that, so a person who only looks again keeps both files as they are.
+#[tokio::test(flavor = "multi_thread")]
+async fn to_go_on_without_a_foreign_log_replaces_nothing() {
+    for copies in [Copies::Snapshots].into_iter().chain(NO_SNAPSHOTS) {
+        let theirs = a_backup(copies).await;
+        for beside in ["the next state", "another one", "one without its log"] {
+            let case = format!("{copies:?}, {beside}");
+            let root = tempfile::tempdir().unwrap();
+            killed(root.path(), copies).await;
+            let main = main_file(root.path());
+            let (log, away) = (log_of(&main), root.path().join("away"));
+            if beside == "another one" {
+                put(Some(Fault::ByDeletingAndCopying), &theirs, &main);
+            } else {
+                std::fs::rename(&log, &away).unwrap();
+                let store = start(root.path(), alpha(copies));
+                let handle = choose(&store, "alpha", Request::TryAgain).await;
+                add(&handle, "alpha", "after").await.unwrap();
+                if beside == "the next state" {
+                    assert!(store.shutdown(SOON).await);
+                } else {
+                    end_as_if_killed(store, &main).await;
+                }
+                std::fs::rename(&away, &log).unwrap();
+            }
+            let before = [&main, &log].map(|path| std::fs::read(path).unwrap());
+
+            let store = start(root.path(), alpha(copies));
+            let found = broken(&store, "alpha").await;
+            assert_eq!(found.problem, Problem::ForeignLog, "{case}");
+            let again = answer(&store, "alpha", found.found_ms, Request::TryAgain).await;
+            assert!(again.is_err(), "{case}");
+            let now = [&main, &log].map(|path| std::fs::read(path).unwrap());
+            assert!(now == before, "{case}: to try again has changed something");
+
+            let found = broken(&store, "alpha").await;
+            let namespace = store.namespace("alpha");
+            let mut gone_on = namespace.go_on_without_log(found.found_ms).await;
+            if beside == "one without its log" {
+                let Err(NotDone::StillBroken(next)) = gone_on else {
+                    panic!("{case}: {gone_on:?}, and its own log is missing");
+                };
+                assert_eq!(next.problem, Problem::MissingLog, "{case}");
+                gone_on = namespace.go_on_without_log(next.found_ms).await;
+            }
+            assert_eq!(gone_on, Ok(()), "{case}");
+            let rows = bodies(&ready(&store, "alpha").await, "alpha").await;
+            match beside {
+                "the next state" => assert_eq!(rows, ["after"], "{case}"),
+                "another one" => assert_eq!(rows.len(), 300, "{case}"),
+                _ => assert_eq!(rows, [""; 0], "{case}"),
+            }
+            assert_eq!(store.health().last_recovery, None, "{case}");
+            // The database that it belonged to is gone, and nothing of that may be kept.
+            let goes = copies == Copies::Never && beside == "another one";
+            let kept = foreign_logs(&store);
+            assert_eq!(kept.len(), usize::from(!goes), "{case}: {kept:?}");
+            assert_eq!(holding(root.path(), SECRET), kept, "{case}");
+        }
+    }
+}
+
+/// It is an answer about a log, and to try again for everything else.
+#[tokio::test(flavor = "multi_thread")]
+async fn to_go_on_without_a_log_is_no_answer_to_damage() {
+    let root = tempfile::tempdir().unwrap();
+    with_secret(root.path(), Copies::AskEachTime).await;
+    let main = main_file(root.path());
+    damage_file(&main).unwrap();
+    let before = std::fs::read(&main).unwrap();
+    let store = start(root.path(), alpha(Copies::AskEachTime));
+    let found = broken(&store, "alpha").await;
+    let namespace = store.namespace("alpha");
+    let gone_on = namespace.go_on_without_log(found.found_ms).await;
+    let Err(NotDone::StillBroken(open)) = gone_on else {
+        panic!("{gone_on:?}");
+    };
+    assert_eq!(open.problem, Problem::Damaged);
+    assert!(std::fs::read(&main).unwrap() == before);
+    assert_eq!(store.health().last_recovery, None);
 }
 
 /// What a log is called that was set aside so long ago.

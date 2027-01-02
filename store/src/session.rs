@@ -443,7 +443,8 @@ impl Diagnosis {
         match self {
             Self::Missing => Problem::Missing,
             Self::Damaged => Problem::Damaged,
-            Self::EngineFails | Self::Distrusted | Self::ForeignLog => Problem::Unclear,
+            Self::EngineFails | Self::Distrusted => Problem::Unclear,
+            Self::ForeignLog => Problem::ForeignLog,
             Self::MissingLog => Problem::MissingLog,
             Self::OtherEngine => Problem::OtherEngine,
         }
@@ -464,6 +465,8 @@ pub(crate) struct Finding {
 #[derive(Clone, Copy)]
 pub(crate) struct Wish {
     pub(crate) request: Option<Request>,
+    /// To try again, and without the log if that is what the question was about.
+    pub(crate) without_log: bool,
     /// The file that the person was asked about, as it was. For another one, or
     /// for other contents, a request to replace it is void.
     pub(crate) about: Option<Mark>,
@@ -943,8 +946,9 @@ pub(crate) fn open(
         _ => Ok(LogBeside::Fits),
     };
     let mut log = look_beside()?;
+    let goes_on = wish.without_log && same && wish.answers == Some(Diagnosis::ForeignLog);
     if let LogBeside::Strange { gone, .. } = log
-        && !matches!(chosen, Chosen::Nothing | Chosen::Keep)
+        && (goes_on || !matches!(chosen, Chosen::Nothing | Chosen::Keep))
     {
         // Nobody has looked at this database without that log yet. It may be sound, and then
         // it stays, whatever was chosen. Its own log may be missing as well.
@@ -1242,7 +1246,10 @@ pub(crate) fn open(
                 }
             }
             Action::AwaitChoice => {
-                let passing = matches!(diagnosis.problem(), Problem::Unclear | Problem::MissingLog);
+                let passing = matches!(
+                    diagnosis.problem(),
+                    Problem::Unclear | Problem::ForeignLog | Problem::MissingLog
+                );
                 return Err(ask(
                     judged.map(|judged| judged.mark),
                     diagnosis,

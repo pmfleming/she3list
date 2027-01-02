@@ -149,6 +149,8 @@ impl Slot {
 /// A request about a database that cannot be opened, until it is settled.
 pub(crate) struct Asked {
     pub(crate) request: Request,
+    /// `Namespace::go_on_without_log`.
+    without_log: bool,
     /// The writer has begun to carry it out. One that comes while the writer
     /// looks at the database without it has its turn after that.
     pub(crate) taken: bool,
@@ -388,6 +390,7 @@ impl Shared {
         index: usize,
         about: i64,
         request: Request,
+        without_log: bool,
     ) -> Result<oneshot::Receiver<Result<(), NotDone>>, NotDone> {
         let (reply, answer) = oneshot::channel();
         {
@@ -405,6 +408,7 @@ impl Shared {
                 Answer::Accept => {
                     inner.asked = Some(Asked {
                         request,
+                        without_log,
                         taken: false,
                         since: Instant::now(),
                         index,
@@ -425,12 +429,13 @@ impl Shared {
         Ok(answer)
     }
 
-    /// What the writer is to do now, if somebody has asked for something.
-    pub(crate) fn take_up(&self) -> Option<Request> {
+    /// What the writer is to do now, if somebody has asked for something, and whether
+    /// without the log.
+    pub(crate) fn take_up(&self) -> Option<(Request, bool)> {
         let mut inner = self.inner();
         let asked = inner.asked.as_mut()?;
         asked.taken = true;
-        Some(asked.request)
+        Some((asked.request, asked.without_log))
     }
 
     /// The database cannot be opened, and this is the question now. Whoever has

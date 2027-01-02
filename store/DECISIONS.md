@@ -192,12 +192,14 @@ answer. The README has the types and an example. How it was decided:
   that is there. It is also a later choice than the one before it: a replacement that was
   written down and has not touched the file is over then, also for the next process. One that
   has already removed the file is finished, because nothing is left there to look at.
-- **Five problems, told apart**: `Missing`; `Damaged`, found twice by a complete check;
+- **Six problems, told apart**: `Missing`; `Damaged`, found twice by a complete check;
   `Unclear`, where the engine fails every time and the file may be perfectly sound;
+  `ForeignLog`, where the log beside it is not its own and neither was read;
   `MissingLog`, where a complete check has found it sound and only its log is gone; and
   `OtherEngine`, where another version wrote it and going back may help. All of them offer
-  the same three answers, because in each the person may know better.
-- **The store looks again by itself** if the file has changed, and in an `Unclear` or
+  the same three answers, because in each the person may know better. To a person a daemon tells
+  `ForeignLog` as `Unclear`: what there is to do is the same, and `detail` says that it is the log.
+- **The store looks again by itself** if the file has changed, and in an `Unclear`, `ForeignLog` or
   `MissingLog` case after pauses that double from `retry` to 32 times that, because each look
   reads the whole file.
   It never looks again at a file that was found damaged and has not changed.
@@ -238,8 +240,13 @@ answer. The README has the types and an example. How it was decided:
   put: whoever gives a file up because the engine fails on it has not said so of a sound one
   whose log is missing. The report of a replacement says what the answer was for, so this holds
   for the process that finishes it after a kill as well. It compares more than the problem: that
-  the engine fails, that this process finds damage which no check confirms, and that the log
-  belongs to another database are all `Unclear`, and three questions.
+  the engine fails, and that this process finds damage which no check confirms, are both
+  `Unclear`, and two questions.
+- **To go on without the log is an answer that no person is offered.** `Namespace::go_on_without_log` is
+  for a daemon whose data are worth no question. It sets a foreign log aside and opens the database if
+  that is sound, and it goes on if the own log is missing. It never replaces a database. `TryAgain` is not
+  enough for that: a person who has just taken the log away, or put the right one there, says so with it, and
+  until then both files have to stay as they are.
 - **What the file system refuses is no finding about the database.** If the store cannot take its
   files into use before the engine has read anything, for example because there is a directory
   with the name of one of the engine's files, the namespace is `Unavailable` with the reason and
@@ -420,7 +427,7 @@ is what each of them promises:
 |---|---|---|---|---|
 | Snapshots | every six hours, the last five | none | none | none |
 | The database is found damaged or missing | a person is asked | starts empty, no question | starts empty, no question | a person is asked |
-| Nobody can tell (`Unclear`, `OtherEngine`), only the log is missing (`MissingLog`), or the new database is damaged too | a person is asked | a person is asked | a person is asked | a person is asked |
+| Nobody can tell (`Unclear`, `OtherEngine`), only the log is missing or is another one (`MissingLog`, `ForeignLog`), or the new database is damaged too | a person is asked | a person is asked | a person is asked | a person is asked |
 | Once he was asked, until he answers | nothing is replaced, also after a restart | the same | the same | the same |
 | What starts empty by itself does with the old file | - | keeps it under another name | deletes it | - |
 | `StartEmpty` | keeps the old file under another name | the same | deletes it | keeps it |

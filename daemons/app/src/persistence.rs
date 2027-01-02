@@ -89,7 +89,7 @@ impl Databases {
     fn apart(first: Option<StoreConfig>, second: Option<StoreConfig>) -> Self {
         Self {
             preferences: Storage::start(first, preferences(), Answers::Person),
-            history: Storage::start(second, history(), Answers::Daemon),
+            history: Storage::start(second, history(), Answers::Daemon(EMPTY_AFTER)),
         }
     }
 }
@@ -98,8 +98,9 @@ impl Databases {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Answers {
     Person,
-    /// Nobody is bothered, see [`Storage::answer_unasked`].
-    Daemon,
+    /// Nobody is bothered, see [`Storage::answer_unasked`]. A question is open for so long
+    /// before the daemon gives a file up.
+    Daemon(Duration),
 }
 
 /// How the store ends the reason if another engine wrote the file. It is no help once that
@@ -252,7 +253,9 @@ impl Storage {
                     !person
                         || matches!(
                             broken.problem,
-                            store::Problem::Unclear | store::Problem::MissingLog
+                            store::Problem::Unclear
+                                | store::Problem::ForeignLog
+                                | store::Problem::MissingLog
                         )
                 }
                 (None, why) => matches!(why, Why::Waiting(_) | Why::Fenced),
@@ -281,9 +284,7 @@ impl Storage {
     fn goes_on(&self, error: &Unavailable) -> bool {
         let broken = self.namespace.as_ref().and_then(Namespace::broken);
         error.why == Why::Waiting(Waiting::Choice)
-            && broken.is_none_or(|broken| {
-                self.answers == Answers::Daemon && broken.problem == store::Problem::MissingLog
-            })
+            && broken.is_none_or(|broken| self.answers != Answers::Person && only_the_log(&broken))
     }
 
     /// What the store knows of the file beside what it says of the namespace.
@@ -292,11 +293,9 @@ impl Storage {
     }
 
     /// Have the store carry out an answer, and write down which logs it has set aside for it.
-    async fn recover(
+    async fn setting_aside(
         &self,
-        namespace: &Namespace,
-        about: i64,
-        request: Request,
+        answer: impl Future<Output = Result<(), NotDone>>,
     ) -> Result<(), NotDone> {
         let logs = || {
             self.file()
@@ -304,7 +303,7 @@ impl Storage {
                 .unwrap_or_default()
         };
         let before = logs();
-        let done = namespace.recover(about, request).await;
+        let done = answer.await;
         for log in logs().iter().filter(|log| !before.contains(log)) {
             tracing::warn!("{}", remark(log));
         }
@@ -322,14 +321,15 @@ impl Storage {
             Choice::StartEmpty => Request::StartEmpty,
             Choice::TryAgain => Request::TryAgain,
         };
-        self.recover(&namespace, answer.question, request).await
+        self.setting_aside(namespace.recover(answer.question, request))
+            .await
     }
 
     /// Answer for the person, for data that is worthless after a few days. Never returns while
     /// there is a store.
     ///
-    /// If only the log is missing, the database is sound and stays: it goes on at once without
-    /// the last changes.
+    /// If only the log is missing, or one lies there that is not its own, the database stays: it
+    /// goes on at once without the one, and the other is set aside.
     ///
     /// Otherwise the file is deleted and the database begins empty. The store does the same by
     /// itself for damage, but asks if the engine fails on a file that may be sound, if another
@@ -342,9 +342,9 @@ impl Storage {
         let (Some(namespace), Some(mut changes)) = (&self.namespace, self.changes()) else {
             return;
         };
-        if self.answers == Answers::Person {
+        let Answers::Daemon(patience) = self.answers else {
             return;
-        }
+        };
         loop {
             changes.borrow_and_update();
             let Some(broken) = namespace.broken() else {
@@ -353,7 +353,7 @@ impl Storage {
                 }
                 continue;
             };
-            if broken.problem == store::Problem::MissingLog {
+            if only_the_log(&broken) {
                 self.go_on_without_the_log(namespace, &broken).await;
                 continue;
             }
@@ -366,29 +366,36 @@ impl Storage {
                 }
                 false
             };
-            match tokio::time::timeout(EMPTY_AFTER, another).await {
+            match tokio::time::timeout(patience, another).await {
                 Ok(true) => continue,
                 Ok(false) => return,
                 Err(_) => {}
             }
             let why = &broken.detail;
             tracing::warn!(%why, "a database is given up without a question and begins empty");
-            let begun = self.recover(namespace, broken.found_ms, Request::StartEmpty);
-            if let Err(error) = begun.await {
+            let begun = namespace.recover(broken.found_ms, Request::StartEmpty);
+            if let Err(error) = self.setting_aside(begun).await {
                 tracing::warn!(%error, "the database did not begin empty");
             }
         }
     }
 
-    /// Only the store knows whether the log was still missing when it opened the database.
+    /// Only the store knows whether the log was still missing when it opened the database, or
+    /// still a foreign one.
     async fn go_on_without_the_log(&self, namespace: &Namespace, broken: &Broken) {
         let (why, last_write_ms) = (&broken.detail, broken.last_write_ms);
-        let gone_on = self.recover(namespace, broken.found_ms, Request::TryAgain);
-        match gone_on.await {
+        let gone_on = namespace.go_on_without_log(broken.found_ms);
+        match self.setting_aside(gone_on).await {
             Ok(()) if self.file().is_some_and(|file| file.without_log) => {
                 tracing::warn!(%why, last_write_ms, "a database goes on without its last changes");
             }
+            Ok(()) if broken.problem == store::Problem::ForeignLog => {
+                tracing::warn!(%why, "a database goes on without a log that is not its own");
+            }
             Ok(()) => tracing::info!("the log of a database is back, and nothing is lost"),
+            // Its own one is missing as well. That is the next question.
+            Err(NotDone::StillBroken(next))
+                if only_the_log(&next) && next.problem != broken.problem => {}
             Err(error) => {
                 tracing::warn!(%why, %error, "the database does not go on without its log");
                 tokio::time::sleep(ANSWER_AGAIN).await;
@@ -404,6 +411,14 @@ impl Storage {
             tracing::warn!("the database was not closed in time");
         }
     }
+}
+
+/// Nothing is known to be wrong with the database itself.
+fn only_the_log(broken: &Broken) -> bool {
+    matches!(
+        broken.problem,
+        store::Problem::MissingLog | store::Problem::ForeignLog
+    )
 }
 
 fn last_recovery(file: &FileHealth) -> Option<Recovery> {
@@ -483,7 +498,8 @@ fn ask(broken: &Broken) -> Question {
         problem: match broken.problem {
             store::Problem::Missing => Problem::Missing,
             store::Problem::Damaged => Problem::Damaged,
-            store::Problem::Unclear => Problem::Unclear,
+            // A person does the same about both, and `detail` says which it is.
+            store::Problem::Unclear | store::Problem::ForeignLog => Problem::Unclear,
             store::Problem::MissingLog => Problem::MissingLog,
             store::Problem::OtherEngine => Problem::OtherEngine,
         },
@@ -540,6 +556,8 @@ pub(crate) mod testing {
         pub(crate) faults: Faults,
         pub(crate) directory: Arc<tempfile::TempDir>,
     }
+
+    const DAEMON: Answers = Answers::Daemon(EMPTY_AFTER);
 
     /// Long enough for an unoptimised engine on a busy computer.
     pub(crate) const LONG: Duration = Duration::from_secs(60);
@@ -623,7 +641,13 @@ pub(crate) mod testing {
         }
 
         pub(crate) fn with(directory: Arc<tempfile::TempDir>, faults: Faults) -> Self {
-            Self::of(history(), Answers::Daemon, directory, faults)
+            Self::of(history(), DAEMON, directory, faults)
+        }
+
+        /// The history of a daemon that gives no file up for as long as a test runs.
+        pub(crate) fn patient(directory: Arc<tempfile::TempDir>) -> Self {
+            let answers = Answers::Daemon(DAY);
+            Self::of(history(), answers, directory, Faults::default())
         }
 
         fn of(
@@ -638,13 +662,7 @@ pub(crate) mod testing {
 
         /// The history with settings of its own.
         pub(crate) fn history(config: StoreConfig, directory: Arc<tempfile::TempDir>) -> Self {
-            Self::configured(
-                config,
-                history(),
-                Answers::Daemon,
-                directory,
-                Faults::default(),
-            )
+            Self::configured(config, history(), DAEMON, directory, Faults::default())
         }
 
         fn configured(

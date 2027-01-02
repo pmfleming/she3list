@@ -13,9 +13,12 @@ pub enum Problem {
     Damaged,
     /// The engine fails on it every time. That proves nothing about the file:
     /// it may be damaged or perfectly sound. The store goes on trying by itself.
-    /// Or the log is not the one that belongs to the file, and
-    /// [`Broken::detail`] says so.
     Unclear,
+    /// The log beside it is not its own, so nothing was read: neither the log nor the
+    /// database. [`crate::Namespace::go_on_without_log`] sets the log aside and looks at the
+    /// database by itself. The store goes on looking, in case somebody takes the log away.
+    /// For a person it is the same as `Unclear`, and [`Broken::detail`] says what it is.
+    ForeignLog,
     /// Only its log is missing: a complete check has found the database itself
     /// sound. The changes since [`Broken::last_write_ms`] are gone, and
     /// [`Request::TryAgain`] goes on without them. The store goes on looking, in

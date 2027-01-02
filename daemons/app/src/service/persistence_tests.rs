@@ -1157,6 +1157,24 @@ fn history_log(directory: &Path) -> PathBuf {
     directory.join("she3list.apphistory.db-wal")
 }
 
+impl Daemon {
+    /// Leave the files of the history as they are while the daemon uses them.
+    async fn stop_as_if_killed(self) -> Arc<TempDir> {
+        let directory = self.directory.path().to_owned();
+        let killed = ["db", "engine", "written", "db-wal"].map(|end| {
+            let file = directory.join(format!("she3list.apphistory.{end}"));
+            (std::fs::read(&file).unwrap(), file)
+        });
+        assert!(!killed[3].0.is_empty(), "nothing would be missing");
+        let directory = self.stop().await;
+        for (contents, file) in killed {
+            // The same files, as they were before the end put the log into them.
+            std::fs::write(file, contents).unwrap();
+        }
+        directory
+    }
+}
+
 /// The same, and the log is not deleted but moved away.
 async fn with_its_log_away() -> Arc<TempDir> {
     let daemon = Daemon::start().await;
@@ -1165,17 +1183,7 @@ async fn with_its_log_away() -> Arc<TempDir> {
     daemon.until(State::Ready).await;
     daemon.record_ago(5).await;
     assert_eq!(daemon.points().await, Ok(2), "and it is stored now");
-    let directory = daemon.directory.path().to_owned();
-    let killed = ["db", "engine", "written", "db-wal"].map(|end| {
-        let file = directory.join(format!("she3list.apphistory.{end}"));
-        (std::fs::read(&file).unwrap(), file)
-    });
-    assert!(!killed[3].0.is_empty(), "nothing would be missing");
-    let directory = daemon.stop().await;
-    for (contents, file) in killed {
-        // The same files, as they were before the end put the log into them.
-        std::fs::write(file, contents).unwrap();
-    }
+    let directory = daemon.stop_as_if_killed().await;
     std::fs::rename(history_log(directory.path()), away(directory.path())).unwrap();
     directory
 }
@@ -1234,8 +1242,8 @@ async fn a_history_without_its_log_is_kept_when_the_engine_failed_on_it_first() 
 }
 
 /// The log comes back when the daemon has gone on without it. It is older than the database by
-/// now and is not read, and what is in it is nowhere else, so nobody deletes it: it gets another
-/// name, and the daemon says which, for as long as it is there.
+/// now and is not read, and what is in it is nowhere else, so it gets another name and stays for
+/// seven days. The daemon says which name and until when, for as long as it is there.
 #[tokio::test]
 async fn a_history_log_that_comes_back_too_late_is_kept_and_named() {
     for writes in [false, true] {
@@ -1263,10 +1271,63 @@ async fn a_history_log_that_comes_back_too_late_is_kept_and_named() {
             let part = told.parts.first().expect("something to say");
             assert_eq!(part.state, State::Ready);
             assert!(part.detail.contains(&kept[0]), "{part:?}");
+            assert!(part.detail.contains("and then deleted"), "{part:?}");
             assert_eq!(part.last_recovery, None);
             daemon = Daemon::start_on(daemon.stop().await, Faults::default()).await;
         }
         daemon.stop().await;
+    }
+}
+
+/// The daemon does not wait as it does before it gives a file up: the history is used at once
+/// without that log. So it does if its own log had that name and is gone as well, and if the log
+/// is that of a database that somebody has put another one in the place of. Of that nothing may be
+/// kept, so its log is deleted.
+#[tokio::test]
+async fn a_history_goes_on_at_once_without_a_log_that_is_not_its_own() {
+    for beside in ["an older one", "its own is gone", "another database"] {
+        let mut directory = with_its_log_away().await;
+        let (away, log) = (away(directory.path()), history_log(directory.path()));
+        let old = std::fs::read(&away).unwrap();
+        let rows = if beside == "another database" {
+            let other = used(false).await;
+            break_history(directory.path());
+            let [from, to] =
+                [&other, &directory].map(|it| it.path().join("she3list.apphistory.db"));
+            std::fs::copy(from, to).unwrap();
+            1
+        } else {
+            let daemon = Daemon::start_on(directory, Faults::default()).await;
+            daemon.until_history_went_on().await;
+            daemon.record().await;
+            directory = if beside == "its own is gone" {
+                daemon.stop_as_if_killed().await
+            } else {
+                daemon.stop().await
+            };
+            if beside == "its own is gone" { 1 } else { 2 }
+        };
+        std::fs::rename(&away, &log).unwrap();
+
+        let fixture = Fixture::patient(directory);
+        let unasked = tokio::spawn(Arc::clone(&fixture.storage).answer_unasked());
+        fixture.ready().await;
+        let points = "SELECT timestamp_ms FROM apphistory__resource_points";
+        assert_eq!(fixture.sql(points).await.len(), rows, "{beside}");
+        let state = fixture.storage.state();
+        assert_eq!(state.last_recovery, None, "{beside}");
+        let held: Vec<_> = files(fixture.directory.path(), "apphistory")
+            .into_iter()
+            .filter(|name| std::fs::read(fixture.directory.path().join(name)).unwrap() == old)
+            .collect();
+        if beside == "another database" {
+            assert_eq!(held, [""; 0], "{beside}");
+            assert_eq!(state.detail, "", "{beside}");
+        } else {
+            assert_eq!(held.len(), 1, "{beside}: {held:?}");
+            assert!(state.detail.contains(&held[0]), "{beside}: {state:?}");
+        }
+        unasked.abort();
     }
 }
 
