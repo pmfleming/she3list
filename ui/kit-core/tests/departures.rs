@@ -1285,8 +1285,8 @@ fn a_refused_save_hears_news() {
 fn an_edit_that_was_saved_does_not_come_back() {
     let draw = |state: StateId| {
         let mut view = three(true);
-        if state.0 == 2 {
-            view.fields[1] = Field {
+        if let (2, Some(field)) = (state.0, view.fields.get_mut(1)) {
+            *field = Field {
                 id: FieldId(9),
                 ..holding(70)
             };
@@ -1352,8 +1352,10 @@ fn a_field_that_leads_on_stays_until_its_value_is_saved() {
     let with = |change: fn(&mut Field)| {
         move |_: StateId| {
             let mut view = three(true);
-            view.fields[1].leads_to = Some(StateId(2));
-            change(&mut view.fields[1]);
+            if let Some(field) = view.fields.get_mut(1) {
+                field.leads_to = Some(StateId(2));
+                change(field);
+            }
             view
         }
     };
