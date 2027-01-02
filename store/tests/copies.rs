@@ -2536,6 +2536,27 @@ async fn a_log_that_fits_by_now_is_not_taken_away() {
     }
 }
 
+/// The log of a database that is gone is deleted, and then the disk fails. The log is away all
+/// the same, so the store says so.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_deleted_log_is_told_also_if_the_disk_fails_then() {
+    let copies = Copies::Never;
+    let root = tempfile::tempdir().unwrap();
+    killed(root.path(), copies).await;
+    put(None, &a_backup(copies).await, &main_file(root.path()));
+    let faults = Faults::default();
+    faults.once(Fault::DeletedLogNotSynced);
+    let store = Store::start(config(root.path()).with_faults(&faults), alpha(copies));
+    let found = broken(&store, "alpha").await;
+    assert_eq!(found.problem, Problem::ForeignLog);
+    let namespace = store.namespace("alpha");
+    let _ = namespace.go_on_without_log(found.found_ms).await;
+    ready(&store, "alpha").await;
+    assert!(!faults.is_armed(Fault::DeletedLogNotSynced));
+    assert_eq!(holding(root.path(), SECRET), NOTHING);
+    assert!(store.health().files[0].deleted_log, "untold");
+}
+
 /// A log was set aside earlier, and lies beside a database that is damaged today. Who chooses
 /// to delete that one deletes the log with it, and who keeps the one keeps the other.
 #[tokio::test(flavor = "multi_thread")]

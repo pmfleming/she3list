@@ -345,7 +345,8 @@ it checks the file, or while it replaces it. This is what the store does about i
   that came after the question is set aside, because nobody has answered for that. A service that wipes
   deletes what `set_aside` lists. And with `Copies::Never` nothing that was set aside outlives its
   database: the logs go when that is deleted, and when another file has taken its place. If the store deletes
-  one that lay beside the new file, it says so in the journal and in `FileHealth::deleted_log`. The store knows
+  one that lay beside the new file, it says so in the journal and in `FileHealth::deleted_log`, as soon as the log
+  is away: also if the disk fails then, and the directory cannot be written. The store knows
   whose log it is by the log that it has written beside each database (`before` in `.engine`); one that it has
   never seen counts as one of the present database, and goes after seven days at the latest.
   `deleted_log` is told as soon as the log is gone, also if the new file turns out to be damaged and that is
