@@ -4,16 +4,16 @@ One crate for each daemon with everything that is said on its socket: requests, 
 and events as Rust types. The daemon writes with them and its callers read with them, so
 a change on one side does not compile until the other follows.
 
-**`app` and `update` are on the binary socket**, where nothing is JSON. `app` is the pattern for
-all; `update` shows it for a daemon that also talks to programs of root.
+**`app`, `nm`, `storage` and `update` are on the binary socket**, where nothing is JSON. `app` is the
+pattern for all, `nm` shows a large protocol with secrets and prompts, `storage` is the
+smallest one, and `update` shows a daemon that also talks to programs of root.
 [How to move a daemon there](../framework/docs/move-to-the-socket.md) has the steps. The
 others still speak lines of JSON, and most of this file is about them, until the last has
 moved. Nothing new begins with it.
 
 Of the others, `clip` is the example for a daemon with large content and with replies that
 are more than one field; `bar` shows it for a large protocol that is older than its
-types; `nm` for one with secrets, with refusals that quote the line and column of a
-mistake, and with a type for each word.
+types.
 
 | Folder | Crate | Daemon |
 |---|---|---|
@@ -22,6 +22,7 @@ mistake, and with a type for each word.
 | `api/bt` | `bt-api` | `daemons/bt` |
 | `api/clip` | `clip-api` | `daemons/clip` |
 | `api/nm` | `nm-api` | `daemons/nm` |
+| `api/storage` | `storage-api` | `daemons/storage` |
 | `api/update` | `update-api` | `daemons/update`: the session daemon, the worker when it reads for it, and three sockets of root |
 
 The folder is called like the folder of the daemon, the crate `<folder>-api`. That is
@@ -106,8 +107,7 @@ because it needs the made-up NetworkManager of the other tests.
 
 ## How to give lines of JSON their types
 
-Only for a daemon that stays on lines of JSON for a while. `storage`, which has
-no types yet, does not need it: its types can begin on the binary socket. The bytes on the
+Only for a daemon that stays on lines of JSON for a while. The bytes on the
 socket must not change. So:
 
 1. **Freeze first, with the old code.** Write a test that makes one message of every
@@ -198,10 +198,5 @@ is left for the crate is `neutral.rs` and the tests of what a message means, suc
 
 ## The other daemons
 
-Read from the code, not tried:
-
-| Daemon | How far the protocol is typed | Library | Harder than `app` because |
-|---|---|---|---|
-| `storage` | 5 methods. Parameters are types, replies are put together with `json!`. The model is in a module of its own. No frozen contract | yes; `service::serve(config)` already takes a configuration, but no stop signal | **It has no socket yet**, only D-Bus. The socket comes first or with it. Little else: small, a good second one |
-
-Rough size, with `app` as 1: `storage` ½. What is left of `bar` is in [its README](bar/README.md).
+All that had no types are on the binary socket by now. What is left of `bar` is in
+[its README](bar/README.md).

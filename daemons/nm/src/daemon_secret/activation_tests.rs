@@ -1,26 +1,29 @@
 //! Actual ActivateConnection -> exported SecretAgent callbacks on a private bus.
 //! Synthetic credentials only, on a private bus with no desktop services.
 use super::{
-    SECRET_AGENT_OBJECT_PATH, SecretProvideParams, change_network_manager_owner,
-    export_secret_agent, provide, with_pending_registry,
+    SECRET_AGENT_OBJECT_PATH, SecretProvideParams, change_network_manager_owner, export, provide,
+    watch, watchers::Watching, with_pending_registry,
 };
 use crate::activation::{AUTHENTICATION_RESERVE, Guard};
 use crate::application::{Application, ConnectOutcome};
 use crate::daemon_runtime::DaemonRuntime;
 use crate::error::{ErrorCode, ErrorOperation, ErrorReport};
 use crate::nm::{ConnectionSettings, NM_DEST};
-use crate::protocol::Stream;
+
 use crate::sync_dbus::Proxy;
 use crate::test_support::bus::TestBus;
 use crate::test_support::workflows::{ACTIVE, FakeNm, Outcome, PROFILE, isolated};
 use anyhow::Result;
 use nm_api::replies::SecretProvided;
+use shelllist_daemon_core::socket::Secret;
 use std::collections::BTreeMap;
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 use zbus::OwnedObjectPath;
 
 const SECURITY: &str = "802-11-wireless-security";
+/// The connection that is asked for secrets.
+const FRONTEND: &str = "its frontend";
 
 fn settings() -> Result<ConnectionSettings> {
     use crate::variant::value_map;
@@ -51,6 +54,7 @@ struct Harness {
     fake: FakeNm,
     runtime: Arc<DaemonRuntime>,
     executor: tokio::runtime::Runtime,
+    _asked: Option<Watching>,
     _bus: TestBus,
 }
 impl Harness {
@@ -66,27 +70,17 @@ impl Harness {
             Arc::new(crate::nl80211::UnavailableWirelessTelemetry),
         )?;
         let runtime = DaemonRuntime::start(nm, executor.handle().clone())?;
-        fake.peer
-            .client
-            .block_on(export_secret_agent(fake.peer.client.inner(), &runtime))?;
+        fake.peer.client.block_on(export(&runtime))?;
         change_network_manager_owner(
             &runtime,
             Some(fake.peer.server.unique_name().unwrap().to_string()),
         );
-        if subscribe {
-            runtime.subscribe(
-                "frontend".into(),
-                Some(fake.peer.client.unique_name().unwrap().to_string()),
-                vec![Stream::WifiSecret],
-                zbus::object_server::SignalEmitter::new(fake.peer.client.inner(), "/test")?
-                    .into_owned()
-                    .into(),
-            )?;
-        }
+        let asked = subscribe.then(|| watch(FRONTEND).1);
         Ok(Self {
             fake,
             runtime,
             executor,
+            _asked: asked,
             _bus: bus,
         })
     }
@@ -181,14 +175,17 @@ fn pending() -> String {
         std::thread::sleep(Duration::from_millis(5));
     }
 }
+fn fresh() -> BTreeMap<String, Secret<String>> {
+    BTreeMap::from([("psk".into(), Secret::new("synthetic-fresh".into()))])
+}
 fn submit(owner: &str, id: &str, cancel: bool) -> Result<SecretProvided> {
     provide(
-        Some(owner),
+        owner,
         SecretProvideParams {
             request_id: id.into(),
             save: false,
             password: None,
-            values: BTreeMap::from([("psk".into(), "synthetic-fresh".into())]),
+            values: fresh(),
             cancel,
         },
     )
@@ -234,7 +231,10 @@ fn assert_activation_outcome(
             let ConnectOutcome::Failed { error, .. } = result else {
                 panic!("expected missing frontend failure")
             };
-            assert_eq!(error.details["credential_outcome"], "agent-unavailable");
+            assert_eq!(
+                error.detail("credential_outcome"),
+                Some("agent-unavailable")
+            );
             assert!(secrets.is_err());
         }
         "rejected" => {
@@ -266,16 +266,16 @@ fn new_visible_network_uses_one_native_prompt_for_temporary_and_remembered_conne
                     state.rsn_flags = crate::model::NM_AP_SEC_KEY_MGMT_PSK;
                 }
                 let returned = harness.callback(1, false, false)?;
-                let frontend = harness.fake.peer.client.unique_name().unwrap().to_string();
+
                 let reply = std::thread::spawn(move || {
                     let id = pending();
                     let result = provide(
-                        Some(&frontend),
+                        FRONTEND,
                         SecretProvideParams {
                             request_id: id,
                             save: remember,
                             password: None,
-                            values: BTreeMap::from([("psk".into(), "synthetic-fresh".into())]),
+                            values: fresh(),
                             cancel: false,
                         },
                     )
@@ -287,13 +287,14 @@ fn new_visible_network_uses_one_native_prompt_for_temporary_and_remembered_conne
                     .fake
                     .nm
                     .network_entries_for_access_points(harness.fake.nm.list_all_access_points()?)?;
-                let mut request = app.connect_request_for_key(&entries[0].key, None, None, None)?;
+                let mut request =
+                    app.connect_request_for_key(&entries[0].key, Default::default(), None)?;
                 for candidate in
                     std::iter::once(&mut request.candidate).chain(&mut request.alternatives)
                 {
                     candidate.target.profile.remember = Some(remember);
                 }
-                let result = app.connect(&request, None, |_| Ok(()))?;
+                let result = app.connect(&request, None, |_| ())?;
                 let secrets = returned.recv_timeout(Duration::from_secs(5))?;
                 assert!(
                     matches!(result, ConnectOutcome::Succeeded(_)),
@@ -367,16 +368,12 @@ fn manual_saved_activation_uses_real_agent_callbacks_without_speculative_forms_o
                     case == "rejected",
                     case == "other-agent",
                 )?;
-                let frontend = harness.fake.peer.client.unique_name().unwrap().to_string();
+
                 let reply = matches!(case, "provided" | "cancelled" | "rejected").then(|| {
                     std::thread::spawn(move || {
                         let id = pending();
                         assert!(!submit(":9.999", &id, false).unwrap().accepted);
-                        assert!(
-                            submit(&frontend, &id, case == "cancelled")
-                                .unwrap()
-                                .accepted
-                        );
+                        assert!(submit(FRONTEND, &id, case == "cancelled").unwrap().accepted);
                     })
                 });
                 let app = Application::new(&harness.fake.nm);
@@ -384,15 +381,16 @@ fn manual_saved_activation_uses_real_agent_callbacks_without_speculative_forms_o
                     .fake
                     .nm
                     .network_entries_for_access_points(harness.fake.nm.list_all_access_points()?)?;
-                let request = app.connect_request_for_key(&entries[0].key, None, None, None)?;
+                let request =
+                    app.connect_request_for_key(&entries[0].key, Default::default(), None)?;
                 eprintln!("activation case {case}: starting workflow");
-                let result = app.connect(&request, None, |_| Ok(()))?;
+                let result = app.connect(&request, None, |_| ())?;
                 eprintln!("activation case {case}: workflow returned");
                 let secrets = returned.recv_timeout(Duration::from_secs(5))?;
                 assert_activation_outcome(case, result, secrets, &harness)?;
                 if case == "available" {
                     assert!(matches!(
-                        app.connect(&request, None, |_| Ok(()))?,
+                        app.connect(&request, None, |_| ())?,
                         ConnectOutcome::Succeeded(_)
                     ));
                 }
@@ -463,14 +461,7 @@ fn expired_or_finished_activation_retires_exported_request_and_rejects_late_subm
                     drop(guard);
                 }
                 assert!(thread.join().unwrap().is_err());
-                assert!(
-                    !submit(
-                        harness.fake.peer.client.unique_name().unwrap().as_str(),
-                        &id,
-                        false
-                    )?
-                    .accepted
-                );
+                assert!(!submit(FRONTEND, &id, false)?.accepted);
                 assert!(with_pending_registry(|registry| registry
                     .requests
                     .is_empty()));
@@ -478,7 +469,7 @@ fn expired_or_finished_activation_retires_exported_request_and_rejects_late_subm
                     let report =
                         ErrorReport::from_error(&state.error().unwrap(), ErrorOperation::Connect);
                     assert_eq!(report.code, ErrorCode::Timeout);
-                    assert_eq!(report.details["credential_outcome"], "expired");
+                    assert_eq!(report.detail("credential_outcome"), Some("expired"));
                     assert!(
                         Instant::now() < state.deadline,
                         "authentication reserve remains intact"

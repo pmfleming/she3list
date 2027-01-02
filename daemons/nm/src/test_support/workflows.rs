@@ -4,30 +4,37 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use crate::sync_dbus::Proxy;
 use anyhow::{Context, Result};
-use serde_json::Value;
+use tokio::sync::watch;
 use zbus::object_server::SignalEmitter;
 use zbus::{OwnedObjectPath, OwnedVariant};
 
 use super::TestPeer;
 use crate::command::{CommandFailure, CommandOutput, CommandRequest, CommandRunner};
+use crate::daemon_runtime::{Operation, Progress};
 use crate::nm::{ConnectionSettings, NM_PATH, Nm, SETTINGS_PATH};
 use crate::variant::value_map;
 
 pub(crate) const DEVICE: &str = "/org/freedesktop/NetworkManager/Devices/1";
 pub(crate) const PROFILE: &str = "/org/freedesktop/NetworkManager/Settings/1";
 pub(crate) const ACTIVE: &str = "/org/freedesktop/NetworkManager/ActiveConnection/1";
+/// A second connection, for [`State::second`].
+pub(crate) const ACTIVE2: &str = "/org/freedesktop/NetworkManager/ActiveConnection/2";
+const AGENT_MANAGER: &str = "/org/freedesktop/NetworkManager/AgentManager";
 const AP1: &str = "/org/freedesktop/NetworkManager/AccessPoint/1";
 const AP2: &str = "/org/freedesktop/NetworkManager/AccessPoint/2";
 
-mod saved_activation;
+pub(crate) mod saved_activation;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Outcome {
     Connected,
     DhcpFailed,
     NoSecrets,
+    /// The access point ended it, which it does when the password is wrong.
+    WrongPassword,
+    /// It did not come up, and nobody says why.
+    NotActivated,
     AwaitingSecrets,
     CancelBeforeWait,
     CancelOnSuccess,
@@ -42,6 +49,8 @@ pub(crate) struct State {
     hotspot: bool,
     vpn: bool,
     pub(crate) settings: ConnectionSettings,
+    /// Other profiles with the same settings, see [`FakeNm::save_profiles`].
+    others: Vec<OwnedObjectPath>,
     pub(crate) persist: Option<String>,
     pub(crate) activations: Vec<String>,
     pub(crate) deactivated: Vec<String>,
@@ -56,15 +65,30 @@ pub(crate) struct State {
     last_scan: i64,
     /// The connection leads to a sign-in page instead of the internet.
     pub(crate) captive: bool,
+    /// It led to one, and somebody signed in there.
+    pub(crate) signed_in: bool,
+    /// Beside the connection of the script there is another one of its kind.
+    pub(crate) second: bool,
     pub(crate) cancellation: Arc<AtomicBool>,
-    /// `Some` never answers what the settings of a profile are, and counts who waits.
+    /// `Some` keeps back what the settings of a profile are, and counts who waits.
     pub(crate) unanswered: Option<usize>,
+    /// Somebody cancels while a profile that did not connect is taken away again.
+    pub(crate) cancelled_on_delete: bool,
+    /// How often the counters of the device are read, in milliseconds. 0 is never.
+    pub(crate) refresh_rate: u32,
+    /// This user may not change a radio.
+    pub(crate) denied: bool,
+    wireless_enabled: bool,
+    wwan_enabled: bool,
+    /// Who registered as an agent for secrets.
+    pub(crate) agent: Option<String>,
 }
 
 impl State {
     fn activate(&mut self, specific: &str) -> OwnedObjectPath {
         self.activations.push(specific.to_string());
-        self.ap = specific.to_string();
+        // Without one it takes the access point that it likes best.
+        self.ap = if specific == "/" { AP1 } else { specific }.to_string();
         self.current = Some(
             self.script
                 .pop_front()
@@ -78,6 +102,13 @@ impl State {
             std::thread::spawn(move || callback(settings));
         }
         path(ACTIVE)
+    }
+
+    fn allowed(&self) -> zbus::fdo::Result<()> {
+        if self.denied {
+            return Err(zbus::fdo::Error::AccessDenied("not for this user".into()));
+        }
+        Ok(())
     }
 
     fn active_state(&self) -> u32 {
@@ -111,6 +142,32 @@ impl FakeNm {
         Self::with_peer(TestPeer::on_bus(bus)?, script, false, crate::nm::NM_DEST)
     }
 
+    /// The same, and the one saved profile is a VPN.
+    pub(crate) fn vpn_on_bus(
+        bus: &super::bus::TestBus,
+        script: impl IntoIterator<Item = Outcome>,
+    ) -> Result<Self> {
+        Self::with_peer(TestPeer::on_bus(bus)?, script, true, crate::nm::NM_DEST)
+    }
+
+    /// Takes an agent for secrets, which it does not without this.
+    pub(crate) fn take_agents(&self) -> Result<()> {
+        let server = self.peer.server.object_server();
+        server.at(AGENT_MANAGER, AgentManager(self.state.clone()))?;
+        Ok(())
+    }
+
+    /// Has this many profiles, all with the same settings, once it has settings.
+    pub(crate) fn save_profiles(&self, count: usize) -> Result<()> {
+        let server = self.peer.server.object_server();
+        for number in 2..=count {
+            let path = path(&format!("{SETTINGS_PATH}/{number}"));
+            server.at(path.clone(), Profile(self.state.clone()))?;
+            self.state.lock().unwrap().others.push(path);
+        }
+        Ok(())
+    }
+
     fn with_peer(
         peer: TestPeer,
         script: impl IntoIterator<Item = Outcome>,
@@ -138,6 +195,7 @@ impl FakeNm {
             hotspot: false,
             vpn,
             settings,
+            others: Vec::new(),
             persist: None,
             activations: Vec::new(),
             deactivated: Vec::new(),
@@ -149,8 +207,16 @@ impl FakeNm {
             scans: None,
             last_scan: -1,
             captive: false,
+            signed_in: false,
+            second: false,
             cancellation: Arc::new(AtomicBool::new(false)),
             unanswered: None,
+            cancelled_on_delete: false,
+            refresh_rate: 0,
+            denied: false,
+            wireless_enabled: true,
+            wwan_enabled: false,
+            agent: None,
         }));
         let server = peer.server.object_server();
         server.at(NM_PATH, Manager(state.clone()))?;
@@ -158,10 +224,11 @@ impl FakeNm {
         server.at(PROFILE, Profile(state.clone()))?;
         server.at(DEVICE, Device(state.clone()))?;
         server.at(DEVICE, Wireless(state.clone()))?;
-        server.at(DEVICE, Statistics)?;
+        server.at(DEVICE, Statistics(state.clone()))?;
         server.at(AP1, AccessPoint(5180, "00:11:22:33:44:55", state.clone()))?;
         server.at(AP2, AccessPoint(2412, "00:11:22:33:44:66", state.clone()))?;
-        server.at(ACTIVE, Active(state.clone()))?;
+        server.at(ACTIVE, Active(state.clone(), "test-vpn"))?;
+        server.at(ACTIVE2, Active(state.clone(), "test-vpn-2"))?;
         server.at(ACTIVE, Vpn(state.clone()))?;
         let nm = Nm::with_connection_runner_destination_and_telemetry(
             peer.client.clone(),
@@ -176,41 +243,15 @@ impl FakeNm {
         self.state.lock().unwrap().cancellation.clone()
     }
 
-    pub(crate) fn terminal_event(
+    /// An operation of this NetworkManager for its work to run in, and what it tells. What
+    /// the script cancels is this operation.
+    pub(crate) fn operation<S: Progress>(
         &self,
-        run: impl FnOnce(shelllist_daemon_tokio::EventEmitter<'static>),
-    ) -> Result<Value> {
-        let proxy = Proxy::new(&self.peer.client, ":1.0", "/test", nm_api::INTERFACE)?;
-        let events = proxy.receive_signal("Event")?;
-        let emitter = shelllist_daemon_tokio::EventEmitter::from(
-            SignalEmitter::new(self.peer.server.inner(), "/test")?.into_owned(),
-        );
-        run(emitter.clone());
-        // Same-connection fence: inspect every event emitted by the worker,
-        // rather than accepting its first terminal signal and missing duplicates.
-        emitter.emit_sync(
-            nm_api::INTERFACE,
-            "hotspot",
-            serde_json::json!({"event":"test-complete"}),
-        )?;
-        let mut terminal = None;
-        for message in events {
-            let (_, json): (String, String) = message.body().deserialize()?;
-            let event: Value = serde_json::from_str(&json)?;
-            if event["event"] == "test-complete" {
-                break;
-            }
-            if matches!(
-                event["event"].as_str(),
-                Some("cancelled" | "failed" | "succeeded")
-            ) {
-                anyhow::ensure!(
-                    terminal.replace(event).is_none(),
-                    "duplicate terminal events"
-                );
-            }
-        }
-        terminal.ok_or_else(|| anyhow::anyhow!("operation emitted no terminal event"))
+        first: S,
+    ) -> Result<(Operation<S>, watch::Receiver<S>)> {
+        let (operation, told) = Operation::alone(self.nm.scoped()?, first);
+        self.state.lock().unwrap().cancellation = operation.shared_cancellation();
+        Ok((operation, told))
     }
 }
 
@@ -245,7 +286,12 @@ impl Manager {
     #[zbus(property)]
     fn connectivity(&self) -> u32 {
         // Internet reachability may still be unknown when the link is ready.
-        if self.0.lock().unwrap().captive { 2 } else { 0 }
+        let state = self.0.lock().unwrap();
+        match (state.captive, state.signed_in) {
+            (true, _) => 2,
+            (false, true) => 4,
+            (false, false) => 0,
+        }
     }
     #[zbus(property)]
     fn version(&self) -> &str {
@@ -262,23 +308,44 @@ impl Manager {
     #[zbus(property)]
     fn primary_connection(&self) -> OwnedObjectPath {
         let state = self.0.lock().unwrap();
-        path(if state.captive && state.current.is_some() {
-            ACTIVE
-        } else {
-            "/"
-        })
+        path(
+            if (state.captive || state.signed_in) && state.current.is_some() {
+                ACTIVE
+            } else {
+                "/"
+            },
+        )
     }
     #[zbus(property)]
     fn wireless_enabled(&self) -> bool {
-        true
+        self.0.lock().unwrap().wireless_enabled
+    }
+    #[zbus(property)]
+    fn set_wireless_enabled(&self, enabled: bool) -> zbus::fdo::Result<()> {
+        let mut state = self.0.lock().unwrap();
+        state.allowed()?;
+        state.wireless_enabled = enabled;
+        Ok(())
+    }
+    #[zbus(property)]
+    fn wwan_enabled(&self) -> bool {
+        self.0.lock().unwrap().wwan_enabled
+    }
+    #[zbus(property)]
+    fn set_wwan_enabled(&self, enabled: bool) -> zbus::fdo::Result<()> {
+        let mut state = self.0.lock().unwrap();
+        state.allowed()?;
+        state.wwan_enabled = enabled;
+        Ok(())
     }
     #[zbus(property)]
     fn active_connections(&self) -> Vec<OwnedObjectPath> {
-        if self.0.lock().unwrap().current.is_some() {
-            vec![path(ACTIVE)]
-        } else {
-            vec![]
-        }
+        let state = self.0.lock().unwrap();
+        let first = state.current.is_some().then(|| path(ACTIVE));
+        first
+            .into_iter()
+            .chain(state.second.then(|| path(ACTIVE2)))
+            .collect()
     }
     async fn add_and_activate_connection(
         &self,
@@ -289,6 +356,16 @@ impl Manager {
     ) -> (OwnedObjectPath, OwnedObjectPath) {
         assert_eq!(device.as_str(), DEVICE);
         // NM completes partial visible profiles using the selected access point.
+        let connection = settings.entry("connection".into()).or_default();
+        let completed = [
+            ("id", "Example"),
+            ("uuid", "test-vpn"),
+            ("type", "802-11-wireless"),
+        ];
+        for (key, value) in completed {
+            let whole = || crate::variant::owned_value(value).unwrap();
+            connection.entry(key.into()).or_insert_with(whole);
+        }
         if specific.as_str() != "/" {
             settings
                 .entry("802-11-wireless".into())
@@ -354,9 +431,26 @@ impl Manager {
         {
             let mut state = self.0.lock().unwrap();
             state.deactivated.push(active.to_string());
-            state.current = None;
+            if active.as_str() == ACTIVE2 {
+                state.second = false;
+            } else {
+                state.current = None;
+            }
         }
         self.active_connections_changed(&emitter).await.unwrap();
+    }
+}
+
+struct AgentManager(Arc<Mutex<State>>);
+#[zbus::interface(name = "org.freedesktop.NetworkManager.AgentManager")]
+impl AgentManager {
+    fn register_with_capabilities(
+        &self,
+        _id: &str,
+        _capabilities: u32,
+        #[zbus(header)] header: zbus::message::Header<'_>,
+    ) {
+        self.0.lock().unwrap().agent = header.sender().map(ToString::to_string);
     }
 }
 
@@ -364,11 +458,12 @@ struct Settings(Arc<Mutex<State>>);
 #[zbus::interface(name = "org.freedesktop.NetworkManager.Settings")]
 impl Settings {
     fn list_connections(&self) -> Vec<OwnedObjectPath> {
-        if self.0.lock().unwrap().settings.is_empty() {
-            vec![]
-        } else {
-            vec![path(PROFILE)]
+        let state = self.0.lock().unwrap();
+        if state.settings.is_empty() {
+            return vec![];
         }
+        let others = state.others.iter().cloned();
+        std::iter::once(path(PROFILE)).chain(others).collect()
     }
 }
 struct Profile(Arc<Mutex<State>>);
@@ -400,19 +495,13 @@ impl Profile {
         HashMap::new()
     }
     async fn get_settings(&self) -> ConnectionSettings {
-        let settings = {
-            let mut state = self.0.lock().unwrap();
-            if let Some(waiting) = &mut state.unanswered {
-                *waiting += 1;
-                None
-            } else {
-                Some(state.settings.clone())
-            }
-        };
-        match settings {
-            Some(settings) => settings,
-            None => std::future::pending().await,
+        if let Some(waiting) = &mut self.0.lock().unwrap().unanswered {
+            *waiting += 1;
         }
+        while self.0.lock().unwrap().unanswered.is_some() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        self.0.lock().unwrap().settings.clone()
     }
     fn update(&self, settings: ConnectionSettings) {
         let mut state = self.0.lock().unwrap();
@@ -429,6 +518,9 @@ impl Profile {
         let mut state = self.0.lock().unwrap();
         state.deleted += 1;
         state.settings.clear();
+        if state.cancelled_on_delete {
+            state.cancellation.store(true, Ordering::Release);
+        }
     }
 }
 struct Device(Arc<Mutex<State>>);
@@ -472,6 +564,8 @@ impl Device {
         let reason = match self.0.lock().unwrap().current {
             Some(Outcome::DhcpFailed) => 17,
             Some(Outcome::NoSecrets) => 7,
+            Some(Outcome::WrongPassword) => 8,
+            Some(Outcome::NotActivated) => 1,
             _ => 0,
         };
         (self.state(), reason)
@@ -524,15 +618,17 @@ impl Wireless {
         }
     }
 }
-struct Statistics;
+struct Statistics(Arc<Mutex<State>>);
 #[zbus::interface(name = "org.freedesktop.NetworkManager.Device.Statistics")]
 impl Statistics {
     #[zbus(property)]
     fn refresh_rate_ms(&self) -> u32 {
-        0
+        self.0.lock().unwrap().refresh_rate
     }
     #[zbus(property)]
-    fn set_refresh_rate_ms(&self, _rate: u32) {}
+    fn set_refresh_rate_ms(&self, rate: u32) {
+        self.0.lock().unwrap().refresh_rate = rate;
+    }
     #[zbus(property)]
     fn rx_bytes(&self) -> u64 {
         4_294_967_296
@@ -570,7 +666,7 @@ impl AccessPoint {
         self.1
     }
 }
-struct Active(Arc<Mutex<State>>);
+struct Active(Arc<Mutex<State>>, &'static str);
 #[zbus::interface(name = "org.freedesktop.NetworkManager.Connection.Active")]
 impl Active {
     #[zbus(property)]
@@ -579,7 +675,7 @@ impl Active {
     }
     #[zbus(property)]
     fn uuid(&self) -> &str {
-        "test-vpn"
+        self.1
     }
     #[zbus(property)]
     fn connection(&self) -> OwnedObjectPath {
@@ -625,11 +721,13 @@ fn link_completion_and_status_never_wait_for_internet_probe() -> Result<()> {
         || {
             use crate::application::{Application, ConnectOutcome, ConnectRequest};
             let fake = FakeNm::new([Outcome::Connected, Outcome::Connected], false)?;
-            let request =
-                ConnectRequest::single(crate::model::example_connect_target(false), None, None);
+            let request = ConnectRequest::single(
+                crate::model::example_connect_target(false),
+                Default::default(),
+            );
             for network in ["Wi-Fi network", "saved network"] {
                 fake.state.lock().unwrap().current = None;
-                let outcome = Application::new(&fake.nm).connect(&request, None, |_| Ok(()))?;
+                let outcome = Application::new(&fake.nm).connect(&request, None, |_| ())?;
                 let ConnectOutcome::Succeeded(result) = outcome else {
                     panic!("link did not finish")
                 };
@@ -645,7 +743,10 @@ fn link_completion_and_status_never_wait_for_internet_probe() -> Result<()> {
             }
             assert_eq!(fake.state.lock().unwrap().deleted, 0);
             assert!(fake.nm.wifi_status()?.active);
-            let payloads = crate::daemon_status::refresh_payloads(&fake.nm, true, false, false);
+            let payloads = crate::daemon_status::refresh_payloads(
+                &fake.nm,
+                crate::daemon_runtime::SharedPayloadDemand::ALL,
+            );
             assert_eq!(payloads.connectivity.unwrap().code, 0);
             assert_eq!(fake.state.lock().unwrap().connectivity_checks, 0);
             // Preserve the explicit diagnostic probe API.
@@ -665,7 +766,7 @@ fn candidate_retry_is_bounded_and_authentication_failure_is_not_retried() -> Res
         ),
         || {
             use crate::application::{
-                Application, ConnectCandidate, ConnectOutcome, ConnectRequest, ConnectStep,
+                Application, ConnectCandidate, ConnectOutcome, ConnectRequest,
             };
             use crate::model::{ConnectFailureReason, NmObjectPath};
             for (script, attempts, reason) in [
@@ -684,7 +785,7 @@ fn candidate_retry_is_bounded_and_authentication_failure_is_not_retried() -> Res
                 let fake = FakeNm::new(script, false)?;
                 let mut target = crate::model::example_connect_target(false);
                 target.ap_path = Some(NmObjectPath::parse(AP1.into())?);
-                let mut request = ConnectRequest::single(target.clone(), None, None);
+                let mut request = ConnectRequest::single(target.clone(), Default::default());
                 target.ap_path = Some(NmObjectPath::parse(AP2.into())?);
                 let alternate = ConnectCandidate {
                     target,
@@ -693,11 +794,7 @@ fn candidate_retry_is_bounded_and_authentication_failure_is_not_retried() -> Res
                     strength: Some(70),
                 };
                 request.alternatives = vec![alternate.clone(), alternate];
-                let mut finished = 0;
-                let outcome = Application::new(&fake.nm).connect(&request, None, |event| {
-                    finished += usize::from(matches!(event, ConnectStep::Finished { .. }));
-                    Ok(())
-                })?;
+                let outcome = Application::new(&fake.nm).connect(&request, None, |_| ())?;
                 let result = match outcome {
                     ConnectOutcome::Succeeded(result) => {
                         assert!(reason.is_none());
@@ -721,7 +818,6 @@ fn candidate_retry_is_bounded_and_authentication_failure_is_not_retried() -> Res
                     }
                 );
                 assert_eq!(state.deleted, attempts - usize::from(reason.is_none()));
-                assert_eq!(finished, 1);
             }
             Ok(())
         },
@@ -739,6 +835,7 @@ fn activation_failure_and_early_cancellation_roll_back_hotspot_and_vpn() -> Resu
             use crate::error::{ErrorCode, ErrorOperation, ErrorReport};
             use crate::model::{HotspotSecurity, VpnSelector, WifiBand};
             use crate::nm::HotspotRequest;
+            use shelllist_daemon_core::socket::Secret;
             for outcome in [Outcome::DhcpFailed, Outcome::CancelBeforeWait] {
                 for vpn in [false, true] {
                     let fake = FakeNm::new([outcome], vpn)?;
@@ -759,7 +856,7 @@ fn activation_failure_and_early_cancellation_roll_back_hotspot_and_vpn() -> Resu
                             .start_hotspot(
                                 &HotspotRequest {
                                     ssid: Some("Test".into()),
-                                    passphrase: Some("test password".into()),
+                                    passphrase: Some(Secret::new("test password".into())),
                                     security: HotspotSecurity::WpaPsk,
                                     band: WifiBand::Auto,
                                     channel: None,
@@ -771,7 +868,7 @@ fn activation_failure_and_early_cancellation_roll_back_hotspot_and_vpn() -> Resu
                             .unwrap_err()
                     };
                     assert_eq!(
-                        ErrorReport::from_error(&error, ErrorOperation::Unknown).code,
+                        ErrorReport::from_error(&error, ErrorOperation::Initialize).code,
                         if outcome == Outcome::CancelBeforeWait {
                             ErrorCode::Cancelled
                         } else {

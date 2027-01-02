@@ -390,7 +390,7 @@ fn check_scan_cancelled(cancellation: Option<&AtomicBool>) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::{ScanCompletionToken, scan_completed, shared_owner_failure_is_retryable};
-    use crate::error::{ErrorCode, ErrorOperation, ErrorReport, ErrorSource};
+    use crate::error::{ErrorCode, ErrorOperation, ErrorReport};
 
     #[test]
     fn scans_require_fresh_completion_and_retry_only_owner_scoped_failures() {
@@ -402,13 +402,7 @@ mod tests {
         assert!(scan_completed(200, token));
         assert!(scan_completed(201, token));
 
-        let report = |code| ErrorReport {
-            code,
-            operation: ErrorOperation::Scan,
-            source: ErrorSource::NetworkManager,
-            message: "scan outcome".to_string(),
-            details: Default::default(),
-        };
+        let report = |code| ErrorReport::of_code(code, ErrorOperation::Scan);
         assert!(shared_owner_failure_is_retryable(&report(
             ErrorCode::Cancelled
         )));

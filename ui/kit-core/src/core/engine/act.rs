@@ -27,6 +27,7 @@ impl Engine {
                     if let (Some(value), Some(zone)) = (self.value_at(place), self.zone_at(place)) {
                         let owner = self.owner_of(zone);
                         self.memory.keep(owner, id, value.clone());
+                        self.forget_sent(place);
                         if is(self.field, place) {
                             self.mark_typed(false);
                             self.learn(place, value, false);
@@ -40,7 +41,7 @@ impl Engine {
             Act::Edit(id, open) => {
                 if let Some(place) = self.view.any_field(id) {
                     if open {
-                        self.enter_again(place);
+                        self.enter(place);
                     } else {
                         // An edit that is open elsewhere is not saved, as in
                         // the original.
@@ -49,10 +50,10 @@ impl Engine {
                 }
             }
             Act::Save => self.save(),
-            Act::Wrong(id, wrong) => {
+            Act::Invalid(id, invalid) => {
                 if let Some(place) = self.view.any_field(id) {
                     if let Some(f) = self.view.fields.get_mut(place) {
-                        f.marked_wrong = wrong;
+                        f.invalid = invalid;
                     }
                 }
             }
@@ -63,10 +64,10 @@ impl Engine {
                     }
                 }
             }
-            Act::Hold(id, part) => {
+            Act::EditPart(id, part) => {
                 if let Some(place) = self.view.any_field(id) {
                     if let Some(f) = self.view.fields.get_mut(place) {
-                        f.control.hold(part);
+                        f.control.edit_part(part);
                     }
                 }
             }
@@ -125,6 +126,7 @@ impl Engine {
         self.back = None;
         self.calm_until = 0;
         self.edit = None;
+        self.sent = None;
         self.behind = None;
         self.later = None;
         self.in_hand = None;
@@ -276,14 +278,15 @@ impl Engine {
         if self.memory.value(self.owner(), new.id).is_some() {
             return;
         }
+        self.forget_replaced(place, new);
         let refused = self.shows_refused(place, &new.control.value());
         if let Some(f) = self.view.fields.get_mut(place) {
-            let held = f.control.held();
+            let editing = f.control.editing();
             let (saving, waits, fresh) = (f.saving, f.waits, f.fresh);
             let good = f.good.take();
             core::mem::swap(f, new);
 
-            f.control.hold(held);
+            f.control.edit_part(editing);
             f.saving = saving;
             f.waits = waits;
             f.fresh = fresh;

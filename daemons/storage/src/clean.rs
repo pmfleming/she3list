@@ -1,107 +1,76 @@
 use crate::{
-    caches::{self, CARGO_REGISTRY},
+    caches,
     model::{
-        Candidate, Config, DISK_SPACE_LOW, GIB, Interrupted, NOTHING_LEFT, Policy, Run, Snapshot,
-        Trigger, now, now_ns, on_request, replan, revision, spare,
+        Candidate, Config, GIB, Kind, NOTHING_LEFT, Pins, Policy, Reason, Report as _, Run,
+        Snapshot, Trigger, now, on_request, replan, revision, seconds, spare, valid,
     },
-    scan, state,
+    scan,
+    state::{self, Kept, Owner},
     units::{self, Membership},
 };
 use anyhow::Result;
 use std::{
     collections::HashSet,
     path::{Path, PathBuf},
+    rc::Rc,
     sync::atomic::{AtomicBool, Ordering},
     time::{Duration, Instant},
 };
 
 mod remove;
-pub(crate) use remove::kept;
-use remove::{Expect, SLICE, Stale};
+mod reserve;
+mod vault;
 #[cfg(test)]
-use remove::{ParentDirectory, fingerprint};
+use remove::fingerprint;
+pub(crate) use remove::kept;
+use remove::{Looks, SLICE};
+use vault::Vault;
+pub(crate) use vault::{able, elsewhere, only_look, settle};
 
-// The shutdown worker. Uses the last measured plan: revalidation is mandatory;
-// shutdown never walks the whole disk, waits on a scan, or widens the measured
-// candidates. An attempt that cannot run is recorded so the panel can show it.
-// `at` is the time ages and last use are judged against: now, except in tests.
-pub fn shutdown(config: &Config, seconds: u64, at: u64) -> Result<Option<Run>> {
+// Why there is no room kept for cleaning a full disk, if that is so.
+pub(crate) fn no_reserve(holder: &crate::state::Owner) -> Option<String> {
+    reserve::Reserve::of(holder).missing()
+}
+
+// The cleanup at the end of the session. It uses the last measured plan:
+// revalidation is mandatory, and it never walks the whole disk, waits on a scan, or
+// widens the measured candidates. An attempt that cannot run is recorded so that it
+// can be shown. `at` is the time ages and last use are judged against: now, except
+// in tests.
+pub(crate) fn shutdown(holder: &Owner, limit: u64, at: u64) -> Result<Option<Run>> {
     let attempt = || -> Result<Option<Run>> {
-        // Off (including an unreadable policy): nothing to do, nothing locked.
-        if !Trigger::Shutdown.permitted(&state::policy(config, state::Access::Shared)) {
-            return Ok(None);
-        }
-        let _exclusive = state::lock(config)?;
-        let _announced = state::announce(config, state::Activity::Cleanup);
-        let policy = state::policy(config, state::Access::Locked);
+        // Off, also when anything about the policy is in doubt: nothing to do.
+        let policy = state::policy(holder).policy;
         if !Trigger::Shutdown.permitted(&policy) {
             return Ok(None);
         }
         // An unreadable inventory is set aside and means no inventory: this
         // attempt deletes nothing and is recorded as one that could not run.
-        let Some(snapshot) =
-            state::read::<Snapshot>(&state::file(config, state::SNAPSHOT), state::Access::Locked)?
-        else {
+        let Some(snapshot) = state::read::<Snapshot>(holder, Kept::Snapshot)? else {
             return Ok(None);
         };
         let cancel = AtomicBool::new(false);
-        clean_locked(
-            config,
-            &policy,
-            &snapshot,
-            Trigger::Shutdown,
-            &cancel,
-            seconds,
-            at,
-        )
-        .map(Some)
+        let trigger = Trigger::Shutdown;
+        let cleanup = Cleanup::live(holder);
+        let run = cleanup.run(&policy, &snapshot, trigger, &cancel, limit, at);
+        run.map(Some)
     };
     let result = attempt();
-    // Best effort, and only while no other operation owns the history.
-    if let Err(error) = &result
-        && let Ok(Some(_exclusive)) = state::try_lock(config)
-    {
-        let at = now();
-        let _ = state::record(
-            config,
-            &Run {
-                started_at: at,
-                finished_at: at,
-                trigger: Trigger::Shutdown.name().into(),
-                error: format!("{error:#}"),
-                ..Default::default()
-            },
-        );
+    if let Err(error) = &result {
+        failed(holder, Trigger::Shutdown, now(), error);
     }
     result
 }
-
-pub fn clean(
-    config: &Config,
-    policy: &Policy,
-    snapshot: &Snapshot,
-    trigger: Trigger,
-    cancel: &AtomicBool,
-    seconds: u64,
-    at: u64,
-) -> Result<Run> {
-    let _exclusive = state::lock(config)?;
-    let _announced = state::announce(config, state::Activity::Cleanup);
-    clean_locked(config, policy, snapshot, trigger, cancel, seconds, at)
-}
-
-// The caller owns the operation lock through cleanup and its follow-up scan.
-// `seconds` is capped by the trigger's own limit.
-pub(crate) fn clean_locked(
-    config: &Config,
-    policy: &Policy,
-    snapshot: &Snapshot,
-    trigger: Trigger,
-    cancel: &AtomicBool,
-    seconds: u64,
-    at: u64,
-) -> Result<Run> {
-    Cleanup::live(config).run(policy, snapshot, trigger, cancel, seconds, at)
+// The row of an attempt that could not run. Nothing was deleted.
+pub(crate) fn failed(holder: &Owner, trigger: Trigger, at: u64, error: &anyhow::Error) {
+    let run = Run {
+        finished_at: now(),
+        error: Some(format!("{error:#}")),
+        ..Run::begun(revision(), trigger, at)
+    };
+    if let Err(error) = state::record(holder, &run) {
+        tracing::error!("failed cleanup not recorded: {error:#}");
+    }
 }
 
 // Whose candidates a cleanup may touch: everyone's, or only the owners a
@@ -112,9 +81,9 @@ pub(crate) enum Owners<'a> {
     Only(&'a [PathBuf]),
 }
 impl Owners<'_> {
-    // Whether a candidate or interrupted marker is within this cleanup's
-    // reach. Kinds removed only on request are reached only by naming them.
-    fn include(self, kind: &str, project: &Path) -> bool {
+    // Whether a candidate is within this cleanup's reach. Kinds removed only on request
+    // are reached only by naming them.
+    fn include(self, kind: Kind, project: &Path) -> bool {
         match self {
             Self::All => !on_request(kind),
             Self::Only(owners) => owners.iter().any(|owner| owner == project),
@@ -154,12 +123,13 @@ impl Outcome {
 pub const SHORT: &str = "Free space still below the target";
 
 // What a cleanup consults besides the files themselves, and whose candidates
-// it may touch. Tests stand in for each; nothing outside this crate can.
+// it may touch. Tests stand in for each; nothing outside this crate can. Only who
+// holds the state can have one, so nothing is removed while another daemon does.
 #[derive(Clone, Copy)]
 pub(crate) struct Cleanup<'a> {
-    pub(crate) config: &'a Config,
+    pub(crate) holder: &'a Owner,
     pub(crate) owners: Owners<'a>,
-    pub(crate) activity: &'a dyn Fn(&str) -> bool,
+    pub(crate) activity: &'a dyn Fn(Kind) -> bool,
     // Whether the time budget is spent; tests stop a removal mid-tree.
     pub(crate) expired: &'a dyn Fn(Instant) -> bool,
     // Available bytes on the filesystem holding home.
@@ -169,37 +139,47 @@ pub(crate) struct Cleanup<'a> {
     pub(crate) proc: &'a Path,
     // How long a band holds its profile's locks in one go.
     pub(crate) slice: Duration,
+    // What it does between two slices, for a build that waits to get in.
+    pub(crate) pause: &'a dyn Fn(),
 }
 fn past(deadline: Instant) -> bool {
     Instant::now() >= deadline
+}
+fn stopped(cancel: &AtomicBool, expired: &dyn Fn(Instant) -> bool, deadline: Instant) -> bool {
+    cancel.load(Ordering::Relaxed) || expired(deadline)
 }
 fn live_available(home: &Path) -> Result<u64> {
     Ok(scan::space(home)?.available)
 }
 impl<'a> Cleanup<'a> {
     // The real processes, clock and filesystem.
-    pub(crate) fn live(config: &'a Config) -> Self {
+    pub(crate) fn live(holder: &'a Owner) -> Self {
         Self {
-            config,
+            holder,
             owners: Owners::All,
             activity: &caches::active,
             expired: &past,
             available: &live_available,
             proc: Path::new("/proc"),
             slice: SLICE,
+            pause: &remove::pause,
         }
     }
+    pub(crate) fn config(&self) -> &'a Config {
+        self.holder.config()
+    }
+    // `limit` in seconds is capped by the trigger's own.
     pub(crate) fn run(
         &self,
         policy: &Policy,
         snapshot: &Snapshot,
         trigger: Trigger,
         cancel: &AtomicBool,
-        seconds: u64,
+        limit: u64,
         at: u64,
     ) -> Result<Run> {
         let terms = Terms {
-            seconds,
+            seconds: limit,
             ..Terms::default()
         };
         let outcome = self.attempt(policy, snapshot, trigger, cancel, at, terms);
@@ -215,36 +195,31 @@ impl<'a> Cleanup<'a> {
         at: u64,
         terms: Terms,
     ) -> Result<Outcome> {
-        self.config.validate()?;
-        policy.validate()?;
-        let mut run = Run {
-            id: revision(),
-            started_at: at,
-            trigger: trigger.name().into(),
-            ..Default::default()
-        };
+        self.config().validate()?;
+        valid(policy)?;
+        let mut run = Run::begun(revision(), trigger, at);
         for note in terms.notes {
             run.note(note);
         }
         if !trigger.permitted(policy) {
             return Ok(Outcome::idle(run));
         }
-        let seconds = terms.seconds.min(trigger.seconds());
-        let deadline = Instant::now() + Duration::from_secs(seconds);
+        let limit = terms.seconds.min(seconds(trigger));
+        let deadline = Instant::now() + Duration::from_secs(limit);
         // Pressure stops once space is back at the target, whatever else it
         // selected; a skipped candidate does not stop it.
         let target = trigger == Trigger::Pressure;
         let target = target.then(|| policy.target_free_gib.saturating_mul(GIB));
-        let mut pass = Pass::start(self, policy, cancel, deadline, run, target);
-        let resuming = pass.resume(self.owners);
-        self.sweep(&mut pass, snapshot, trigger, &resuming);
+        let mut pass = Pass::start(self, policy, cancel, deadline, run, target)?;
+        pass.finish_earlier();
+        self.sweep(&mut pass, snapshot, trigger);
         // A reused inventory may be what fell short: measured again, once.
         if let Some(rescan) = terms.rescan
             && pass.short()
             && let Some(fresh) = rescan(&mut pass.run)
         {
             pass.measured = pass.run.removed;
-            self.sweep(&mut pass, &fresh, trigger, &resuming);
+            self.sweep(&mut pass, &fresh, trigger);
         }
         let nothing = pass.target.is_some() && pass.conclude();
         let changed = pass.run.removed > pass.measured;
@@ -261,14 +236,11 @@ impl<'a> Cleanup<'a> {
     // intersected with the selected eligible paths. Unknown free space is
     // never pressure. A pressure run still short of its target then goes on
     // to what free space may select beyond the plan.
-    fn sweep(&self, pass: &mut Pass, snapshot: &Snapshot, trigger: Trigger, resuming: &[PathBuf]) {
+    fn sweep(&self, pass: &mut Pass, snapshot: &Snapshot, trigger: Trigger) {
         let available = pass.free().unwrap_or(u64::MAX);
         let checked = replan(snapshot, pass.policy, pass.at, trigger, available);
         pass.membership = self.membership(snapshot, &checked);
-        let reach = |c: &&Candidate| {
-            !resuming.iter().any(|path| c.path.starts_with(path))
-                && self.owners.include(&c.kind, &c.project)
-        };
+        let reach = |c: &&Candidate| self.owners.include(c.kind, &c.project);
         let chosen: Vec<_> = (checked.candidates.iter())
             .filter(|c| self.chosen(c, snapshot, trigger))
             .filter(reach)
@@ -287,7 +259,7 @@ impl<'a> Cleanup<'a> {
     // unattended one what it selected itself. No plan selects a kind removed
     // only on request: naming its owner in a manual request is the selection.
     fn chosen(&self, candidate: &Candidate, reviewed: &Snapshot, trigger: Trigger) -> bool {
-        if on_request(&candidate.kind) {
+        if on_request(candidate.kind) {
             return !trigger.unattended() && !candidate.protected;
         }
         let selected = |c: &Candidate| c.path == candidate.path && c.eligible;
@@ -297,7 +269,7 @@ impl<'a> Cleanup<'a> {
     // when a band is selected: carried by an inventory just measured, saved
     // or not (a full disk), else the saved one.
     fn membership(&self, snapshot: &Snapshot, checked: &Snapshot) -> Option<Membership> {
-        let selected = |c: &Candidate| units::band(&c.kind) && c.eligible;
+        let selected = |c: &Candidate| units::band(c.kind) && c.eligible;
         let scan = snapshot.unit_scan.as_ref()?;
         if !checked.candidates.iter().any(selected) {
             return None;
@@ -305,7 +277,7 @@ impl<'a> Cleanup<'a> {
         let carried = snapshot.membership.as_ref();
         match carried.filter(|membership| membership.revision == scan.revision) {
             Some(membership) => Some(membership.clone()),
-            None => state::membership(self.config, &scan.revision),
+            None => state::membership(self.holder, &scan.revision),
         }
     }
 }
@@ -318,15 +290,17 @@ fn fallback(checked: &Snapshot, pass: &Pass, trigger: Trigger) -> Vec<Candidate>
         return vec![];
     }
     let pruned: HashSet<&Path> = (checked.candidates.iter())
-        .filter(|c| c.eligible && units::band(&c.kind))
-        .filter_map(|c| units::profile_of(&c.path, &c.kind))
+        .filter(|c| c.eligible && units::band(c.kind))
+        .filter_map(|c| units::profile_of(&c.path, c.kind))
         .collect();
     let left = |c: &&Candidate| {
-        !c.eligible && spare(c, pass.policy, pass.at) && !pruned.contains(c.path.as_path())
+        !c.eligible
+            && spare(c, pass.policy, &pass.pins, pass.at)
+            && !pruned.contains(c.path.as_path())
     };
     let selected = |c: &Candidate| Candidate {
         eligible: true,
-        reason: DISK_SPACE_LOW.into(),
+        reason: Reason::DiskSpaceLow,
         ..c.clone()
     };
     checked
@@ -340,59 +314,61 @@ fn fallback(checked: &Snapshot, pass: &Pass, trigger: Trigger) -> Vec<Candidate>
 // Progress and history are reports, never deletion instructions. Failing to
 // write them (a full disk is exactly when cleanup matters) must not stop the
 // cleanup or turn its result into an error; the returned run says so.
-struct Checkpoint {
-    path: PathBuf,
+struct Checkpoint<'a> {
+    holder: &'a Owner,
     // False when an earlier run's checkpoint could not be recovered: keep it
     // for a later recovery rather than overwrite or delete it.
     owned: bool,
     failed: bool,
 }
-impl Checkpoint {
+impl Checkpoint<'_> {
     fn save(&mut self, run: &mut Run) {
         if !self.owned {
             return;
         }
-        if let Err(error) = state::save(&self.path, run)
+        if let Err(error) = state::save(self.holder, Kept::Running, run)
             && !std::mem::replace(&mut self.failed, true)
         {
-            eprintln!("storage-daemon: cleanup checkpoint not saved: {error:#}");
+            tracing::error!("cleanup checkpoint not saved: {error:#}");
             run.note(format!("Progress checkpoint not saved: {error:#}"));
         }
     }
-    fn finish(self, config: &Config, run: &mut Run) {
-        match state::record(config, run) {
+    fn finish(self, run: &mut Run) {
+        let holder = self.holder;
+        match state::record(holder, run) {
             Ok(()) => {
                 if self.owned
-                    && let Err(error) = state::remove_if_present(&self.path)
+                    && let Err(error) = state::forget(holder, Kept::Running)
                 {
                     // Recovery recognizes the recorded id; no duplicate row.
-                    eprintln!("storage-daemon: cleanup checkpoint not removed: {error:#}");
+                    tracing::error!("cleanup checkpoint not removed: {error:#}");
                 }
             }
             Err(error) => {
-                eprintln!("storage-daemon: cleanup history not saved: {error:#}");
+                tracing::error!("cleanup history not saved: {error:#}");
                 run.note(format!("History not saved: {error:#}"));
                 // Leave the final result for recovery. If even that fails,
                 // drop the older progress rather than have recovery report
                 // this finished run as interrupted with a lower bound.
-                if self.owned && state::save(&self.path, run).is_err() {
-                    let _ = state::remove_if_present(&self.path);
+                if self.owned && state::save(holder, Kept::Running, run).is_err() {
+                    let _ = state::forget(holder, Kept::Running);
                 }
             }
         }
     }
 }
 
-// One cleanup in progress: its limits, its report and the interrupted caches
-// it leaves for the next cleanup.
+// One cleanup in progress: its limits, its report, and the place where removals happen.
 struct Pass<'a> {
     config: &'a Config,
     policy: &'a Policy,
-    activity: &'a dyn Fn(&str) -> bool,
+    owners: Owners<'a>,
+    activity: &'a dyn Fn(Kind) -> bool,
     expired: &'a dyn Fn(Instant) -> bool,
     available: &'a dyn Fn(&Path) -> Result<u64>,
-    proc: &'a Path,
     slice: Duration,
+    pause: &'a dyn Fn(),
+    looks: Rc<Looks<'a>>,
     cancel: &'a AtomicBool,
     deadline: Instant,
     // The free space a pressure run works towards; None for other triggers.
@@ -406,8 +382,10 @@ struct Pass<'a> {
     // The time the cleanup plans for; ages and last use are judged against it.
     at: u64,
     run: Run,
-    checkpoint: Checkpoint,
-    pending: Vec<Interrupted>,
+    checkpoint: Checkpoint<'a>,
+    vault: Vault,
+    // What the owner keeps, where that is now.
+    pins: Pins,
     // Which units each band of the cleaned snapshot holds, when saved.
     membership: Option<Membership>,
 }
@@ -419,16 +397,19 @@ impl<'a> Pass<'a> {
         deadline: Instant,
         run: Run,
         target: Option<u64>,
-    ) -> Self {
-        let config = cleanup.config;
+    ) -> Result<Self> {
+        let holder = cleanup.holder;
+        let vault = Vault::open(holder, &run.id)?;
         let mut pass = Self {
-            config,
+            config: holder.config(),
             policy,
+            owners: cleanup.owners,
             activity: cleanup.activity,
             expired: cleanup.expired,
             available: cleanup.available,
-            proc: cleanup.proc,
             slice: cleanup.slice,
+            pause: cleanup.pause,
+            looks: Rc::new(Looks::at(cleanup.proc)),
             cancel,
             deadline,
             target,
@@ -438,32 +419,25 @@ impl<'a> Pass<'a> {
             at: run.started_at,
             run,
             checkpoint: Checkpoint {
-                path: state::checkpoint(config),
+                holder,
                 owned: true,
                 failed: false,
             },
-            pending: vec![],
+            vault,
+            pins: Pins::of(policy),
             membership: None,
         };
-        if let Err(error) = state::recover(config) {
+        if let Err(error) = state::recover(holder) {
             pass.checkpoint.owned = false;
             pass.run.note(format!(
                 "An earlier interrupted cleanup is not yet recorded: {error:#}"
             ));
         }
         pass.save_progress();
-        pass.pending = match state::interrupted(config) {
-            Ok(pending) => pending,
-            Err(error) => {
-                pass.run
-                    .note(format!("Interrupted cleanups unavailable: {error:#}"));
-                vec![]
-            }
-        };
-        pass
+        Ok(pass)
     }
     fn stop(&self) -> bool {
-        self.cancel.load(Ordering::Relaxed) || (self.expired)(self.deadline)
+        stopped(self.cancel, self.expired, self.deadline)
     }
     // Whether a pressure run's actual free space has reached its target.
     // Unknown counts as reached: without it, pressure has no reason to go on.
@@ -506,17 +480,8 @@ impl<'a> Pass<'a> {
     fn save_progress(&mut self) {
         self.checkpoint.save(&mut self.run);
     }
-    fn persist(&mut self) -> bool {
-        let result = state::save_interrupted(self.config, &self.pending);
-        if let Err(error) = &result {
-            self.run
-                .note(format!("Interrupted cleanups not saved: {error:#}"));
-        }
-        result.is_ok()
-    }
     fn finish(self) -> Run {
         let Self {
-            config,
             cancel,
             mut run,
             checkpoint,
@@ -524,96 +489,38 @@ impl<'a> Pass<'a> {
         } = self;
         run.timed_out = run.cancelled && !cancel.load(Ordering::Relaxed);
         run.finished_at = now();
-        checkpoint.finish(config, &mut run);
+        checkpoint.finish(&mut run);
         run
     }
-    // A removal that failed. False when it had already unlinked something.
+    // What an earlier cleanup has taken out of a cache and not deleted to the end. It was
+    // compared with what was measured and is in no cache any more, but it still is whose it
+    // was, and what it was. A pressure run does it while space is short.
+    fn finish_earlier(&mut self) {
+        if !self.vault.has_left() || self.stop() || self.reached() {
+            return;
+        }
+        match self.finish_leftovers() {
+            Ok(whole) => self.run.cancelled |= !whole,
+            Err(error) => {
+                self.run
+                    .note(format!("What an earlier cleanup has left: {error:#}"));
+            }
+        }
+    }
+    // A removal that failed. False when it had already deleted something.
     fn refused(&mut self, path: &Path, before: usize, error: &anyhow::Error) -> bool {
         self.run.skipped += 1;
         if self.run.removed == before {
             return true;
         }
-        // Changed underneath the removal: something is using it. Never
-        // resumed; the next scan measures it again.
+        // Changed underneath the removal: something is using it. The next scan measures
+        // what is left of it.
         self.run.partial.push(path.into());
         self.run.note(format!(
-            "{}: partially removed, then {error}",
+            "{}: partially removed, then {error:#}",
             path.display()
         ));
         false
-    }
-    // Finish what an earlier run left half-deleted before anything else: a
-    // partial node_modules or Gradle cache is broken, and the unlinks made it
-    // look freshly written, so a scan would protect it as warm. Only markers
-    // within this cleanup's reach (see Owners) are touched; every other one
-    // is kept exactly as it was. Returns every marked path, so that none is
-    // cleaned afresh.
-    fn resume(&mut self, owners: Owners) -> Vec<PathBuf> {
-        let markers = std::mem::take(&mut self.pending);
-        let resuming: Vec<PathBuf> = markers.iter().map(|m| m.path.clone()).collect();
-        let mut touched = false;
-        for marker in markers {
-            if !owners.include(&marker.kind, &marker.project) {
-                self.pending.push(marker);
-                continue;
-            }
-            touched = true;
-            if self.stop() {
-                self.run.cancelled = true;
-                self.pending.push(marker);
-                continue;
-            }
-            if let Some(kept) = self.finish_interrupted(marker) {
-                self.pending.push(kept);
-            }
-            self.run.cancelled |= self.stop();
-        }
-        if touched {
-            self.persist();
-            self.save_progress();
-        }
-        resuming
-    }
-    // The marker to keep for a later cleanup, if any.
-    fn finish_interrupted(&mut self, marker: Interrupted) -> Option<Interrupted> {
-        let candidate = marker.candidate();
-        let shown = marker.path.display().to_string();
-        if !caches::resumable(self.config, &candidate) || self.policy.pins(&marker.path) {
-            self.run.note(format!(
-                "{shown}: no longer a recognized, unpinned cache; left as is"
-            ));
-            return None;
-        }
-        let before = self.run.removed;
-        match self.remove(&candidate, Expect::Resume(&marker)) {
-            Ok(removal) if removal.complete => {
-                self.run.resumed.push(marker.path);
-                None
-            }
-            Ok(removal) => {
-                self.run.partial.push(marker.path.clone());
-                self.run.note(format!(
-                    "{shown}: still partially removed; continuing at the next cleanup"
-                ));
-                Some(if removal.changed {
-                    Interrupted {
-                        at_ns: now_ns(),
-                        ..marker
-                    }
-                } else {
-                    marker
-                })
-            }
-            Err(error) if error.is::<Stale>() => {
-                self.run.note(format!("{shown}: {error}; left as is"));
-                None
-            }
-            Err(error) => self.refused(&marker.path, before, &error).then(|| {
-                self.run
-                    .note(format!("{shown}: completion deferred: {error}"));
-                marker
-            }),
-        }
     }
     // Each candidate in order, until stopped or at a pressure run's target.
     // The Cargo registry's crates go together where the first comes, under
@@ -628,10 +535,10 @@ impl<'a> Pass<'a> {
             if self.reached() {
                 return;
             }
-            if candidate.kind != CARGO_REGISTRY {
+            if candidate.kind != Kind::CargoRegistry {
                 self.clean(candidate);
             } else if !std::mem::replace(&mut registry, true) {
-                let crates = candidates.iter().filter(|c| c.kind == CARGO_REGISTRY);
+                let crates = candidates.iter().filter(|c| c.kind == Kind::CargoRegistry);
                 self.clean_registry(crates);
             }
         }
@@ -641,7 +548,7 @@ impl<'a> Pass<'a> {
     // counted in one note rather than one each.
     fn clean_registry<'c>(&mut self, crates: impl Iterator<Item = &'c &'c Candidate>) {
         let home = &self.config.home;
-        let locks = match caches::native_locks(CARGO_REGISTRY, home, home) {
+        let locks = match caches::native_locks(Kind::CargoRegistry, home, home) {
             Ok(locks) => locks,
             Err(error) => {
                 let count = crates.count();
@@ -663,51 +570,45 @@ impl<'a> Pass<'a> {
     }
     fn clean(&mut self, candidate: &Candidate) {
         let path = &candidate.path;
-        if !caches::recognized(self.config, candidate) || self.policy.pins(path) {
+        if !caches::recognized(self.config, candidate) || self.pins.hold(path) {
             self.run.skipped += 1;
             self.run
                 .note(format!("Preserved unrecognized path {}", path.display()));
             return;
         }
-        if units::band(&candidate.kind) {
+        if units::band(candidate.kind) {
             self.prune(candidate);
         } else {
             self.clean_whole(candidate);
         }
         self.run.cancelled |= self.stop();
+        self.vault.keep_room();
         self.save_progress();
     }
     fn clean_whole(&mut self, candidate: &Candidate) {
         let path = &candidate.path;
         let before = self.run.removed;
-        match self.remove(candidate, Expect::Measured(candidate.fingerprint)) {
+        match self.remove(candidate) {
             Ok(removal) if removal.complete || !removal.changed => {}
-            Ok(removal) => {
+            Ok(_) => {
                 self.run.partial.push(path.clone());
-                let resumable = self.pending.len() < 64 && {
-                    self.pending.push(Interrupted::new(candidate, removal.root));
-                    self.persist()
-                };
-                let next = if resumable {
-                    "it is finished first at the next cleanup"
-                } else {
-                    "it waits for a later scan"
-                };
                 self.run.note(format!(
-                    "{}: partially removed when cleanup stopped; {next}",
+                    "{}: partially removed when cleanup stopped; what was taken out waits for \
+                     the next cleanup that may have it, and what is left in its place waits for \
+                     the next scan",
                     path.display()
                 ));
             }
             Err(error) => {
                 if self.refused(path, before, &error) {
-                    self.run.note(format!("{}: {error}", path.display()));
+                    self.run.note(format!("{}: {error:#}", path.display()));
                 }
             }
         }
     }
     // A band: each cold unit its scan listed, removed alone under the
     // profile's locks. A unit that fails a check is skipped and the band goes
-    // on. Nothing is ever resumed: the next scan lists what is left.
+    // on. The next scan lists what is left.
     fn prune(&mut self, band: &Candidate) {
         let shown = band.path.display().to_string();
         match self.prune_units(band) {

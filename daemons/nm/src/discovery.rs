@@ -10,7 +10,10 @@ use nm_api::model::{DiscoveredService, DiscoveryAddress, DiscoverySnapshot, Disc
 use nm_api::params::AddressFamily;
 use zbus::{Connection, Proxy};
 
-use crate::error::{DomainError, ErrorOperation, ensure_domain};
+use crate::error::{
+    DomainError, ErrorCode, ErrorOperation, ErrorSource, Problem, Rule, ensure_domain, field_name,
+    service_is_absent,
+};
 
 pub(crate) const RESOLVED_DESTINATION: &str = "org.freedesktop.resolve1";
 pub(crate) const RESOLVED_PATH: &str = "/org/freedesktop/resolve1";
@@ -36,6 +39,17 @@ type ResolveRecordReply = (Vec<ResolvedRecord>, u64);
 const DNS_CLASS_IN: u16 = 1;
 const DNS_TYPE_PTR: u16 = 12;
 const MAX_DISCOVERY_INSTANCES: usize = 128;
+/// The most places (SRV records) of one instance that are told. A service of mDNS is at one,
+/// and RFC 6763 (section 5) has more only for servers that share their work.
+const MAX_PLACES: usize = 8;
+/// The most bytes of text of one instance that are told, as they are in its TXT record. RFC 6763
+/// (section 6.2) has 200 for what a device usually says, 400 for a printer, and advises against
+/// more than 1300. This is three times that.
+const MAX_TEXT: usize = 4096;
+/// The most bytes of memory for the services of one answer. Written down they are less, so the
+/// answer is never one that is refused for its length.
+const MAX_SERVICES: usize =
+    <nm_api::network::DiscoverServices as shelllist_daemon_core::api::Call>::MOST_ANSWER as usize;
 const DISCOVERY_TIMEOUT: Duration = Duration::from_secs(8);
 const INSTANCE_TIMEOUT: Duration = Duration::from_secs(2);
 // SD_RESOLVED_MDNS_IPV4 / SD_RESOLVED_MDNS_IPV6: never fall back to
@@ -65,6 +79,8 @@ impl ServiceQuery {
         if name.as_ref().is_some_and(|name| name.len() > 63) {
             return Err(DomainError::validation(
                 ErrorOperation::Discovery,
+                field_name!("name"),
+                Rule::Length { least: 1, most: 63 },
                 "DNS-SD service instance names must not exceed 63 bytes",
             )
             .into());
@@ -73,6 +89,11 @@ impl ServiceQuery {
         if interface_index < 0 {
             return Err(DomainError::validation(
                 ErrorOperation::Discovery,
+                field_name!("interface_index"),
+                Rule::Range {
+                    least: 0,
+                    most: i32::MAX.into(),
+                },
                 "discovery interface_index must be zero or a positive interface index",
             )
             .into());
@@ -118,7 +139,7 @@ pub(crate) async fn resolve_services(
     )
     .await
     .map_err(|_| discovery_timeout())?
-    .map_err(|error| ensure_domain(ErrorOperation::Discovery, error.into()))?;
+    .map_err(unresolved)?;
     resolve_with_proxy(&proxy, query, deadline).await
 }
 
@@ -130,7 +151,15 @@ async fn resolve_with_proxy(
     match query.name.as_deref() {
         Some(instance) => resolve_one(proxy, query, query.interface_index, instance, deadline)
             .await
-            .map(|reply| snapshot_from_reply(query, reply)),
+            .map(|reply| {
+                let mut heard = Heard::default();
+                let response_flags = heard.take(reply);
+                DiscoverySnapshot {
+                    services: heard.services,
+                    warnings: heard.warnings,
+                    ..empty_snapshot(query, response_flags)
+                }
+            }),
         None => browse(proxy, query, deadline).await,
     }
 }
@@ -158,7 +187,23 @@ async fn resolve_one(
     )
     .await
     .map_err(|_| discovery_timeout())?
-    .map_err(|error| ensure_domain(ErrorOperation::Discovery, error.into()))
+    .map_err(unresolved)
+}
+
+/// What the resolver said no with, or that there is none.
+fn unresolved(error: zbus::Error) -> anyhow::Error {
+    if service_is_absent(&error) {
+        return DomainError::new(
+            ErrorCode::NotFound,
+            ErrorOperation::Discovery,
+            ErrorSource::Dbus,
+            "systemd-resolved does not run",
+        )
+        .said(Problem::NoResolver)
+        .with_cause(error.into())
+        .into();
+    }
+    ensure_domain(ErrorOperation::Discovery, error.into())
 }
 
 fn discovery_timeout() -> anyhow::Error {
@@ -193,23 +238,27 @@ async fn browse(
     {
         Ok(reply) => reply,
         Err(error) if empty_browse_error(&error) => return Ok(empty_snapshot(query, 0)),
-        Err(error) => return Err(ensure_domain(ErrorOperation::Discovery, error.into())),
+        Err(error) => return Err(unresolved(error)),
     };
 
     let (records, response_flags) = reply;
-    let (instances, mut warnings) = browse_instances(records, query);
-    let (services, response_flags) = resolve_instances(
+    let (instances, warnings) = browse_instances(records, query);
+    let mut heard = Heard {
+        warnings,
+        ..Heard::default()
+    };
+    let response_flags = resolve_instances(
         proxy,
         query,
         instances,
         response_flags,
-        &mut warnings,
+        &mut heard,
         deadline,
     )
     .await;
     Ok(DiscoverySnapshot {
-        services,
-        warnings,
+        services: heard.services,
+        warnings: heard.warnings,
         ..empty_snapshot(query, response_flags)
     })
 }
@@ -262,10 +311,9 @@ async fn resolve_instances(
     query: &ServiceQuery,
     instances: Vec<(i32, String)>,
     mut response_flags: u64,
-    warnings: &mut Vec<String>,
+    heard: &mut Heard,
     deadline: Instant,
-) -> (Vec<DiscoveredService>, u64) {
-    let mut services = Vec::new();
+) -> u64 {
     // A stale instance must not hold up every other device. Bound concurrency
     // as well as elapsed time; dropping the stream cancels outstanding calls.
     let mut resolutions = futures::stream::iter(instances)
@@ -278,24 +326,24 @@ async fn resolve_instances(
         .buffer_unordered(8);
     loop {
         if Instant::now() >= deadline {
-            warnings.push("mDNS discovery deadline exceeded; results are incomplete".to_string());
+            let late = "mDNS discovery deadline exceeded; results are incomplete";
+            heard.warnings.push(late.to_string());
             break;
         }
         let Some((interface, instance, reply)) = resolutions.next().await else {
             break;
         };
         match reply {
-            Ok(reply) => {
-                let snapshot = snapshot_from_reply(query, reply);
-                response_flags |= snapshot.response_flags;
-                services.extend(snapshot.services);
-            }
-            Err(error) => warnings.push(format!(
+            Ok(reply) => response_flags |= heard.take(reply),
+            Err(error) => heard.warnings.push(format!(
                 "could not resolve DNS-SD instance {instance} on interface {interface}: {error:#}"
             )),
         }
+        if heard.is_full {
+            break;
+        }
     }
-    (services, response_flags)
+    response_flags
 }
 
 fn empty_snapshot(query: &ServiceQuery, response_flags: u64) -> DiscoverySnapshot {
@@ -312,16 +360,49 @@ fn empty_snapshot(query: &ServiceQuery, response_flags: u64) -> DiscoverySnapsho
     }
 }
 
-fn snapshot_from_reply(query: &ServiceQuery, reply: ResolveServiceReply) -> DiscoverySnapshot {
-    let (services, txt, canonical_name, canonical_type, canonical_domain, response_flags) = reply;
-    let txt = txt.into_iter().map(txt_record).collect::<Vec<_>>();
-    let services = services
-        .into_iter()
-        .map(
-            |(priority, weight, port, hostname, addresses, canonical_hostname)| DiscoveredService {
-                instance: canonical_name.clone(),
-                service_type: canonical_type.clone(),
-                domain: canonical_domain.clone(),
+/// What is there to tell. Anybody on the network can answer a question of mDNS, and as much as
+/// they like, so each has its share of this and all together have an end.
+#[derive(Default)]
+struct Heard {
+    services: Vec<DiscoveredService>,
+    warnings: Vec<String>,
+    /// What the services take of [`MAX_SERVICES`].
+    bytes: usize,
+    is_full: bool,
+}
+
+impl Heard {
+    /// Gives the flags of the reply.
+    fn take(&mut self, reply: ResolveServiceReply) -> u64 {
+        let (places, texts, instance, service_type, domain, response_flags) = reply;
+        let mut left = MAX_TEXT;
+        let (said, places_said) = (texts.len(), places.len());
+        let txt: Vec<_> = texts
+            .into_iter()
+            .map_while(|text| {
+                // Its length is a byte of the record as well.
+                left = left.checked_sub(text.len() + 1)?;
+                Some(txt_record(text))
+            })
+            .collect();
+        if txt.len() < said {
+            self.warnings.push(format!(
+                "left out what DNS-SD instance {instance} says after {MAX_TEXT} bytes of text"
+            ));
+        }
+        if places_said > MAX_PLACES {
+            self.warnings.push(format!(
+                "left out {} of the places of DNS-SD instance {instance}",
+                places_said - MAX_PLACES
+            ));
+        }
+        for (priority, weight, port, hostname, addresses, canonical_hostname) in
+            places.into_iter().take(MAX_PLACES)
+        {
+            let service = DiscoveredService {
+                instance: instance.clone(),
+                service_type: service_type.clone(),
+                domain: domain.clone(),
                 hostname,
                 canonical_hostname,
                 port,
@@ -329,13 +410,37 @@ fn snapshot_from_reply(query: &ServiceQuery, reply: ResolveServiceReply) -> Disc
                 weight,
                 addresses: addresses.into_iter().map(discovery_address).collect(),
                 txt: txt.clone(),
-            },
-        )
-        .collect();
-    DiscoverySnapshot {
-        services,
-        ..empty_snapshot(query, response_flags)
+            };
+            self.bytes += size_in_memory(&service);
+            if self.bytes > MAX_SERVICES {
+                self.is_full = true;
+                let full = "the devices say more than one answer has; results are incomplete";
+                self.warnings.push(full.to_string());
+                break;
+            }
+            self.services.push(service);
+        }
+        response_flags
     }
+}
+
+fn size_in_memory(service: &DiscoveredService) -> usize {
+    let one = |text: &Option<String>| text.as_ref().map_or(0, String::len);
+    let texts = service.txt.iter().map(|text| {
+        size_of::<DiscoveryTxtRecord>() + one(&text.key) + one(&text.value) + text.raw_hex.len()
+    });
+    let addresses = service.addresses.iter().map(|it| {
+        size_of::<DiscoveryAddress>() + it.address.len() + it.raw_hex.len() + it.family.len()
+    });
+    let names = [
+        &service.instance,
+        &service.service_type,
+        &service.domain,
+        &service.hostname,
+        &service.canonical_hostname,
+    ];
+    let names = names.into_iter().map(|name| name.len());
+    size_of::<DiscoveredService>() + texts.chain(addresses).chain(names).sum::<usize>()
 }
 
 fn empty_browse_error(error: &zbus::Error) -> bool {
@@ -466,6 +571,8 @@ fn validate_service_type(service_type: &str) -> Result<()> {
     } else {
         Err(DomainError::validation(
             ErrorOperation::Discovery,
+            field_name!("service_type"),
+            Rule::Form,
             "service_type must be one DNS-SD type such as _googlecast._tcp",
         )
         .into())
@@ -484,14 +591,13 @@ fn hex(bytes: &[u8]) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{AddressFamily, ServiceQuery, snapshot_from_reply};
+    use super::Heard;
 
     mod dbus;
 
     #[test]
     #[ignore = "opt-in release timing/allocation benchmark"]
     fn benchmark_discovery_snapshot() -> anyhow::Result<()> {
-        let query = ServiceQuery::new("_googlecast._tcp".into(), None, None, AddressFamily::Any)?;
         let reply = (
             vec![
                 (
@@ -502,7 +608,7 @@ mod tests {
                     vec![(3, 2, vec![192, 0, 2, 10])],
                     "device.local".into()
                 );
-                16
+                super::MAX_PLACES
             ],
             vec![b"fn=Living Room".to_vec(), vec![0xff, 0]],
             "Living Room".into(),
@@ -511,11 +617,13 @@ mod tests {
             16,
         );
         crate::test_support::performance::measure(
-            "discovery_snapshot_16_services",
+            "discovery_snapshot_8_services",
             500,
             || reply.clone(),
             |reply| {
-                std::hint::black_box(snapshot_from_reply(&query, reply));
+                let mut heard = Heard::default();
+                heard.take(reply);
+                std::hint::black_box(heard.services);
                 Ok(())
             },
         )

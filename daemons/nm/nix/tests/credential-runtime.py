@@ -12,7 +12,7 @@ import dbus.service
 from dbus.mainloop.glib import DBusGMainLoop
 from gi.repository import GLib
 
-from secret_recovery import Client, registered
+from secret_recovery import Client, Refused, registered
 
 NM = "org.freedesktop.NetworkManager"
 ROOT = "/org/freedesktop/NetworkManager"
@@ -55,11 +55,8 @@ def exercise(address):
     manager = dbus.Interface(system.get_object(NM, ROOT), NM)
     service = dbus.Interface(system.get_object(NM, ROOT + "/Settings"), NM + ".Settings")
     client = Client()
-    client.request("subscribe", streams=["wifi.secret", "wifi.band"])
     registered(client)
-    capabilities = client.call("wifi.secret.capabilities")["secret_agent"]
-    assert capabilities["storage"]["provider"] == "networkmanager"
-    assert not capabilities["keyring"]["persistence_supported"]
+    assert client.call("registered") == "registered=true provider=networkmanager keeps=true"
 
     def props(path):
         return dbus.Interface(system.get_object(NM, path), "org.freedesktop.DBus.Properties")
@@ -82,8 +79,9 @@ def exercise(address):
 
     def activate(path):
         active = manager.ActivateConnection(path, manager.GetDeviceByIpIface("wlan0"), dbus.ObjectPath("/"))
-        event = client.event("wifi.secret", lambda e: e["event"] == "requested" and e["data"]["connection_path"] == str(path))
-        return active, event
+        request, asked_for, *policy = client.event("requested")
+        assert asked_for == str(path), asked_for
+        return active, request, dict(word.split("=") for word in policy)
 
     def connected(active):
         deadline = time.monotonic() + 30
@@ -91,40 +89,38 @@ def exercise(address):
             assert time.monotonic() < deadline, "activation did not succeed"
             time.sleep(0.05)
 
-    def provide(event, save):
-        return client.call("wifi.secret.provide", request_id=event["request_id"], values={"psk": SECRET}, save=save)
+    def provide(request, save):
+        return client.call("provide", request, "save" if save else "once", SECRET)
 
-    def outcome(event):
-        return client.event("wifi.secret", lambda e: e["event"] == "persistence" and e["request_id"] == event["request_id"])["data"]
+    def outcome(request):
+        return client.event("persistence", request)
 
     try:
         persistent = add("runtime-persistent", 0)
-        active, event = activate(persistent)
-        assert event["data"]["save_required"] and event["data"]["save_supported"]
+        active, event, policy = activate(persistent)
+        assert policy["save-required"] == policy["save-supported"] == "true"
         try:
             provide(event, False)
-        except AssertionError as error:
-            assert "temporary-activation-required" in str(error), "wrong retention rejection"
+        except Refused as error:
+            assert "SaveRequired" in str(error), "wrong retention rejection"
         else:
             raise AssertionError("save:false was silently accepted for a system-owned reply")
         assert not disk(persistent).has_option("wifi-security", "psk")
         provide(event, True)  # rejection must leave the original request usable
         connected(active)
         confirmed = outcome(event)
-        assert confirmed["status"] == "stored", confirmed
+        assert confirmed == ["stored=true"], confirmed
         assert disk(persistent)["wifi-security"]["psk"] == SECRET
-        band = client.call("wifi.band.set", path=str(persistent), band="2.4")["result"]["request_id"]
-        status = client.event("wifi.band", lambda e: e.get("request_id") == band and e["event"] in ["succeeded", "failed", "cancelled"])
-        assert status["event"] == "succeeded", status
+        assert client.call("band", str(persistent), "2.4") == "selected"
         assert disk(persistent)["wifi-security"]["psk"] == SECRET
         active = props(manager.GetDeviceByIpIface("wlan0")).Get(NM + ".Device", "ActiveConnection")
         manager.DeactivateConnection(active)
 
         for name, flags in [("runtime-temporary", 2), ("runtime-external-agent", 1)]:
             path = add(name, flags)
-            active, event = activate(path)
-            assert not event["data"]["save_required"] and not event["data"]["save_supported"]
-            assert event["data"]["migration_required"] == (flags == 1)
+            active, event, policy = activate(path)
+            assert policy["save-required"] == policy["save-supported"] == "false"
+            assert policy["migration-required"] == ("true" if flags == 1 else "false")
             provide(event, False)
             connected(active)
             assert not disk(path).has_option("wifi-security", "psk")
@@ -136,24 +132,23 @@ def exercise(address):
         subprocess.run(namespace + ["mount", "--bind", str(KEYFILES), str(KEYFILES)], check=True)
         subprocess.run(namespace + ["mount", "-o", "remount,bind,ro", str(KEYFILES)], check=True)
         try:
-            active, event = activate(readonly)
+            active, event, _ = activate(readonly)
             provide(event, True)
             connected(active)
             failed = outcome(event)
-            assert failed["status"] == "failed", failed
+            assert failed == ["stored=false"], failed
             assert not disk(readonly).has_option("wifi-security", "psk")
             manager.DeactivateConnection(active)
         finally:
             subprocess.run(namespace + ["umount", str(KEYFILES)], check=True)
 
         pending = add("runtime-restart", 2)
-        _, event = activate(pending)
+        _, event, _ = activate(pending)
         subprocess.run(["systemctl", "stop", "NetworkManager"], check=True)
-        client.event("wifi.secret", lambda e: e["event"] == "cancelled" and e["request_id"] == event["request_id"])
+        client.event("cancelled", event)
         subprocess.run(["systemctl", "start", "NetworkManager"], check=True)
         registered(client)
-        stale = provide(event, False)["result"]
-        assert not stale["accepted"]
+        assert provide(event, False) == "accepted=false"
         assert trap.calls == 0, "normal networking contacted Secret Service"
         print("PASS actual SecretAgent: no-save guard, NM storage, temporary/agent policy, disk failure, restart and zero Secret Service calls")
     finally:

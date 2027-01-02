@@ -42,10 +42,10 @@ verifies that the explicit diagnostic still invokes one.
 ## Progress, deadlines and lost events
 
 `operation.status` is owner-scoped and read-only. While a connection runs it
-returns the latest non-secret progress event, elapsed milliseconds,
+returns the latest non-secret state, elapsed milliseconds,
 `cancellation_requested` and `timed_out`. Completion returns the retained terminal
-event (five-minute TTL). Both progress and terminal proof are recorded before
-signal emission; a dropped signal does not require replaying the mutation.
+state (five-minute TTL). Both progress and terminal proof are recorded before
+they are told; a state that was missed does not require replaying the mutation.
 
 The existing per-activation 90-second deadline and bounded alternate-AP policy
 remain. `connect_operation_timeout_ms` additionally bounds the overall attempt
@@ -57,15 +57,21 @@ than infer completion from the deadline. Completed requests are never cancelled
 by the later deadline timer. Completion and cancellation share a task-map
 linearization point: if cancellation wins, a concurrently computed success is
 published/stored as cancelled without portal proof; if completion wins, late
-cancellation cannot queue an activation abort. Terminal signal delivery failure
+cancellation cannot queue an activation abort. That a terminal state did not arrive
 does not replace the retained outcome with a transport error.
 
-Clients can recover after event gaps or a quiet interval using `operation.status`.
-Only an owned terminal result releases their pending connection state. Unknown,
-malformed or failed status reads are not success. Existing transport failure
+A connect whose NetworkManager goes away or begins anew ends with `Lost`, and not with
+`Cancelled`: nobody cancelled it. Whoever ended it first gives it its end, so a connect that
+was cancelled, or ran out of time, before NetworkManager went away stays `Cancelled`. A wrong
+password that was found by then is remembered, however the connect ended, and the same
+password is not tried again at once.
+
+Clients can recover after a quiet interval using `operation.status`.
+Only an owned terminal result releases their pending connection state. Unknown
+or failed status reads are not success. Existing transport failure
 handling remains distinct from operation timeout; mutations must never be
 replayed automatically. Disconnect remains a request/reply method with the shared
 transport timeout, not an invented frontend completion timer.
 
-`deadline_requests_cancellation_without_forging_completion` covers owner fencing,
+`a_deadline_asks_a_connect_to_end_and_does_not_say_that_it_has` covers owner fencing,
 progress recovery, retained running state at expiry and terminal precedence.

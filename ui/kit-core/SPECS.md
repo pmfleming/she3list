@@ -39,6 +39,10 @@ A test can show that a promise is false; it cannot show that it is true. The tes
 | `kit.draft.waited` | `a_waiting_draft_comes_back_over_news`, `a_draft_behind_the_log_comes_back_over_what_was_saved` |
 | `kit.draft.untouched` | `an_edit_in_which_nothing_was_typed_comes_back_with_the_news` |
 | `kit.draft.news` | `escape_gives_the_news_that_came_under_an_open_edit`, `news_under_an_open_edit_are_what_escape_gives` |
+| `kit.draft.enter` | `enter_never_saves_an_old_text_that_nobody_typed`, `enter_saves_nothing_if_the_field_has_come_to_stand_for_several_values`, `nobody_saves_an_old_text_that_nobody_typed` |
+| `kit.draft.again` | `a_field_that_is_opened_again_keeps_its_edit`, `a_field_that_is_opened_again_has_heard_the_news`, `a_mixed_field_that_is_opened_again_is_still_mixed_for_escape` |
+| `kit.draft.tab` | `tab_keeps_what_is_in_the_hand`, `tab_past_a_field_that_does_something_does_nothing`, `tab_saves_nothing_that_enter_would_not`, `a_field_that_leads_on_stays_until_its_value_is_saved` |
+| `kit.draft.refused` | `a_save_that_the_panel_refuses_leaves_the_edit_as_it_was`, `a_refused_save_hears_news`, `an_edit_that_was_saved_does_not_come_back`, `an_edit_does_not_come_back_over_a_value_that_was_replaced` |
 | `kit.draft.valid` | `no_wrong_value_is_saved` |
 | `kit.draft.owner` | `what_is_kept_for_one_thing_stays_with_it` |
 | `kit.save.ends` | `every_save_comes_to_an_end` |
@@ -88,10 +92,12 @@ Decided by the owner on 31 December 2026 and built the same day: the engine chan
 ## What is deliberately not promised
 
 - **That the marker stays in sight whatever the panel does.** A panel can fold its page or open a field nobody sees (question 10 in `ENGINE.md`).
-- **That every lost draft is told to the user.** The original loses some without a word (questions 1, 2, 3, 14, 19, 20). The crate follows it on the screen, so the promise only says that the panel is told: `DraftLost` names the field whenever neither the screen nor the bar shows what became of a draft or of a refused value. If the owner decides that the user must see a word each time, `kit.draft.not_lost` becomes stronger by leaving out `DraftLost`.
+- **That every lost draft is told to the user.** The original loses some without a word (questions 1, 2, 3, 19, 20). The crate follows it on the screen, so the promise only says that the panel is told: `DraftLost` names the field whenever neither the screen nor the bar shows what became of a draft or of a refused value. If the owner decides that the user must see a word each time, `kit.draft.not_lost` becomes stronger by leaving out `DraftLost`.
 - **That Escape gives the news when they are exactly the text that was typed.** The engine cannot tell them from a panel that draws the draft, so Escape gives the older value until the next news. Accepted by the owner on 1 January 2027; `a_draft_that_its_field_holds_already_keeps_the_older_value` shows it.
 - **That every way back to a waiting edit is the one in the contracts.** `kit.draft.waited`, `kit.draft.untouched` and the first half of `kit.draft.news` speak of the one function that opens a carried edit again. That the log, the settings, a question and a new drawing all use it is for the tests in `tests/departures.rs`.
-- **That Enter never saves an old text that nobody typed.** It cannot after the edit was covered. In an open edit that nothing covered the old text stays in sight when news come, and Enter still saves it.
+- **That Tab goes on once the value is saved.** `kit.draft.tab` says what is saved and when Tab stays, and `kit.focus.stop` where a Tab can lead. That the next field is then the one that is open is for the tests, for the panel may do something else before it answers the save.
+- **That a refused save hears the news.** `kit.draft.refused` speaks of a field that is saved and opened again with nothing in between. What is drawn over it or set by the panel meanwhile is for the tests. A new drawing ends it.
+- **What the crate does outside its core.** The model is made of `src/core` and of nothing else. `src/desk` has no contracts: it hands the effects to the panel and brings back its answers, one after another and several at a time, and it makes the sentences. What a panel does with two effects that reach it in one go is for the tests of the panels.
 - **That a `Turn` always ends.** One step always does. But a panel may answer every drawing with another request, for ever.
 - **That two fields or two commands of one drawing have different names.** Decided by the owner on 31 December 2026: it stays a rule for panels. The contracts that need it say so, and in a build with debug assertions, as every test is, `desk::drive` stops at a drawing that breaks it.
 - **What a sentence looks like.** `desk::words` is outside the core.
@@ -100,7 +106,7 @@ Decided by the owner on 31 December 2026 and built the same day: the engine chan
 
 ## What the translator makes of the core
 
-The core was shaped to what Charon and Aeneas accept, as measured on this machine. The whole core goes through in one run: 21,374 lines of Lean on 1 January 2027, no errors. On a quiet machine that takes about six minutes.
+The core was shaped to what Charon and Aeneas accept, as measured on this machine. The whole core goes through in one run: 21,724 lines of Lean on 2 January 2027, no errors. On a quiet machine that takes about four minutes.
 
 ```
 charon cargo --preset=aeneas --start-from kit_core::core --dest-file k.llbc -- --no-default-features
@@ -121,4 +127,4 @@ Rules the code keeps for this, so that nobody undoes them while tidying up:
 
 Nothing in the core needs a model written by hand. One line without a model is left in the output, `!=` on two `bool`s. It comes along with `==` on `bool` and is called nowhere.
 
-The proofs are in `proofs/KitCore`, at the root of the repository. They were checked again on 1 January 2027, when `Choice` and `SearchBox` had each got a part `why`, which no function of the core reads, and on the same day when an open edit had begun to hear what its field holds now.
+The proofs are in `proofs/KitCore`, at the root of the repository. They were checked again on 1 January 2027, when `Choice` and `SearchBox` had each got a part `why`, which no function of the core reads, and on the same day when an open edit had begun to hear what its field holds now. On that day they were made once more, for Enter in an edit in which nobody typed, for a field that is opened again, for Tab, and for the engine's new words. On 2 January 2027 they were made again with the engine that keeps the edit it told to save, and with a fuller `kit.draft.tab` and the new `kit.draft.refused`. On the same day they were made once more, for a field that leads to another state only once its value is saved.

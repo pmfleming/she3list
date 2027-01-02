@@ -128,6 +128,9 @@ pub(crate) enum EngineError {
     Locked(String),
     #[error("{0}")]
     Constraint(String),
+    /// The file system refused something. That says nothing about the contents.
+    #[error("{0}")]
+    Files(String),
     #[error("{0}")]
     Other(String),
 }
@@ -150,6 +153,7 @@ impl From<EngineError> for WriteError {
             }
             EngineError::Unreadable(message)
             | EngineError::Locked(message)
+            | EngineError::Files(message)
             | EngineError::Other(message) => Self::Failed(message),
         }
     }
@@ -165,6 +169,7 @@ impl From<EngineError> for ReadError {
             }
             EngineError::Unreadable(message)
             | EngineError::Locked(message)
+            | EngineError::Files(message)
             | EngineError::Constraint(message)
             | EngineError::Other(message) => Self::Failed(message),
         }

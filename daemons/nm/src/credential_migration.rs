@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, HashMap};
 
 use anyhow::{Context, Result};
-use serde::Serialize;
+
 use zbus::{Connection, OwnedObjectPath, Proxy};
 
 use crate::network_credentials::flag_inventory;
@@ -18,17 +18,12 @@ mod disposal_tests;
 #[cfg(test)]
 mod inventory_tests;
 
-#[derive(Serialize)]
 struct Inventory {
-    schema: u32,
-    read_only: bool,
-    secret_values_read: bool,
     networkmanager_version: String,
     profiles: Vec<Profile>,
     legacy: Legacy,
 }
 
-#[derive(Serialize)]
 struct Profile {
     uuid: String,
     name: String,
@@ -43,14 +38,13 @@ struct Profile {
     legacy_items: Vec<String>,
 }
 
-#[derive(Default, Serialize)]
+#[derive(Default)]
 struct Legacy {
     available: bool,
     error: Option<String>,
     items: Vec<LegacyItem>,
 }
 
-#[derive(Serialize)]
 struct LegacyItem {
     path: String,
     locked: bool,
@@ -65,8 +59,77 @@ struct LegacyItem {
 
 pub async fn run() -> Result<()> {
     let inventory = inventory().await?;
-    println!("{}", serde_json::to_string_pretty(&inventory)?);
+    print!("{}", report(&inventory)?);
     Ok(())
+}
+
+/// For a person. What the names of a provider or a profile have in them stays on its line.
+fn report(inventory: &Inventory) -> Result<String> {
+    use std::fmt::Write as _;
+    let clean = |text: &str| text.replace(char::is_control, " ");
+    let yes = |it| if it { "yes" } else { "no" };
+    let mut text = String::new();
+    writeln!(
+        text,
+        "NetworkManager {}. Nothing was changed, and no secret was read.",
+        inventory.networkmanager_version
+    )?;
+    for profile in &inventory.profiles {
+        writeln!(text, "\n{} ({})", clean(&profile.name), profile.kind)?;
+        writeln!(text, "  UUID: {}", profile.uuid)?;
+        writeln!(text, "  path: {}", profile.path)?;
+        writeln!(text, "  file: {}", clean(&profile.filename))?;
+        writeln!(text, "  unsaved: {}", yes(profile.unsaved))?;
+        writeln!(text, "  version: {}", profile.version)?;
+        writeln!(
+            text,
+            "  permissions: {}",
+            clean(&profile.permissions.join(", "))
+        )?;
+        writeln!(text, "  autoconnect: {}", yes(profile.autoconnect))?;
+        for (name, flags) in &profile.secret_flags {
+            writeln!(text, "  {}: {flags}", clean(name))?;
+        }
+        for item in &profile.legacy_items {
+            writeln!(text, "  legacy item: {item}")?;
+        }
+    }
+    let legacy = &inventory.legacy;
+    match &legacy.error {
+        Some(error) => writeln!(text, "\n{}", clean(error))?,
+        None if !legacy.available => writeln!(text, "\nLegacy metadata unavailable.")?,
+        None => writeln!(text, "\nLegacy items: {}", legacy.items.len())?,
+    }
+    for item in &legacy.items {
+        writeln!(text, "\n{}", item.path)?;
+        writeln!(text, "  locked: {}", yes(item.locked))?;
+        writeln!(
+            text,
+            "  attributes visible: {}",
+            yes(item.attributes_visible)
+        )?;
+        let named = [
+            ("UUID", &item.uuid),
+            ("setting", &item.setting),
+            ("key", &item.key),
+        ];
+        for (name, value) in named {
+            writeln!(
+                text,
+                "  {name}: {}",
+                clean(value.as_deref().unwrap_or("none"))
+            )?;
+        }
+        writeln!(
+            text,
+            "  known by its path only: {}",
+            yes(item.legacy_path_only)
+        )?;
+        for uuid in &item.matched_profiles {
+            writeln!(text, "  profile: {uuid}")?;
+        }
+    }
+    Ok(text)
 }
 
 /// Destructive opt-in: the caller explicitly accepts losing this credential.
@@ -267,9 +330,6 @@ async fn inventory() -> Result<Inventory> {
         "NetworkManager changed during inventory; retry"
     );
     Ok(Inventory {
-        schema: 1,
-        read_only: true,
-        secret_values_read: false,
         networkmanager_version: version,
         profiles,
         legacy,
@@ -365,7 +425,7 @@ async fn legacy_item(
 
 #[cfg(test)]
 mod tests {
-    use super::flag_inventory;
+    use super::{Inventory, Legacy, Profile, flag_inventory, report};
     use crate::variant::{ConnectionSettings, owned_value, value_map};
     use anyhow::Result;
     use std::collections::HashMap;
@@ -390,11 +450,38 @@ mod tests {
                 )]),
             ),
         ]);
-        let encoded = serde_json::to_string(&flag_inventory(&settings)?)?;
-        assert!(!encoded.contains("do-not-print"));
-        assert!(!encoded.contains("cookie"));
-        assert!(encoded.contains("vpn.data.password-flags"));
-        assert_eq!(flag_inventory(&settings)?.len(), 2);
+        let flags = flag_inventory(&settings)?;
+        assert_eq!(flags.len(), 2);
+        let printed = report(&Inventory {
+            networkmanager_version: "1.56.0".into(),
+            profiles: vec![Profile {
+                uuid: "an-uuid".into(),
+                name: "Two\nlines".into(),
+                kind: "vpn".into(),
+                path: "/a/path".into(),
+                filename: String::new(),
+                unsaved: false,
+                version: 7,
+                permissions: Vec::new(),
+                autoconnect: true,
+                secret_flags: flags,
+                legacy_items: vec!["/an/item".into()],
+            }],
+            legacy: Legacy {
+                error: Some("incomplete".into()),
+                ..Default::default()
+            },
+        })?;
+        assert!(!printed.contains("do-not-print"));
+        assert!(!printed.contains("cookie"));
+        for line in [
+            "Two lines (vpn)",
+            "  vpn.data.password-flags: 1",
+            "  legacy item: /an/item",
+            "incomplete",
+        ] {
+            assert!(printed.lines().any(|it| it == line), "{printed}");
+        }
         Ok(())
     }
 }

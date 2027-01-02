@@ -1,90 +1,64 @@
-use anyhow::{Context, Result};
+use anyhow::{Context as _, Result, bail};
 use shelllist_daemon_tokio::Shutdown;
 use std::{
-    path::Path,
-    sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-    },
+    io::{IsTerminal as _, Write as _},
+    path::{Path, PathBuf},
 };
-use storage_daemon::{
-    clean,
-    model::{Trigger, now},
-    scan, service, state, tend,
-};
+use storage_daemon::{load_config, report};
+use tracing_subscriber::EnvFilter;
 
-#[tokio::main]
-async fn main() -> Result<()> {
-    let command = std::env::args().nth(1).unwrap_or_else(|| "daemon".into());
-    if command == "client" {
-        return shelllist_daemon_tokio::run_jsonl_client(
-            shelllist_daemon_tokio::JsonlClientConfig {
-                endpoint: service::ENDPOINT,
-                correlation: shelllist_daemon_tokio::BasicCorrelation,
-                pending_event_limit: 16,
-                max_in_flight_requests: 16,
-                shutdown_timeout: Some(std::time::Duration::from_secs(5)),
-            },
-        )
-        .await;
+const USAGE: &str = "Usage: storage-daemon [daemon|scan]
+
+  daemon  keeps the storage of this session (what it does without a word)
+  scan    has the running daemon measure, and prints what it found";
+
+fn main() -> Result<()> {
+    let mut words = std::env::args().skip(1);
+    let command = words.next();
+    if words.next().is_some() {
+        bail!("{USAGE}");
     }
-    let path = std::env::var("STORAGE_DAEMON_CONFIG")
-        .unwrap_or_else(|_| "/etc/storage-daemon.json".into());
-    let config = state::load_config(Path::new(&path))?;
-    match command.as_str() {
-        "daemon" => service::serve(config, Shutdown::register()?).await,
-        "scan" => inventory(&config, false),
-        "inventory" => inventory(&config, true),
-        "shutdown" => {
-            if let Some(run) = clean::shutdown(&config, Trigger::Shutdown.seconds(), now())? {
-                println!("{}", serde_json::to_string(&run)?);
-            }
+    match command.as_deref() {
+        None | Some("daemon") => {
+            let runtime = tokio::runtime::Runtime::new()?;
+            let ended = runtime.block_on(daemon());
+            // Without a word more to a thread whose step does not end.
+            runtime.shutdown_background();
+            ended
+        }
+        Some("scan") => {
+            let report = report::scan(&runtime_dir()?)?;
+            // Whoever reads only the beginning has closed it, and that is no fault.
+            let _ = std::io::stdout().write_all(report.as_bytes());
             Ok(())
         }
-        "tend" => tending(config).await,
-        _ => anyhow::bail!("Usage: storage-daemon [daemon|client|scan|shutdown|tend]"),
-    }
-}
-
-// The timer's cleanup while running. systemd stops it before shutdown cleanup:
-// SIGTERM stops it at the next file, recording what it left half-removed so
-// that the next cleanup finishes it.
-async fn tending(config: storage_daemon::model::Config) -> Result<()> {
-    let shutdown = Shutdown::register()?;
-    let cancel = Arc::new(AtomicBool::new(false));
-    let stop = Arc::clone(&cancel);
-    let mut work = tokio::task::spawn_blocking(move || tend::tend(&config, now(), &stop));
-    let finished = tokio::select! {
-        finished = &mut work => finished,
-        () = shutdown.wait() => {
-            cancel.store(true, Ordering::Relaxed);
-            work.await
+        Some("help" | "--help" | "-h") => {
+            println!("{USAGE}");
+            Ok(())
         }
-    };
-    if let Some(run) = finished?? {
-        println!("{}", serde_json::to_string(&run)?);
+        Some(_) => bail!("{USAGE}"),
     }
-    Ok(())
 }
 
-// `scan` prints a fresh inventory, measured as a manual scan is. The scheduled
-// `inventory` measures observation roots thoroughly, saves it for the panel
-// and shutdown, and yields to an operation already running.
-fn inventory(config: &storage_daemon::model::Config, scheduled: bool) -> Result<()> {
-    let guard = state::try_lock(config)?;
-    if scheduled && guard.is_none() {
-        return Ok(());
-    }
-    let _guard = guard.context("Another storage inventory or cleanup is running")?;
-    let _announced = state::announce(config, state::Activity::Inventory);
-    let policy = state::policy(config, state::Access::Locked);
-    let cancel = AtomicBool::new(false);
-    if scheduled {
-        let snapshot = scan::inventory(config, &policy, &cancel)?;
-        return state::save_snapshot(config, &snapshot);
-    }
-    let previous = state::snapshot(config, state::Access::Locked);
-    let snapshot = scan::rescan(config, &policy, &cancel, previous.as_ref())?;
-    println!("{}", serde_json::to_string(&snapshot)?);
-    Ok(())
+fn runtime_dir() -> Result<PathBuf> {
+    let directory = std::env::var_os("XDG_RUNTIME_DIR");
+    let directory = directory.context("XDG_RUNTIME_DIR is required for the socket")?;
+    Ok(directory.into())
+}
+
+async fn daemon() -> Result<()> {
+    tracing_subscriber::fmt()
+        .with_writer(std::io::stderr)
+        .with_ansi(std::io::stderr().is_terminal())
+        .with_env_filter(
+            EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| EnvFilter::new("info,storage_daemon=debug")),
+        )
+        .init();
+    // Before anything else: a stop during the start is kept until the daemon listens.
+    let shutdown = Shutdown::register()?;
+    let path = std::env::var_os("STORAGE_DAEMON_CONFIG");
+    let path = path.map_or_else(|| "/etc/storage-daemon.json".into(), PathBuf::from);
+    let config = load_config(Path::new(&path))?;
+    storage_daemon::run(config, &runtime_dir()?, shutdown.wait()).await
 }

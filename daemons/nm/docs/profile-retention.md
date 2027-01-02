@@ -1,6 +1,6 @@
 # Wi-Fi profile retention
 
-`wifi.profile.operation` accepts `{"operation":"set-remember","path":...,"enabled":bool}`.
+`wifi.profile.operation` has the operation `SetRemember { path, enabled }`.
 Saved Wi-Fi profile projections expose optional `remember`: true for persistent
 profiles, false for unsaved/volatile profiles, absent when native state cannot be
 verified. Active network projections prioritize the actual device's active

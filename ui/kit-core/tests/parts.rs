@@ -12,7 +12,7 @@ mod garden;
 
 use garden::Desk;
 use kit_core::core::field::{
-    Control, FieldKey, Mark, Took, Value, moved_pair, shorter_number, typed_number,
+    Control, End, FieldKey, Took, Value, moved_pair, shorter_number, typed_number,
 };
 use kit_core::core::find::{Row, rank, score};
 use kit_core::core::fit::{Part, SIZES, ways};
@@ -59,27 +59,27 @@ fn point(x: i32, width: u32) -> Point {
 #[test]
 fn a_pair_keeps_its_distance() {
     let move_to = |pair, mark, to| moved_pair(pair, mark, to, (0, 100), 5);
-    // Far apart: only the held mark moves.
-    assert_eq!(move_to((20, 80), Mark::Lower, 30), (30, 80));
-    assert_eq!(move_to((20, 80), Mark::Upper, 70), (20, 70));
+    // Far apart: only the edited mark moves.
+    assert_eq!(move_to((20, 80), End::Lower, 30), (30, 80));
+    assert_eq!(move_to((20, 80), End::Upper, 70), (20, 70));
     // Exactly the distance: nothing is pushed yet.
-    assert_eq!(move_to((20, 80), Mark::Lower, 75), (75, 80));
-    assert_eq!(move_to((20, 80), Mark::Upper, 25), (20, 25));
+    assert_eq!(move_to((20, 80), End::Lower, 75), (75, 80));
+    assert_eq!(move_to((20, 80), End::Upper, 25), (20, 25));
     // One more: the other mark is pushed.
-    assert_eq!(move_to((20, 80), Mark::Lower, 76), (76, 81));
-    assert_eq!(move_to((20, 80), Mark::Upper, 24), (19, 24));
-    // At the ends the held mark stops, so that the other still has its place.
-    assert_eq!(move_to((20, 80), Mark::Lower, 99), (95, 100));
-    assert_eq!(move_to((20, 80), Mark::Upper, 1), (0, 5));
-    assert_eq!(move_to((20, 80), Mark::Lower, -9), (0, 80));
-    assert_eq!(move_to((20, 80), Mark::Upper, 900), (20, 100));
+    assert_eq!(move_to((20, 80), End::Lower, 76), (76, 81));
+    assert_eq!(move_to((20, 80), End::Upper, 24), (19, 24));
+    // At the ends the edited mark stops, so that the other still has its place.
+    assert_eq!(move_to((20, 80), End::Lower, 99), (95, 100));
+    assert_eq!(move_to((20, 80), End::Upper, 1), (0, 5));
+    assert_eq!(move_to((20, 80), End::Lower, -9), (0, 80));
+    assert_eq!(move_to((20, 80), End::Upper, 900), (20, 100));
 }
 
 #[test]
 fn a_pair_pushes_by_key_too() {
     let mut desk = Desk::open("main");
     desk.run("tab:two edit:span");
-    // 75-80, the upper mark is held, the distance is 5.
+    // 75-80, the upper mark is edited, the distance is 5.
     for (step, now) in [
         ("Right", "75-81"),
         ("Left Left", "74-79"),
@@ -139,7 +139,7 @@ fn numbers_are_typed_digit_by_digit() {
 fn address(keys: &str) -> (Vec<Option<u32>>, u32, bool) {
     let mut c = Control::Address {
         parts: [Some(192), Some(0), Some(2), Some(7), Some(24)],
-        held: 0,
+        editing: 0,
         moved_on: false,
     };
     let mut fresh = true;
@@ -158,7 +158,7 @@ fn address(keys: &str) -> (Vec<Option<u32>>, u32, bool) {
         let took = c.key(key, false, &mut fresh);
         assert_eq!(took == Took::Nothing, k == 'h', "{k} in {keys}");
     }
-    let (held, wrong) = (c.held(), c.wrong());
+    let (held, wrong) = (c.editing(), c.is_invalid());
     match c {
         Control::Address { parts, .. } => (parts.to_vec(), held, wrong),
         _ => unreachable!(),
@@ -418,13 +418,13 @@ fn a_search_ranks_names() {
     assert_eq!(at("2fan", "fan", "fan"), 3);
     assert_eq!(at("lamp", "fan", "fan"), 4);
 
-    let row = |i: usize, name: &str, quiet| Row {
+    let row = |i: usize, name: &str, away| Row {
         id: RowId(i as u32),
         name: letters(name),
         text: letters(name),
         words: vec![],
         kinds: vec![],
-        quiet,
+        away,
         helper: false,
         allowed: true,
         leads_to: None,
@@ -442,7 +442,7 @@ fn a_search_ranks_names() {
     ];
     let order = |rows: &[Row]| rows.iter().map(|r| r.id.0).collect::<Vec<_>>();
     rank(&mut rows, &[letters("fan")]);
-    // A quiet row comes last, however well it matches; equals keep their order.
+    // A row that is away comes last, however well it matches; equals keep their order.
     assert_eq!(order(&rows), [4, 2, 3, 1, 0]);
     // Without a search the panel's order comes back.
     rank(&mut rows, &[]);
@@ -472,15 +472,15 @@ fn a_pair_always_fits() {
         let lower = from_to(&mut s, min, max - gap);
         let upper = from_to(&mut s, lower + gap, max);
         let to = from_to(&mut s, -300, 300);
-        for mark in [Mark::Lower, Mark::Upper] {
+        for mark in [End::Lower, End::Upper] {
             let (a, b) = moved_pair((lower, upper), mark, to, (min, max), gap);
             assert!(min <= a && b <= max && b - a >= gap);
             match mark {
-                Mark::Lower => {
+                End::Lower => {
                     assert_eq!(a, clamp(to, min, max - gap));
                     assert!(b == upper || (b > upper && b - a == gap));
                 }
-                Mark::Upper => {
+                End::Upper => {
                     assert_eq!(b, clamp(to, min + gap, max));
                     assert!(a == lower || (a < lower && b - a == gap));
                 }
@@ -563,7 +563,7 @@ fn a_ranking_only_reorders() {
                     name,
                     words: vec![],
                     kinds: vec![],
-                    quiet: from_to(&mut s, 0, 3) == 0,
+                    away: from_to(&mut s, 0, 3) == 0,
                     helper: false,
                     allowed: true,
                     leads_to: None,
@@ -579,8 +579,8 @@ fn a_ranking_only_reorders() {
         }
         rank(&mut rows, &[letters("fan")]);
         let value = |r: &Row| {
-            let quiet = if r.quiet { 9 } else { 0 };
-            score(&r.name, &letters("fan"), &letters("fan")) + quiet
+            let away = if r.away { 9 } else { 0 };
+            score(&r.name, &letters("fan"), &letters("fan")) + away
         };
         let order: Vec<(u32, usize)> = rows.iter().map(|r| (value(r), r.place)).collect();
         assert!(order.windows(2).all(|w| w[0] < w[1]), "{order:?}");

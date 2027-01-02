@@ -33,7 +33,7 @@ use kit::tiles::{TileData, Tiles};
 use kit::tokens::{FAMILY, TextSpec, size, space};
 
 use kit_core::core::engine::Focus;
-use kit_core::core::field::{self, Control, Field, Layout, Mark as Which, Value, Zone};
+use kit_core::core::field::{self, Control, End as Which, Field, Layout, Value, Zone};
 use kit_core::core::fit;
 use kit_core::core::ids::{CommandId, FieldId, Label};
 use kit_core::core::say::{Say, Source, Spoken, Tone, spoken};
@@ -440,10 +440,10 @@ impl<P: Looks> PanelView<P> {
             sign: self.panel.tab(tab.id),
             name: self.words(tab.name),
             key: chip(tab.key),
-            tells: if self.engine.tab_is_marked(tab.id) {
+            tells: if self.engine.tab_tells(tab.id) {
                 Some(Tells::Error)
             } else {
-                tab.marked.then_some(Tells::Unsaved)
+                tab.tells.then_some(Tells::Unsaved)
             },
             asleep: self.why_no_tab(tab),
         });
@@ -597,7 +597,7 @@ impl<P: Looks> PanelView<P> {
         let asleep = self.why_off(field);
         let trouble = if asleep.is_some() {
             Trouble::None
-        } else if field.wrong() {
+        } else if field.is_invalid() {
             Trouble::Invalid
         } else if field.failed.is_some() {
             Trouble::Failed
@@ -825,7 +825,7 @@ impl<P: Looks> PanelView<P> {
                     asleep,
                     value,
                     unit,
-                    invalid: field.wrong(),
+                    invalid: field.is_invalid(),
                     editing,
                     fresh: field.fresh,
                 };
@@ -840,7 +840,7 @@ impl<P: Looks> PanelView<P> {
                 min,
                 max,
                 gap,
-                held,
+                editing: which,
                 stops,
             } => {
                 let share = |v: i64| share(stops, v, *min, *max);
@@ -853,7 +853,7 @@ impl<P: Looks> PanelView<P> {
                     values: [said(*lower).into(), said(*upper).into()],
                     least: share(lower + gap),
                     forbidden: look.forbidden.map_or(0., share),
-                    editing: editing.then_some(match held {
+                    editing: editing.then_some(match which {
                         Which::Lower => End::Lower,
                         Which::Upper => End::Upper,
                     }),
@@ -866,7 +866,11 @@ impl<P: Looks> PanelView<P> {
                     Pair::new(data, reporter).into_any_element(),
                 )
             }
-            Control::Address { parts, held, .. } => {
+            Control::Address {
+                parts,
+                editing: which,
+                ..
+            } => {
                 let shown = |part: &Option<u32>| match part {
                     Some(part) => part.to_string().into(),
                     None => SharedString::default(),
@@ -877,9 +881,9 @@ impl<P: Looks> PanelView<P> {
                     asleep,
                     parts: parts.each_ref().map(shown),
                     network: parts[4].unwrap_or(0).min(32),
-                    editing: editing.then_some(*held),
-                    invalid: if field.wrong() {
-                        field::wrong_part(parts)
+                    editing: editing.then_some(*which),
+                    invalid: if field.is_invalid() {
+                        field::invalid_part(parts)
                     } else {
                         None
                     },

@@ -464,7 +464,7 @@ impl Audio {
                 .map(folded_letters)
                 .collect(),
             kinds: Vec::new(),
-            quiet: false,
+            away: false,
             helper: false,
             allowed: true,
             leads_to: Some(MAIN),
@@ -756,7 +756,7 @@ impl Audio {
         let mut picture = |id, sentence: &str, value: String, does: &str, help, along| {
             let control = Control::Own {
                 value: letters(&value),
-                held: 0,
+                editing: 0,
                 up_down: true,
                 left_right: along,
                 said: None,
@@ -766,6 +766,9 @@ impl Audio {
             it.help = Some(help);
             it.does = Some(w.label(does));
             it.acts = true;
+            // Tab keeps a level. Past the other two it does nothing: to keep those would send
+            // a program somewhere, or open the page of one.
+            it.tab_keeps = id == LEVEL;
             it
         };
         let mut all =
@@ -1320,8 +1323,8 @@ impl Audio {
         acts
     }
 
-    /// A field is to be saved.
-    fn saved(&mut self, id: FieldId, value: &Value) -> Vec<Act> {
+    /// A field is to be saved. `held`: the pointer has not let go yet.
+    fn saved(&mut self, id: FieldId, value: &Value, held: bool) -> Vec<Act> {
         self.press = None;
         let to = match value {
             Value::Switch(on) => Some(*on),
@@ -1345,8 +1348,8 @@ impl Audio {
         let turn = match id {
             ROUTE => self.model.send_aim(now),
             // The pointer lets go, and a click may wait for another one. The engine has closed
-            // the field by now.
-            LEVEL if self.model.is_pulled() => {
+            // the field by now. A key does not wait: it is what the click waits for.
+            LEVEL if self.model.is_pulled() && !held => {
                 let turn = self.model.lets_go(now);
                 let waits = self.model.hand.is_some();
                 let mut acts = self.after(vec![turn]);
@@ -1651,7 +1654,10 @@ impl Host for Audio {
             }
             Effect::Command { id, .. } => return self.run(*id, engine),
             Effect::LookAgain => return self.wish(Wish::Read),
-            Effect::Save(id, value) => return self.saved(*id, value),
+            // If the pointer still holds something, it was a key that has saved.
+            Effect::Save(id, value) => {
+                return self.saved(*id, value, engine.gesture().is_some());
+            }
             Effect::Editing(id) => return self.opened(*id),
             Effect::Discarded(id @ (LEVEL | PLAYS | ROUTE)) => {
                 self.open = None;

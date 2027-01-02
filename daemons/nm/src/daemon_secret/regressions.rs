@@ -1,12 +1,17 @@
 use super::{
     ALLOW_INTERACTION, ConnectionSettings, PendingSecretRequest, REQUEST_NEW,
-    SecretPersistenceOutcome, apply_password, apply_stored_values, persistence,
-    resolve_secret_request, session,
+    SecretPersistenceOutcome, apply_password, apply_stored_values, persistence, provide,
+    publish_prompt, resolve_secret_request, session, wait_for_secret_response, watch,
+    with_pending_registry,
 };
 use crate::test_support::{TestPeer, workflows::isolated};
 use anyhow::Result;
+use nm_api::events::SecretEvent;
+use nm_api::params::SecretProvideParams;
+use shelllist_daemon_core::socket::Secret;
 use std::sync::{
-    Arc, Mutex, Weak,
+    Arc, Mutex,
+    atomic::Ordering,
     mpsc::{self, Receiver, Sender},
 };
 use std::time::Duration;
@@ -38,6 +43,103 @@ fn settings(uuid: &str, password: bool) -> ConnectionSettings {
     settings
 }
 
+/// Whoever sees a prompt can answer it at once, and then it was open. Between the two there is
+/// no moment in which an answer is taken from a prompt that is not told to anybody.
+#[test]
+fn an_answer_as_quick_as_can_be_is_for_a_prompt_that_is_open() -> Result<()> {
+    const PROMPTS: usize = 2_000;
+    isolated(
+        concat!(
+            module_path!(),
+            "::an_answer_as_quick_as_can_be_is_for_a_prompt_that_is_open"
+        ),
+        || {
+            let answers = std::thread::spawn(|| {
+                let (begin, mut answered) = (Instant::now(), 0);
+                while answered < PROMPTS && begin.elapsed() < Duration::from_secs(60) {
+                    let seen = with_pending_registry(|it| it.requests.keys().next().cloned());
+                    let Some(request_id) = seen else {
+                        std::hint::spin_loop();
+                        continue;
+                    };
+                    let answer = SecretProvideParams {
+                        request_id,
+                        save: false,
+                        password: Some(Secret::new("synthetic-password".into())),
+                        values: Default::default(),
+                        cancel: false,
+                    };
+                    let taken = provide("frontend", answer).unwrap();
+                    answered += usize::from(taken.accepted);
+                }
+                answered
+            });
+            let (_, _asked) = watch("frontend");
+            for number in 0..PROMPTS {
+                let request = Arc::new(request());
+                let open = publish_prompt(&request, Vec::new());
+                let open = open.map_err(|error| anyhow::anyhow!("prompt {number}: {error}"))?;
+                open.receiver.recv_timeout(Duration::from_secs(5))?;
+            }
+            assert_eq!(answers.join().unwrap(), PROMPTS);
+            Ok(())
+        },
+    )
+}
+
+/// Whoever begins to watch is asked for what comes after that, and can answer all that it is
+/// shown. There is no moment in between.
+#[test]
+fn whoever_is_shown_a_prompt_can_answer_it() -> Result<()> {
+    isolated(
+        concat!(module_path!(), "::whoever_is_shown_a_prompt_can_answer_it"),
+        || {
+            let (_, _asked) = watch("frontend");
+            let (ask, asks) = mpsc::channel::<Arc<PendingSecretRequest>>();
+            let networkmanager = std::thread::spawn(move || {
+                asks.into_iter().all(|request| {
+                    wait_for_secret_response(&request, ConnectionSettings::new(), &mut None).is_ok()
+                })
+            });
+            let (mut shown, mut not_shown) = (0, 0);
+            for number in 0..20_000_u32 {
+                let request = Arc::new(request());
+                let answer = |owner: &str| {
+                    let answer = SecretProvideParams {
+                        request_id: request.id.clone(),
+                        save: false,
+                        password: Some(Secret::new("synthetic-password".into())),
+                        values: Default::default(),
+                        cancel: false,
+                    };
+                    provide(owner, answer).unwrap().accepted
+                };
+                ask.send(Arc::clone(&request))?;
+                for _ in 0..number % 2_000 {
+                    std::hint::spin_loop();
+                }
+                let (open, mut late) = watch("late");
+                while !request.open.load(Ordering::Acquire) {
+                    std::hint::spin_loop();
+                }
+                // It is open a moment before it is told, and both are done under this lock.
+                with_pending_registry(|_| ());
+                let heard = std::iter::from_fn(|| late.events.try_recv().ok());
+                let heard = heard.filter(|event| matches!(&**event, SecretEvent::Requested(_)));
+                let is_shown = heard.count() + open.len() > 0;
+                let is_taken = answer("late");
+                assert_eq!(is_taken, is_shown, "prompt {number}");
+                assert!(is_taken || answer("frontend"), "prompt {number}");
+                *(if is_shown { &mut shown } else { &mut not_shown }) += 1;
+            }
+            drop(ask);
+            assert!(networkmanager.join().unwrap());
+            assert!(shown > 0 && not_shown > 0, "{shown} and {not_shown}");
+            Ok(())
+        },
+    )
+}
+
 struct DeferredReply {
     entered: Sender<()>,
     release: Arc<Mutex<Receiver<()>>>,
@@ -49,11 +151,7 @@ impl DeferredReply {
         let release = self.release.clone();
         persistence::after_reply(
             "synthetic-password".into(),
-            Weak::new(),
-            "test-dispatch".into(),
-            "/test/profile".into(),
-            None,
-            true,
+            Arc::new(request()),
             Some(Box::new(move |_| {
                 entered.send(()).unwrap();
                 release

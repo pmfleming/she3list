@@ -2,9 +2,9 @@
 
 use super::{
     Carried, Edit, Effect, Engine, FieldId, FieldKey, Focus, Goto, Label, Left, SAVE_MS, Say,
-    Selection, StateId, Text, Then, Tone, Value,
+    Selection, Sent, StateId, Text, Then, Tone, Value,
 };
-use crate::core::field::{Control, Took, Zone, copied};
+use crate::core::field::{Control, Field, Took, Zone, copied};
 use crate::core::ids::{KindId, OptionId};
 use crate::core::memory::OnItsWay;
 use crate::core::plain::is;
@@ -38,6 +38,20 @@ impl Engine {
         }
     }
 
+    /// Does the open edit show an old text that nobody typed? News have come, and
+    /// the text stayed in sight because it never changes beneath the caret.
+    fn is_old(&self) -> bool {
+        match (&self.edit, self.field) {
+            (Some(e), Some(i)) => match self.view.fields.get(i) {
+                Some(f) => {
+                    !e.typed && (f.control.value() != e.before || f.mixed != e.mixed.is_some())
+                }
+                None => false,
+            },
+            _ => false,
+        }
+    }
+
     /// Remembers whether anything was typed into the open edit.
     pub(super) fn mark_typed(&mut self, typed: bool) {
         if let Some(e) = &mut self.edit {
@@ -59,15 +73,19 @@ impl Engine {
     }
 
     /// Opens a field for editing. A switch only gets the marker. An edit
-    /// that is open elsewhere is left first.
+    /// that is open elsewhere is left first. One that is open here goes on, and so
+    /// does one that the panel was told to save and has not answered yet.
     pub(super) fn enter(&mut self, place: usize) -> bool {
         if !self.is_ready(place) {
             return false;
         }
-        if self.edit.is_some() && !is(self.field, place) {
+        if self.edit.is_some() {
+            if is(self.field, place) {
+                self.enter_again(place);
+                return true;
+            }
             self.leave();
         }
-        let typed = self.is_typed();
         self.focus = Focus::Field;
         self.field = Some(place);
         self.clear_word();
@@ -78,33 +96,76 @@ impl Engine {
             self.edit = None;
             return true;
         }
-        let before = f.last_good();
-        let mixed = if f.mixed {
-            Some(f.control.value())
-        } else {
-            None
-        };
-        let typed = typed || f.good.is_some();
         f.fresh = true;
         let effect = Effect::Editing(f.id);
-        self.edit = Some(Edit {
-            before,
-            mixed,
-            typed,
-        });
+        let new = opened(f);
+        self.edit = match self.take_sent(place) {
+            Some(edit) => Some(edit),
+            None => Some(new),
+        };
         self.out.push(effect);
         true
     }
 
-    /// Opens a field that may be open already. The original then takes the
-    /// present draft for the old value: question 14.
-    pub(super) fn enter_again(&mut self, place: usize) -> bool {
-        if is(self.field, place) && self.is_changed() && !self.asks() {
+    /// The edit of a field that the panel was told to save, if it has not answered.
+    fn take_sent(&mut self, place: usize) -> Option<Edit> {
+        let Some(s) = self.sent.take() else {
+            return None;
+        };
+        if s.place == place {
+            return Some(s.edit);
+        }
+        self.sent = Some(s);
+        None
+    }
+
+    /// The panel has answered, or it has said by itself what the field holds.
+    pub(super) fn forget_sent(&mut self, place: usize) {
+        let it = match &self.sent {
+            Some(s) => s.place == place,
+            None => false,
+        };
+        if it {
+            self.sent = None;
+        }
+    }
+
+    /// The panel draws this field anew while the marker is elsewhere. If it gets another
+    /// value, nothing of an edit that the panel was told to save is in it any more.
+    pub(super) fn forget_replaced(&mut self, place: usize, new: &Field) {
+        if new.mixed || !self.holds(place, &new.control.value()) {
+            self.forget_sent(place);
+        }
+    }
+
+    /// Opens a field again that is open. What was typed stays typed, and Escape
+    /// gives what the field holds, as before. Only the next digit begins a new
+    /// number, as in any field that was just opened.
+    fn enter_again(&mut self, place: usize) {
+        self.focus = Focus::Field;
+        self.clear_word();
+        if let Some(f) = self.view.fields.get_mut(place) {
+            f.fresh = true;
+            let effect = Effect::Editing(f.id);
+            self.out.push(effect);
+        }
+    }
+
+    /// An edit that is open in this place gives way to a carried one.
+    fn give_way(&mut self, place: usize) {
+        // No panel gets here with an edit that it has not answered: a carried one comes
+        // back only with a new drawing, or after one, and that has ended the other. But
+        // `kit.draft.waited` and its like hold for an engine in any state.
+        self.sent = None;
+        if !is(self.field, place) {
+            return;
+        }
+        if self.is_changed() {
             if let Some(id) = self.field_id() {
                 self.tell(Effect::DraftLost(id));
             }
         }
-        self.enter(place)
+        self.edit = None;
     }
 
     /// The last message goes, unless it tells what was left unchanged.
@@ -245,8 +306,14 @@ impl Engine {
         }
     }
 
-    /// Enter: saves the open edit. It stays open if the service is busy.
+    /// Enter: saves the open edit. It stays open if the service is busy. An old
+    /// text that nobody typed is not saved: the field shows what it holds now, as
+    /// after Escape.
     pub(super) fn save(&mut self) {
+        if self.is_old() {
+            self.drop_edit();
+            return;
+        }
         let Some(place) = self.field else {
             return;
         };
@@ -257,17 +324,13 @@ impl Engine {
             return;
         };
         if let Some(why) = f.wait {
-            if f.control.value() != edit.before && !f.wrong() && !self.asks() {
+            if f.control.value() != edit.before && !f.is_invalid() && !self.asks() {
                 self.say(Say::Own(why), Tone::Why);
                 return;
             }
         }
-        let before = edit.before.clone();
-        if let Some(state) = f.leads_to {
-            self.todo.push(Then::Go(Goto::State(state)));
-        }
-        self.edit = None;
-        self.commit_from(place, Some(before));
+        let edit = self.edit.take();
+        self.commit_from(place, edit);
     }
 
     /// Saves the value of a field.
@@ -275,20 +338,20 @@ impl Engine {
         self.commit_from(place, None);
     }
 
-    /// Saves the value of a field; `before` is the value it had when it was
-    /// opened. Nothing is saved if it is wrong, or a mixed one that was not
-    /// touched.
-    fn commit_from(&mut self, place: usize, before: Option<Value>) {
+    /// Saves the value of a field, which was typed in this edit if it was typed.
+    /// Nothing is saved if it is wrong, or a mixed one that was not touched. Only a
+    /// saved edit leads to another state.
+    fn commit_from(&mut self, place: usize, edit: Option<Edit>) {
         let Some(f) = self.view.fields.get_mut(place) else {
             return;
         };
         if f.mixed {
             return;
         }
-        if f.wrong() {
+        if f.is_invalid() {
             if f.good.is_none() {
-                f.good = Some(match before {
-                    Some(v) => v,
+                f.good = Some(match edit {
+                    Some(e) => e.before,
                     None => f.control.value(),
                 });
             }
@@ -302,14 +365,20 @@ impl Engine {
         let id = f.id;
         let zone = f.zone;
         let acts = f.acts;
+        let edited = edit.is_some();
         let value = f.control.value();
         let owner = self.owner_of(zone);
         if !acts {
             self.memory.keep(owner, id, value.clone());
+        } else if let Some(edit) = edit {
+            self.sent = Some(Sent { place, edit });
         }
         if self.in_settings() && is(self.panel.only, id) {
             self.memory.only = shown_kind(&value);
             self.sift(true);
+        }
+        if edited {
+            self.will_lead_on(place);
         }
         self.todo.push(Then::Saved {
             field: id,
@@ -332,6 +401,7 @@ impl Engine {
 
     /// The panel has seen a save: from now on it is on its way.
     pub(super) fn saved(&mut self, id: FieldId, place: usize, state: StateId, drawing: u32) {
+        self.forget_sent(place);
         if self.in_settings() && self.panel.hides {
             self.sift(true);
         }
@@ -371,16 +441,51 @@ impl Engine {
         }
     }
 
-    /// Tab, after the field before was saved or dropped.
+    /// If this field leads to another state, that comes once the panel has seen the save.
+    fn will_lead_on(&mut self, place: usize) {
+        let drawing = self.drawing;
+        if let Some(f) = self.view.fields.get(place) {
+            if let Some(state) = f.leads_to {
+                self.todo.push(Then::LeadsOn {
+                    state,
+                    place,
+                    drawing,
+                });
+            }
+        }
+    }
+
+    /// A field whose value was saved leads to another state. If the panel has opened it
+    /// again, it cannot take the value, and the engine stays there.
+    pub(super) fn leads_on(&mut self, state: StateId, place: usize, drawing: u32) {
+        if drawing == self.drawing && self.edit.is_some() && is(self.field, place) {
+            return;
+        }
+        self.go(Goto::State(state));
+    }
+
+    /// Tab, after the field before was saved or dropped. It stays at a value that is
+    /// wrong, as Enter does; the next one goes on.
     pub(super) fn next_field(&mut self, from: usize, drawing: u32, forward: bool) {
         // A question has opened, or the edit had to stay open.
         if self.asks() || self.edit.is_some() {
+            return;
+        }
+        if drawing == self.drawing && self.is_refused(from) {
             return;
         }
         if let Some(next) = self.step(forward) {
             if next != from || drawing != self.drawing {
                 self.enter(next);
             }
+        }
+    }
+
+    /// Does the field at a place show a value that could not be saved?
+    fn is_refused(&self, place: usize) -> bool {
+        match self.view.fields.get(place) {
+            Some(f) => f.good.is_some() && f.is_invalid(),
+            None => false,
         }
     }
 
@@ -484,7 +589,7 @@ impl Engine {
             draft: f.control.value(),
             before: edit.before.clone(),
             good: copied(&f.good),
-            held: f.control.held(),
+            editing: f.control.editing(),
             fresh: f.fresh && chosen.is_none(),
             mixed: f.mixed,
             typed: edit.typed,
@@ -532,7 +637,8 @@ impl Engine {
             // That is over: it goes now, or the field holds it again.
             self.tell(Effect::DraftLost(c.field));
         }
-        if !self.enter_again(place) {
+        self.give_way(place);
+        if !self.enter(place) {
             return false;
         }
         let Some(e) = &mut self.edit else {
@@ -552,7 +658,7 @@ impl Engine {
             if c.good.is_some() {
                 f.good = Some(before);
             }
-            f.control.hold(c.held);
+            f.control.edit_part(c.editing);
             if same {
                 f.fresh = c.fresh;
                 if let (Control::Words { text, chosen, .. }, Some(at)) = (&mut f.control, c.chosen)
@@ -589,6 +695,7 @@ impl Engine {
             return;
         }
         let Some(e) = &mut self.edit else {
+            self.learn_sent(place, now, mixed);
             return;
         };
         e.mixed = if mixed { Some(now.clone()) } else { None };
@@ -600,11 +707,37 @@ impl Engine {
         }
     }
 
+    /// The same for an edit that the panel was told to save and has not answered.
+    fn learn_sent(&mut self, place: usize, now: Value, mixed: bool) {
+        if !mixed && self.holds(place, &now) {
+            return;
+        }
+        if let Some(s) = &mut self.sent {
+            if s.place == place {
+                s.edit.mixed = if mixed { Some(now.clone()) } else { None };
+                s.edit.before = now;
+            }
+        }
+    }
+
     /// Resumes a carried edit, or tells the panel that it is gone.
     pub(super) fn resume_or_tell(&mut self, c: &Carried, waited: bool) {
         if !self.resume(c, waited) && c.draft != c.before {
             self.tell(Effect::DraftLost(c.field));
         }
+    }
+}
+
+/// The edit of a field that was just opened.
+fn opened(f: &Field) -> Edit {
+    Edit {
+        before: f.last_good(),
+        mixed: if f.mixed {
+            Some(f.control.value())
+        } else {
+            None
+        },
+        typed: f.good.is_some(),
     }
 }
 
@@ -625,7 +758,7 @@ pub(super) fn kind_value(only: Option<KindId>) -> Value {
 }
 
 /// What is said once a save is done.
-fn says_saved(f: &crate::core::field::Field, after: Option<Label>) -> Say {
+fn says_saved(f: &Field, after: Option<Label>) -> Say {
     if f.secret || f.control.is_note() {
         Say::Saved {
             after,

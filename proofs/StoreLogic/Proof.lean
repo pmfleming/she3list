@@ -447,6 +447,30 @@ theorem contract_store_recovery_a_choice_is_for_one_database :
   intro placing about h
   cases placing <;> cases about <;> simp_all [recovery.is_over]
 
+theorem contract_store_recovery_an_answer_is_for_its_problem :
+    ∀ (a b : recovery.Action) (w : recovery.Chosen) (asked : Option recovery.Diagnosis)
+            (found : recovery.Diagnosis),
+          w ≠ .Nothing → recovery.carried_out a true w asked found = .ok b →
+            recovery.replaces_file b = .ok true → asked = some found := by
+  intro a b w asked found answered h r
+  by_contra other
+  have void : recovery.carried_out a true w asked found =
+      (do let replaces ← recovery.replaces_file a
+          if replaces then .ok .AwaitChoice else .ok a) := by
+    cases w with
+    | Nothing => exact absurd rfl answered
+    | _ =>
+      cases asked with
+      | none => simp [recovery.carried_out]
+      | some asked =>
+        cases asked <;> cases found <;>
+          first
+          | exact absurd rfl other
+          | simp [recovery.carried_out, recovery.same_problem]
+  rw [void] at h
+  cases a <;> simp [recovery.replaces_file] at h <;> subst h <;>
+    simp [recovery.replaces_file] at r
+
 /-! ## Which version of the engine may open the file -/
 
 theorem contract_store_engine_copy_before_upgrade :

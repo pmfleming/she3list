@@ -67,6 +67,15 @@ pub struct Edit {
     pub typed: bool,
 }
 
+/// An edit that the panel was told to save. If it opens the field again before it has
+/// answered, the edit goes on as it was.
+#[cfg_attr(feature = "desk", derive(Debug, PartialEq, Eq, Clone))]
+struct Sent {
+    /// Where its field is.
+    place: usize,
+    edit: Edit,
+}
+
 /// A gesture of the hand on one field.
 #[derive(Clone, Copy)]
 #[cfg_attr(feature = "desk", derive(Debug, PartialEq, Eq))]
@@ -82,7 +91,7 @@ pub struct Gesture {
     /// The panel reads the hand by itself.
     pub own: bool,
     /// The mark of a pair that was taken.
-    pub mark: Option<super::field::Mark>,
+    pub end: Option<super::field::End>,
 }
 
 /// A countdown that runs.
@@ -142,6 +151,12 @@ enum Then {
     },
     /// Go there.
     Go(Goto),
+    /// The panel has seen a save in a field that leads to another state.
+    LeadsOn {
+        state: StateId,
+        place: usize,
+        drawing: u32,
+    },
     /// Tab goes on to the next field.
     NextField {
         from: usize,
@@ -334,6 +349,75 @@ module_contract! {
 }
 
 module_contract! {
+    id = "kit.draft.enter",
+    promise = "While no question is open, and nothing was typed in an open edit, neither Enter nor Tab nor the panel can save an old text: what they save is what the field holds now. If another value than that is in sight, Enter saves nothing and closes the edit, and the field shows what it holds now. This leaves out the short pause after a question, in which a second Enter does nothing.",
+    statement = r#"
+        ∀ (e e' : core.engine.Engine) (now : Std.U64) (i : core.input.Input) (es : List core.input.Effect)
+          (d : core.engine.Edit) (k : Std.Usize) (f : core.field.Field), Rest e → ¬ Asking e → e.edit = some d →
+            d.typed = false → e.field = some k → e.view.fields.val[k.val]? = some f → SavesEdit i →
+              Turn AnyDrawing NoAct now e i es e' →
+                (∀ id v, .Save id v ∈ es →
+                  id = f.id ∧ Shows e k v ∧ HoldsNow e k v ∧ f.mixed = false ∧ d.mixed = none) ∧
+                (∀ press, i = .Key press → press.key = .Enter → e.calm_until.val ≤ now.val → ¬ Shows e k d.before →
+                  e'.edit = none ∧ e'.field = some k ∧ (∀ id v, .Save id v ∉ es) ∧
+                    (CanShow e k (Began d) → Shows e' k (Began d)))
+    "#,
+    definitions = "specs/engine.lean",
+    tier = T4,
+}
+
+module_contract! {
+    id = "kit.draft.tab",
+    promise = "While no question is open, Tab and Shift Tab do with an open edit what Enter does. What the field shows is saved if it may be saved now, and nothing else is. A wrong value is not saved, and a changed one is not while the service is busy. Then the marker stays at the field and the value in sight: a wrong one with its edit closed, as the panel is told, and the other with its edit still open. So a field that leads to another state does not lead there. Only in a field that does something, and that does not say that Tab keeps its value, they save nothing: the panel is told that the edit was dropped, and the field shows again what it holds, if it can, as after Esc. Of a field that stands for several values this says only that nothing is saved. It leaves out an old text that nobody typed, the short pause after a question, in which a second Enter does nothing, and what the panel may do before it answers.",
+    statement = r#"
+        ∀ (e e' : core.engine.Engine) (now : Std.U64) (i : core.input.Input) (es : List core.input.Effect)
+          (d : core.engine.Edit) (k : Std.Usize) (f : core.field.Field) (v : core.field.Value), Rest e → ¬ Asking e →
+            e.edit = some d → e.field = some k → e.view.fields.val[k.val]? = some f →
+              core.field.Control.value f.control = ok v → SavesEdit i → Turn AnyDrawing NoAct now e i es e' →
+                (TabDrops f i → .Discarded f.id ∈ es ∧ (∀ id w, .Save id w ∉ es) ∧
+                  (CanShow e k (Began d) → Shows e' k (Began d))) ∧
+                (¬ TabDrops f i → (∀ press, i = .Key press → press.key = .Enter → e.calm_until.val ≤ now.val) →
+                  d.typed = true ∨ v = d.before ∧ (f.mixed = true ↔ d.mixed ≠ none) →
+                    (MaySave f d v → .Save f.id v ∈ es) ∧
+                    (∀ id w, .Save id w ∈ es → id = f.id ∧ w = v ∧ MaySave f d v) ∧
+                    (f.wait ≠ none → v ≠ d.before → core.field.Field.is_invalid f = ok false →
+                      e'.edit = some d ∧ e'.focus = .Field ∧ e'.field = some k ∧ Shows e' k v ∧ e'.state = e.state) ∧
+                    (f.mixed = false → core.field.Field.is_invalid f = ok true → .Invalid f.id ∈ es ∧
+                      e'.edit = none ∧ e'.focus = .Field ∧ e'.field = some k ∧ Shows e' k v ∧ e'.state = e.state))
+    "#,
+    definitions = "specs/engine.lean",
+    tier = T4,
+}
+
+module_contract! {
+    id = "kit.draft.again",
+    promise = "When a field that is open already is opened again, its edit goes on: what was typed stays in the field and counts as typed, and Esc gives the same as before.",
+    statement = r#"
+        ∀ (e e' : core.engine.Engine) (k : Std.Usize) (opened : Bool), e.edit ≠ none → e.field = some k →
+          core.engine.edit.Engine.enter e k = ok (opened, e') →
+            e'.edit = e.edit ∧ e'.field = some k ∧ ∀ v, Shows e k v → Shows e' k v
+    "#,
+    definitions = "specs/engine.lean",
+    tier = T4,
+}
+
+module_contract! {
+    id = "kit.draft.refused",
+    promise = "When the panel was told to save an open edit of a field that does something, and the next thing it does is to open the field again, the edit goes on as it was: the value stays in the field and counts as typed if it did, and Esc gives the same as before. The field has the marker. As when any field is opened, the next digit begins a new number, and what was said of an older value, that it was refused or not saved, is over.",
+    statement = r#"
+        ∀ (e e1 e2 : core.engine.Engine) (d : core.engine.Edit) (k : Std.Usize) (f : core.field.Field)
+          (v : core.field.Value), e.edit = some d → e.field = some k → e.view.fields.val[k.val]? = some f →
+            f.acts = true → (∀ on, f.control ≠ .Switch on) → .Save f.id v ∉ e.out.val →
+              core.engine.edit.Engine.save e = ok e1 → .Save f.id v ∈ e1.out.val →
+                core.engine.edit.Engine.enter e1 k = ok (true, e2) →
+                  e2.edit = some d ∧ e2.focus = .Field ∧ e2.field = some k ∧ Shows e2 k v ∧
+                    e2.view.fields.val[k.val]? = some (JustOpened f)
+    "#,
+    definitions = "specs/engine.lean",
+    tier = T4,
+}
+
+module_contract! {
     id = "kit.draft.valid",
     promise = "What the user does never saves a value the field itself knows to be wrong. This takes the names of the fields in one drawing to be different.",
     statement = r#"
@@ -341,7 +425,7 @@ module_contract! {
           FieldsDiffer e → User i → Turn AnyDrawing NoAct now e i es e' →
             ∀ id v, .Save id v ∈ es → ∃ f ∈ e.view.fields.val, f.id = id ∧
               ∀ g ∈ e.view.fields.val, g.id = id →
-                ∃ c, core.field.Control.put g.control v = ok c ∧ core.field.Field.wrong (WithControl g c) = ok false
+                ∃ c, core.field.Control.put g.control v = ok c ∧ core.field.Field.is_invalid (WithControl g c) = ok false
     "#,
     definitions = "specs/engine.lean",
     tier = T4,
@@ -451,6 +535,8 @@ pub struct Engine {
     /// The field that has the marker, by its place in `view.fields`.
     field: Option<usize>,
     edit: Option<Edit>,
+    /// The edit that the panel was just told to save, until it has answered.
+    sent: Option<Sent>,
     search_text: Text,
     search_chosen: Selection,
     /// The search and its chosen part before a drawing.
@@ -549,6 +635,7 @@ impl Engine {
             focus: Focus::List,
             field: None,
             edit: None,
+            sent: None,
             search_text: Vec::new(),
             search_chosen: Selection::at(0),
             search_before: None,
@@ -797,6 +884,11 @@ impl Engine {
                 drawing,
             } => self.saved(field, place, state, drawing),
             Then::Go(goto) => self.go(goto),
+            Then::LeadsOn {
+                state,
+                place,
+                drawing,
+            } => self.leads_on(state, place, drawing),
             Then::TimeIsUp => self.time_is_up(),
             Then::NextField {
                 from,

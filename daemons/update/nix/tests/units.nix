@@ -9,7 +9,7 @@ pkgs.testers.runNixOSTest {
   name = "update-units";
   globalTimeout = 600;
   nodes.machine =
-    { config, lib, ... }:
+    { lib, ... }:
     {
       imports = [
         self.nixosModules.session

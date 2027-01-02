@@ -79,7 +79,7 @@ impl ApplicationService {
             .software_revision
             .swap(snapshot.revision, Ordering::AcqRel);
         if previous != snapshot.revision {
-            self.publish_state().await;
+            tell(&self.state_changes, |now| &mut now.catalog);
         }
         if let Some(reason) = self.catalog_trouble() {
             // The categories in it may not be those that the person chose.

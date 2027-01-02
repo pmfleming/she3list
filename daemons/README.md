@@ -85,7 +85,9 @@ develop .#clip` adds the desktop programs for clip's live acceptance runs.
 
 ## Moving a daemon to the binary socket
 
-`app` was moved first, then `update`. [The steps and the traps](../framework/docs/move-to-the-socket.md) are
+`app` was moved first, and then `storage`, which had no socket before and is smaller.
+`update` shows a daemon that also talks to programs of root.
+[The steps and the traps](../framework/docs/move-to-the-socket.md) are
 with the framework.
 
 ## When a daemon ends with an error
@@ -106,16 +108,15 @@ RestartMaxDelaySec=30
 ```
 
 The last two need systemd 254. A service that is stopped, or that ends without an error, stays
-down until it is started, or called over D-Bus if it has a file for that. `app-daemon` and
-`update-daemon` have none: only the session starts them. Somebody who calls or starts a service while it waits does
-not wait with it: systemd starts it at once.
+down until it is started, or called over D-Bus if it has a file for that. `app-daemon`,
+`nm-daemon`, `storage-daemon` and `update-daemon` have none: only the session starts them. Somebody
+who calls or starts a service while it waits does not wait with it: systemd starts it at once.
 
 systemd counts the restarts until the service is stopped, started by hand after a stop, or
 `systemctl --user reset-failed` is used. A long healthy run does not set the count back: after
 four restarts in one session, each later one comes after 30 seconds.
 
-Not like this are the jobs of `storage` and `update`, which end by themselves, and
-`storage-daemon`, which has no `Restart` and runs when it is called. The services of the system
+Not like this are the jobs of `update`, which end by themselves. The services of the system
 (`nm-cast-policy`, `bt-rssi-helper`, `bar-battery-helper`, `location-timezone` and its agent)
 keep the limits they had.
 
@@ -179,6 +180,15 @@ details; `app/src/persistence.rs`, `app/src/service/persistence.rs` and
   takes one or deletes them, and does not guess.
 * **`RefuseBeyond` counts the table before every commit.** Use it for small tables.
 * **The last writes are in the file `-wal`.** A copy of the `.db` alone is not a backup.
+* **A missing `-wal` is not damage.** The store asks with a problem of its own, `MissingLog`, and
+  the database is sound. Where the daemon answers for the person, the answer to this one is
+  `TryAgain`, and never an empty start. Whether the changes are really lost is in
+  `FileHealth::without_log`, and not in the answer: the log may be back by then.
+* **A log that is not the one of the database** is never read. The store asks (`ForeignLog`, for a
+  person `Unclear`). Where the daemon answers for the person, the answer is `go_on_without_log`, and
+  that is also good for a missing one. The log is set aside for seven days.
+  `FileHealth::foreign_logs` has the names and the times, and `detail` should say them, also when
+  the state is `Ready`. A daemon that wipes deletes them: they are in `health().set_aside`.
 * **`EXPLAIN` is refused** by the store. A test of query plans opens a copy of the schema
   with `turso` as a development dependency.
 * **The unoptimised engine is too slow** for the store's time limits. Run the tests with

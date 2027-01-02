@@ -1,6 +1,6 @@
 # Native NM storage semantics gate, independent of nm-daemon/Secret Service.
 # All credentials and network interfaces belong to this disposable VM.
-{ pkgs, nmPackage ? pkgs.networkmanager, daemonPackage ? null }:
+{ pkgs, nmPackage ? pkgs.networkmanager, daemonPackage ? null, testCaller ? null }:
 pkgs.testers.runNixOSTest {
   name = "nm-credential-storage-${nmPackage.version}${pkgs.lib.optionalString (daemonPackage != null) "-writer"}";
   globalTimeout = 300;
@@ -17,7 +17,7 @@ pkgs.testers.runNixOSTest {
     environment.systemPackages = [
       pkgs.hostapd
       (pkgs.python3.withPackages (p: [ p.dbus-python p.pygobject3 ]))
-    ] ++ pkgs.lib.optional (daemonPackage != null) daemonPackage;
+    ] ++ pkgs.lib.optionals (daemonPackage != null) [ daemonPackage testCaller ];
     environment.etc."nm-test/credential-storage.py".source = ./credential-storage.py;
     environment.etc."nm-test/credential-writer.py".source = ./credential-writer.py;
     environment.etc."nm-test/credential_runtime.py".source = ./credential-runtime.py;

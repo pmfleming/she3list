@@ -445,22 +445,22 @@ impl Engine {
     /// If a field of the question holds a wrong value, the act is refused and
     /// the marker goes there.
     pub(super) fn refuse(&mut self) -> bool {
-        let Some(place) = self.first_wrong() else {
+        let Some(place) = self.first_invalid() else {
             return false;
         };
         self.edit = None;
         self.enter(place);
         if let Some(f) = self.view.fields.get_mut(place) {
-            f.control.hold_wrong_part();
+            f.control.edit_invalid_part();
         }
         true
     }
 
     /// The first field of the question that holds a wrong value.
-    fn first_wrong(&self) -> Option<usize> {
+    fn first_invalid(&self) -> Option<usize> {
         let mut i = 0;
         while i < self.view.fields.len() {
-            if self.asks_and_is_wrong(i) {
+            if self.asks_and_is_invalid(i) {
                 return Some(i);
             }
             i = i.saturating_add(1);
@@ -588,9 +588,9 @@ impl Engine {
     }
 
     /// Does the field at a place belong to a question, with a wrong value?
-    fn asks_and_is_wrong(&self, place: usize) -> bool {
+    fn asks_and_is_invalid(&self, place: usize) -> bool {
         match self.view.fields.get(place) {
-            Some(f) => f.zone == Zone::Question && f.wrong(),
+            Some(f) => f.zone == Zone::Question && f.is_invalid(),
             None => false,
         }
     }

@@ -72,7 +72,10 @@ def version(path):
 def update(path, value, expected=None, flags=1):
     expected = version(path) if expected is None else expected
     assert expected > 0
-    return connection(path).Update2(value, dbus.UInt32(flags), {"version-id": dbus.UInt64(expected)})
+    # The loop of the agent runs in another thread and can take the introspection, and then the
+    # type of an argument is guessed.
+    args = dbus.Dictionary({"version-id": dbus.UInt64(expected)}, signature="sv")
+    return connection(path).Update2(value, dbus.UInt32(flags), args)
 
 
 def disk(path):

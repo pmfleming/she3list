@@ -1,7 +1,12 @@
-use super::{Cleanup, Owners, ParentDirectory, Path, PathBuf, caches, state};
-use crate::model::{Config, DAY, Policy, Run, Snapshot, Trigger, now, plan};
+use super::{Cleanup, Owner, Owners, Path, PathBuf, caches};
+use crate::model::{
+    Candidate, Category, Config, DAY, Held, Kind, Policy, Reason, Run, Snapshot, Trigger,
+    attended_only, now, plan,
+};
 use crate::scan;
-use rustix::fs::AtFlags;
+use crate::state::{Kept, made as state};
+use storage_api::model::{Leftover, WaitsFor};
+
 use std::fs::{self, File};
 use std::{
     cell::Cell,
@@ -22,7 +27,7 @@ fn config(home: &Path) -> Config {
         },
     }
 }
-fn idle(_: &str) -> bool {
+fn idle(_: Kind) -> bool {
     false
 }
 // Free space far above any target: never pressure.
@@ -32,7 +37,7 @@ fn plenty(_: &Path) -> anyhow::Result<u64> {
 fn until_deadline(deadline: Instant) -> bool {
     Instant::now() >= deadline
 }
-fn measured(config: &Config, at: u64, activity: &dyn Fn(&str) -> bool) -> Snapshot {
+fn measured(config: &Config, at: u64, activity: &dyn Fn(Kind) -> bool) -> Snapshot {
     let cancel = AtomicBool::new(false);
     let mut snapshot = scan::scan_with_activity(
         config,
@@ -46,24 +51,25 @@ fn measured(config: &Config, at: u64, activity: &dyn Fn(&str) -> bool) -> Snapsh
     plan(&mut snapshot, &config.policy, at, Trigger::Manual, u64::MAX);
     snapshot
 }
-// One cleanup under the operation lock, as clean_locked runs it.
+// One cleanup.
 fn run(
     config: &Config,
     snapshot: &Snapshot,
     trigger: Trigger,
     at: u64,
-    activity: &dyn Fn(&str) -> bool,
+    activity: &dyn Fn(Kind) -> bool,
     expired: &dyn Fn(Instant) -> bool,
 ) -> Run {
-    let _operation = state::lock(config).unwrap();
+    let holder = Owner::assumed(config);
     let cleanup = Cleanup {
         owners: Owners::All,
-        config,
+        holder: &holder,
         activity,
         expired,
         available: &plenty,
         proc: Path::new("/proc"),
         slice: super::SLICE,
+        pause: &|| (),
     };
     let cancel = AtomicBool::new(false);
     let run = cleanup.run(&config.policy, snapshot, trigger, &cancel, 30, at);
@@ -112,9 +118,27 @@ fn files(path: &Path) -> usize {
         .sum()
 }
 fn history(config: &Config) -> Vec<Run> {
-    state::load(&state::directory(config).join("history.json"))
-        .unwrap()
-        .unwrap_or_default()
+    state::load(config, Kept::History).unwrap_or_default()
+}
+// What has left its cache and is still there, without the links that say from where, and
+// where else.
+fn on_its_way(config: &Config) -> usize {
+    tree_files(&state::removals(config))
+        .iter()
+        .filter(|path| {
+            let name = path.file_name().unwrap().to_string_lossy();
+            !written_down(path) && !name.starts_with("at-")
+        })
+        .count()
+}
+// A link that says something about what has left its cache.
+fn written_down(path: &Path) -> bool {
+    let words = ["of", "in", "from", "upto"];
+    path.is_symlink() && (path.extension()).is_some_and(|it| words.iter().any(|word| it == *word))
+}
+// What has left its cache, as callers see it.
+fn left_over(config: &Config) -> Vec<Leftover> {
+    crate::clean::settle(&Owner::assumed(config), &config.policy)
 }
 struct Full;
 impl Full {
@@ -128,19 +152,19 @@ impl Drop for Full {
         state::FULL.with_borrow_mut(Vec::clear);
     }
 }
-// A shutdown whose budget runs out after one unlink: the loop check, one
-// file, then the budget is spent. It resumes a pending marker first.
-fn interrupt(config: &Config) -> Run {
-    let calls = Cell::new(0);
-    let expired = |_| {
-        calls.set(calls.get() + 1);
-        calls.get() > 2
-    };
+// A shutdown whose budget runs out as soon as one file of these is deleted.
+fn interrupt(config: &Config, cache: &Path) -> Run {
+    // Also when it is taken to a folder beside it, with a link to where it was.
+    let owner = cache.parent().unwrap();
+    let links = || tree_files(owner).into_iter().filter(|it| written_down(it));
+    let count = || tree_files(owner).len() - links().count() + on_its_way(config);
+    let before = count();
+    let expired = |_| count() < before;
     let at = now() + 31 * DAY;
     let snapshot = measured(config, at, &idle);
     run(config, &snapshot, Trigger::Shutdown, at, &idle, &expired)
 }
-fn manual(config: &Config, activity: &dyn Fn(&str) -> bool) -> Run {
+fn manual(config: &Config, activity: &dyn Fn(Kind) -> bool) -> Run {
     let snapshot = measured(config, now(), &idle);
     run(
         config,
@@ -299,6 +323,7 @@ impl Scratch {
     fn run(&self, snapshot: &Snapshot, trigger: Trigger, owners: &[&str]) -> Run {
         let owners: Vec<_> = owners.iter().map(|id| self.session(id)).collect();
         let low = |_: &Path| Ok(crate::model::GIB);
+        let holder = Owner::assumed(&self.config);
         let cleanup = Cleanup {
             owners: match owners.as_slice() {
                 [] => Owners::All,
@@ -307,21 +332,24 @@ impl Scratch {
             activity: &idle,
             available: &low,
             proc: &self.proc,
-            ..Cleanup::live(&self.config)
+            ..Cleanup::live(&holder)
         };
-        let _operation = state::lock(&self.config).unwrap();
         let cancel = AtomicBool::new(false);
         let policy = &self.config.policy;
         let run = cleanup.run(policy, snapshot, trigger, &cancel, 60, now());
         run.unwrap()
     }
-    fn sessions(snapshot: &Snapshot) -> Vec<&crate::model::Candidate> {
-        let kind = |c: &&crate::model::Candidate| c.kind == crate::model::AGENT_SCRATCH;
+    fn sessions(snapshot: &Snapshot) -> Vec<&Candidate> {
+        let kind = |c: &&Candidate| c.kind == Kind::AgentScratch;
         snapshot.candidates.iter().filter(kind).collect()
     }
 }
 
+mod domain;
+mod guards;
+mod left;
 mod locks;
 mod pressure;
-mod resume;
+mod room;
 mod sessions;
+mod stopped;

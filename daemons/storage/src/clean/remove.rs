@@ -1,107 +1,27 @@
-// Removing one cache: the checks that the tree on disk is the one planned,
-// and the unlinking of what was measured, relative to open directories.
-use super::Pass;
+// Removing one cache: the checks that the tree on disk is the one planned, and what of
+// it goes, in which order. How it goes is in `vault`.
+use super::{
+    Pass,
+    vault::{Measured, Record, Removing, Seen, Vault, Went, directory, switched_on},
+};
 use crate::{
-    caches::{self, CARGO_REGISTRY},
-    model::{AGENT_SCRATCH, Candidate, Interrupted, SESSION_IN_USE, on_request, used_since},
+    caches,
+    model::{Candidate, Kind, Pins, Run, on_request, used_since},
     tree,
     units::{self, Unit},
 };
 use anyhow::{Context, Result, ensure};
-use rustix::fs::{AtFlags, FlockOperation, Mode, OFlags, Stat};
+use rustix::fs::{AtFlags, FlockOperation, Mode, OFlags};
 use std::{
-    collections::{BTreeMap, HashMap},
-    ffi::OsStr,
-    fs::{self, File, Metadata},
+    cell::{OnceCell, RefCell},
+    collections::HashSet,
+    fs::{self, File},
     os::unix::fs::MetadataExt,
-    path::{Component, Path, PathBuf},
+    path::{Path, PathBuf},
+    rc::Rc,
     time::{Duration, Instant},
 };
 
-// Resolve every directory component with O_NOFOLLOW. Subsequent effects are
-// relative to an open directory, never a freshly resolved absolute pathname.
-fn directory(path: &Path) -> Result<File> {
-    ensure!(path.is_absolute(), "Absolute artifact path required");
-    let flags = OFlags::DIRECTORY | OFlags::RDONLY | OFlags::CLOEXEC;
-    let mut fd: File = rustix::fs::open("/", flags, Mode::empty())?.into();
-    for component in path.components() {
-        match component {
-            Component::RootDir => {}
-            Component::Normal(name) => {
-                fd = rustix::fs::openat(&fd, name, flags | OFlags::NOFOLLOW, Mode::empty())?.into()
-            }
-            _ => anyhow::bail!("Non-normal artifact path"),
-        }
-    }
-    Ok(fd)
-}
-// tree() groups files by parent. Keep a single validated directory descriptor,
-// bounding descriptor use while avoiding an absolute no-follow walk per file.
-#[derive(Default)]
-pub(super) struct ParentDirectory<'t> {
-    pub(super) measured: BTreeMap<&'t Path, &'t Metadata>,
-    pub(super) current: Option<(PathBuf, File)>,
-    #[cfg(test)]
-    pub(super) opens: usize,
-}
-impl<'t> ParentDirectory<'t> {
-    pub(super) fn new(dirs: &'t [(PathBuf, Metadata)]) -> Self {
-        Self {
-            measured: dirs
-                .iter()
-                .map(|(path, meta)| (path.as_path(), meta))
-                .collect(),
-            ..Default::default()
-        }
-    }
-    // The measured parent of `path`, opened, and the name within it.
-    pub(super) fn entry<'p>(&mut self, path: &'p Path) -> Result<(&File, &'p OsStr)> {
-        let parent = path.parent().context("Artifact parent")?;
-        let name = path.file_name().context("Artifact name")?;
-        let expected = *self.measured.get(parent).context("Unmeasured parent")?;
-        Ok((self.get(parent, expected)?, name))
-    }
-    pub(super) fn get(&mut self, path: &Path, expected: &Metadata) -> Result<&File> {
-        let current = match self.current.take() {
-            Some((current, fd)) if current == path => (current, fd),
-            _ => {
-                let fd = directory(path)?;
-                let actual = fd.metadata()?;
-                ensure!(
-                    actual.dev() == expected.dev() && actual.ino() == expected.ino(),
-                    "Artifact parent replaced"
-                );
-                #[cfg(test)]
-                {
-                    self.opens += 1;
-                }
-                (path.into(), fd)
-            }
-        };
-        Ok(&self.current.insert(current).1)
-    }
-}
-// The entry on disk is the measured one.
-fn same(meta: &Metadata, actual: &Stat) -> bool {
-    meta.dev() == actual.st_dev
-        && meta.ino() == actual.st_ino
-        && meta.len() == actual.st_size.cast_unsigned()
-        && meta.mtime() == actual.st_mtime
-        && meta.mtime_nsec().cast_unsigned() == actual.st_mtime_nsec
-        && meta.ctime() == actual.st_ctime
-        && meta.ctime_nsec().cast_unsigned() == actual.st_ctime_nsec
-}
-fn unchanged(a: &Stat, b: &Stat) -> bool {
-    a.st_dev == b.st_dev
-        && a.st_ino == b.st_ino
-        && a.st_size == b.st_size
-        && a.st_mtime == b.st_mtime
-        && a.st_mtime_nsec == b.st_mtime_nsec
-        && a.st_ctime == b.st_ctime
-        && a.st_ctime_nsec == b.st_ctime_nsec
-        && a.st_nlink == b.st_nlink
-        && a.st_mode == b.st_mode
-}
 // Lock files of download caches: every one survives and is held during removal.
 fn is_lock(path: &Path) -> bool {
     path.file_name()
@@ -115,35 +35,60 @@ fn is_lock(path: &Path) -> bool {
 // leaving dead session directories behind. Every other cache, Cargo registry
 // data included, keeps all its lock files; log batches keep their marker. An
 // agent session keeps nothing: no tool shares it, and it goes as a whole.
-pub(crate) fn kept(kind: &str, root: &Path, path: &Path) -> bool {
-    if kind == AGENT_SCRATCH {
+pub(crate) fn kept(kind: Kind, root: &Path, path: &Path) -> bool {
+    if kind == Kind::AgentScratch {
         return false;
     }
     let name = path
         .file_name()
         .and_then(|n| n.to_str())
         .unwrap_or_default();
-    if lock_manifest(path) || name == ".storage-completed.json" {
+    if lock_manifest(path) || name == caches::COMPLETED {
         return true;
     }
-    if matches!(kind, "cargo" | "cargo-shared" | "cargo-aux") {
+    if matches!(kind, Kind::Cargo | Kind::CargoShared | Kind::CargoAux) {
         path.parent() == Some(root) && (caches::CARGO_LOCKS.contains(&name) || name == ".lock")
     } else {
         is_lock(path)
     }
 }
+// What of a tree goes in one move each: everything, or else every entry of a directory
+// that stays because a file in it is kept.
+//
 // Cargo treats a unit whose fingerprint is gone as dirty and rebuilds it, but
 // trusts a fingerprint whose build-script output is gone and then fails
-// (verified with Cargo 1.100). Fingerprints therefore go first, so a removal
-// stopped at any file leaves a profile Cargo can rebuild. `first` tells the
-// files that go first.
-fn removal_order<'t>(
-    files: &'t [(PathBuf, Metadata)],
-    first: &'t dyn Fn(&Path) -> bool,
-) -> impl Iterator<Item = &'t (PathBuf, Metadata)> {
-    let early = move |(path, _): &&(PathBuf, Metadata)| first(path);
-    let rest = move |entry: &&(PathBuf, Metadata)| !early(entry);
-    files.iter().filter(early).chain(files.iter().filter(rest))
+// (verified with Cargo 1.100). What has fingerprints in it therefore goes first, so a
+// removal stopped between two moves leaves a profile Cargo can rebuild.
+fn parcels<'t>(
+    tree: &'t tree::Tree,
+    root: &'t Path,
+    whole: bool,
+    keep: &dyn Fn(&Path) -> bool,
+    first: &dyn Fn(&Path) -> bool,
+) -> Vec<&'t Path> {
+    if whole {
+        return vec![root];
+    }
+    let within = |path: &'t Path| path.ancestors().take_while(move |it| it.starts_with(root));
+    let files = || tree.files.iter().map(|(path, _)| path.as_path());
+    let mut staying: HashSet<&Path> = [root].into();
+    for path in files().filter(|path| keep(path)) {
+        staying.extend(within(path));
+    }
+    let dirs = tree.dirs.iter().map(|(path, _)| path.as_path());
+    let goes = |path: &&Path| {
+        !staying.contains(path) && path.parent().is_some_and(|it| staying.contains(it))
+    };
+    let parcels: Vec<_> = dirs.chain(files()).filter(goes).collect();
+    let known: HashSet<&Path> = parcels.iter().copied().collect();
+    let early: HashSet<&Path> = files()
+        .filter(|path| first(path))
+        .filter_map(|path| within(path).find(|it| known.contains(it)))
+        .collect();
+    let (mut parcels, rest): (Vec<_>, Vec<_>) =
+        parcels.into_iter().partition(|path| early.contains(path));
+    parcels.extend(rest);
+    parcels
 }
 // A file under a Cargo fingerprint directory: legacy `.fingerprint/**`, or a
 // unit's `build/<pkg>/<16 hex>/fingerprint/**`.
@@ -177,20 +122,6 @@ fn lock_manifest(path: &Path) -> bool {
             )
         })
 }
-// An agent session's directory, or a cold unit's, keeps no place for a later
-// user: once empty it goes too, if it is still the measured directory.
-// Through its parent's no-follow handle; a directory that is not empty stays.
-fn remove_empty_root(root: &Path, identity: (u64, u64)) -> bool {
-    let (Some(parent), Some(name)) = (root.parent(), root.file_name()) else {
-        return false;
-    };
-    let Ok(fd) = directory(parent) else {
-        return false;
-    };
-    rustix::fs::statat(&fd, name, AtFlags::SYMLINK_NOFOLLOW)
-        .is_ok_and(|actual| (actual.st_dev, actual.st_ino) == identity)
-        && rustix::fs::unlinkat(&fd, name, AtFlags::REMOVEDIR).is_ok()
-}
 // A package directory its last unit left empty goes too, so that the bounded
 // probe recognizing a profile keeps finding units among the first entries of
 // build/. Removing a directory removes nothing inside it: one that is not
@@ -214,31 +145,37 @@ fn hold_lock(path: &Path) -> Result<File> {
     Ok(file)
 }
 
-// What establishes that the tree on disk is the one cleanup may remove.
-#[derive(Clone, Copy)]
-pub(super) enum Expect<'a> {
-    // The identity measured by the scan the plan came from.
-    Measured(u64),
-    // An earlier removal that stopped mid-tree. Its own unlinks changed the
-    // fingerprint, so instead: the same root directory, and nothing in the
-    // remaining tree written after that removal's last unlink. Every other
-    // guard (recognition, containment, locks, tools, tracked source,
-    // per-file identity) is unchanged.
-    Resume(&'a Interrupted),
-}
 // A candidate revalidated for removal, with every lock that must stay held.
 struct Verified {
     tree: tree::Tree,
-    root: (u64, u64),
-    _locks: Vec<caches::NativeLock>,
+    // The directory that it is in.
+    above: (PathBuf, (u64, u64)),
+    locks: Vec<caches::NativeLock>,
     _held: Vec<File>,
 }
 pub(super) struct Removal {
-    // Every measured file was visited and the empty directories pruned.
+    // Everything that was to go has gone.
     pub(super) complete: bool,
-    // Something was unlinked, so the tree is no longer what it was.
+    // Something was taken out, so the tree is no longer what it was.
     pub(super) changed: bool,
-    pub(super) root: (u64, u64),
+}
+// Counts for the run what goes.
+struct Count<'c> {
+    run: &'c mut Run,
+    stop: &'c dyn Fn() -> bool,
+}
+impl Removing for Count<'_> {
+    fn stop(&mut self) -> bool {
+        (self.stop)()
+    }
+    fn removed(&mut self, bytes: u64) {
+        self.run.reclaimed += bytes;
+        self.run.removed += 1;
+    }
+}
+fn above(path: &Path) -> Result<(PathBuf, (u64, u64))> {
+    let parent = path.parent().context("Artifact parent")?;
+    Ok((parent.into(), Seen::of(&directory(parent)?)?.inode))
 }
 // What became of a band's listed units.
 #[derive(Default)]
@@ -266,17 +203,6 @@ impl Pruned {
         true
     }
 }
-impl Expect<'_> {
-    // An interrupted removal is finished only in the directory it began in.
-    fn root(self, identity: (u64, u64)) -> Result<()> {
-        if let Expect::Resume(marker) = self
-            && identity != (marker.dev, marker.ino)
-        {
-            return Err(Stale("Cache directory replaced since the interruption").into());
-        }
-        Ok(())
-    }
-}
 // Measuring took time: each held lock must still be the inode at its path, or
 // a tool could have locked a replacement and started.
 fn still_in_place<'l>(locks: impl IntoIterator<Item = &'l caches::NativeLock>) -> Result<()> {
@@ -291,8 +217,17 @@ fn still_in_place<'l>(locks: impl IntoIterator<Item = &'l caches::NativeLock>) -
 // outputs can contain read-only Cargo.lock data files: preserve them without
 // opening writable. Agent scratch has no native lock: a session's processes,
 // checked last, are its only guard.
-fn hold_locks(kind: &str, tree: &tree::Tree) -> Result<Vec<File>> {
-    if kind.starts_with("cargo") || kind == AGENT_SCRATCH {
+fn hold_locks(kind: Kind, tree: &tree::Tree) -> Result<Vec<File>> {
+    let locked_by_cargo = matches!(
+        kind,
+        Kind::Cargo
+            | Kind::CargoShared
+            | Kind::CargoAux
+            | Kind::CargoRegistry
+            | Kind::CargoUnits
+            | Kind::CargoIncremental
+    );
+    if locked_by_cargo || kind == Kind::AgentScratch {
         return Ok(vec![]);
     }
     let files = tree.files.iter().map(|(file, _)| file.as_path());
@@ -304,15 +239,38 @@ fn hold_locks(kind: &str, tree: &tree::Tree) -> Result<Vec<File>> {
 // waiting build is woken when it is released.
 pub(super) const SLICE: Duration = Duration::from_secs(2);
 const PAUSE: Duration = Duration::from_millis(100);
-// The tree is not the one interrupted: forget the resumption, delete nothing.
-#[derive(Debug)]
-pub(super) struct Stale(&'static str);
-impl std::fmt::Display for Stale {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(self.0)
+pub(super) fn pause() {
+    std::thread::sleep(PAUSE);
+}
+
+// This user's processes, as they were when this cleanup last looked at all of them. That takes
+// about a second where there are many, so one look serves as many sessions as come to it soon
+// enough.
+pub(super) struct Looks<'a> {
+    proc: &'a Path,
+    last: RefCell<Option<(Instant, Rc<caches::Processes>)>>,
+}
+// For how long it still says who uses a session. Somebody who begins to use it after that finds
+// it moved away for a moment, and then back: what decides is the look after the move.
+const LOOK_HOLDS: Duration = Duration::from_secs(1);
+impl<'a> Looks<'a> {
+    pub(super) fn at(proc: &'a Path) -> Self {
+        Self {
+            proc,
+            last: RefCell::new(None),
+        }
+    }
+    fn now(&self) -> Rc<caches::Processes> {
+        let processes = Rc::new(caches::Processes::read(self.proc));
+        *self.last.borrow_mut() = Some((Instant::now(), Rc::clone(&processes)));
+        processes
+    }
+    fn within(&self, age: Duration) -> Rc<caches::Processes> {
+        let last = self.last.borrow().clone();
+        let last = last.filter(|(at, _)| at.elapsed() <= age);
+        last.map_or_else(|| self.now(), |(_, processes)| processes)
     }
 }
-impl std::error::Error for Stale {}
 
 impl Pass<'_> {
     // The checks the band's profile would pass to be removed whole, then each
@@ -322,10 +280,10 @@ impl Pass<'_> {
     // the rest of the band waits for the next cleanup. A lock replaced
     // meanwhile stops the band.
     pub(super) fn prune_units(&mut self, band: &Candidate) -> Result<Pruned> {
-        let profile = units::profile_of(&band.path, &band.kind).context("Not a band")?;
+        let profile = units::profile_of(&band.path, band.kind).context("Not a band")?;
         let listed = self.listed(band)?;
-        let mut locks = caches::native_locks("cargo", profile, &self.config.home)?;
-        ensure!(!(self.activity)("cargo"), "Active ecosystem tools");
+        let mut locks = caches::native_locks(Kind::Cargo, profile, &self.config.home)?;
+        ensure!(!(self.activity)(Kind::Cargo), "Active ecosystem tools");
         ensure!(
             !caches::contains_tracked(profile)?,
             "Artifact now contains tracked source"
@@ -374,8 +332,8 @@ impl Pass<'_> {
             return true;
         }
         locks.clear();
-        std::thread::sleep(PAUSE);
-        match caches::native_locks("cargo", profile, &self.config.home) {
+        (self.pause)();
+        match caches::native_locks(Kind::Cargo, profile, &self.config.home) {
             Ok(taken) => {
                 *locks = taken;
                 *held = Instant::now();
@@ -388,8 +346,7 @@ impl Pass<'_> {
         }
     }
     // One listed unit, if it is still the unit the scan measured and still
-    // cold: fingerprint/ first, then the rest, then the unit itself. False when
-    // the cleanup stopped inside it.
+    // cold. False when the cleanup stopped inside it.
     fn prune_unit(
         &mut self,
         band: &Candidate,
@@ -397,9 +354,10 @@ impl Pass<'_> {
         bound: u64,
         locks: &[caches::NativeLock],
     ) -> Result<bool> {
-        ensure!(unit.placed(&band.kind), "Not a unit");
+        ensure!(unit.placed(band.kind), "Not a unit");
         let path = band.path.join(&unit.path);
-        let tree = tree::tree(&path, "cargo", self.cancel, self.deadline)?;
+        let above = above(&path)?;
+        let tree = tree::tree(&path, Kind::Cargo, self.cancel, self.deadline)?;
         ensure!(
             tree.summary.fingerprint == unit.fingerprint,
             "Unit changed since scan"
@@ -410,228 +368,208 @@ impl Pass<'_> {
         );
         let run = path.join("run");
         ensure!(
-            band.kind != units::CARGO_UNITS || !tree.dirs.iter().any(|(dir, _)| *dir == run),
+            band.kind != Kind::CargoUnits || !tree.dirs.iter().any(|(dir, _)| *dir == run),
             "Build-script run unit"
         );
         // The band stops once a lock is no longer the one taken.
         still_in_place(locks)?;
-        let root = tree.dirs.first().filter(|(dir, _)| *dir == path);
-        let (_, root) = root.context("Unit root unmeasured")?;
-        let identity = (root.dev(), root.ino());
+        // A lock file that a build script has written stays, and the unit with it.
+        let whole = !tree
+            .files
+            .iter()
+            .any(|(file, _)| kept(Kind::Cargo, &path, file));
         let verified = Verified {
             tree,
-            root: identity,
-            _locks: vec![],
+            above,
+            locks: vec![],
             _held: vec![],
         };
         let fingerprints = path.join("fingerprint");
-        let first = |file: &Path| file.starts_with(&fingerprints);
+        let order = Order {
+            of: band,
+            whole,
+            keep: &|file| kept(Kind::Cargo, &path, file),
+            first: &|file| file.starts_with(&fingerprints),
+        };
+        let profile = units::profile_of(&band.path, band.kind).context("Not a band")?;
+        let near = profile.parent().context("Artifact parent")?;
+        let still = |_: &Path| still_in_place(locks);
         if !self
-            .unlink_tree("cargo", &path, &verified, &first)?
+            .take_out(&path, near, &verified, &order, &still)?
             .complete
         {
             return Ok(false);
         }
-        ensure!(remove_empty_root(&path, identity), "Unit not empty");
-        if band.kind == units::CARGO_UNITS
+        ensure!(whole, "Unit not empty");
+        if band.kind == Kind::CargoUnits
             && let Some(package) = path.parent()
         {
             remove_empty_directory(package);
         }
         Ok(true)
     }
-    pub(super) fn remove(&mut self, candidate: &Candidate, expect: Expect) -> Result<Removal> {
-        let verified = self.verify(candidate, expect)?;
-        self.unlink(candidate, &verified)
+    pub(super) fn remove(&mut self, candidate: &Candidate) -> Result<Removal> {
+        let verified = self.verify(candidate)?;
+        let (root, kind) = (candidate.path.as_path(), candidate.kind);
+        let cargo = matches!(kind, Kind::Cargo | Kind::CargoShared);
+        let (session, looks) = (kind == Kind::AgentScratch, Rc::clone(&self.looks));
+        let order = Order {
+            of: candidate,
+            // No tool comes back to a session for a lock or for its directory.
+            whole: session,
+            keep: &|path| kept(kind, root, path),
+            first: &|path| cargo && fingerprint(root, path),
+        };
+        let still = |now: &Path| {
+            still_in_place(&verified.locks)?;
+            ensure!(
+                !session || {
+                    let processes = looks.now();
+                    !processes.using(root) && !processes.inside(now)
+                },
+                "In use by an agent session"
+            );
+            Ok(())
+        };
+        let near = root.parent().context("Artifact parent")?;
+        self.take_out(root, near, &verified, &order, &still)
     }
-    fn verify(&self, candidate: &Candidate, expect: Expect) -> Result<Verified> {
-        let (path, kind) = (&candidate.path, candidate.kind.as_str());
+    fn verify(&self, candidate: &Candidate) -> Result<Verified> {
+        let (path, kind) = (&candidate.path, candidate.kind);
+        let above = above(path)?;
         let root = directory(path)?.metadata()?;
-        let identity = (root.dev(), root.ino());
-        expect.root(identity)?;
         ensure!(
-            kind != "logs" || caches::completed_logs(path),
+            kind != Kind::Logs || caches::completed_logs(path),
             "Log completion changed"
         );
         // The registry's locks are held for all its crates at once, when they
-        // are; an interrupted crate finished on its own takes them itself.
-        let batch = self.registry.as_deref().filter(|_| kind == CARGO_REGISTRY);
+        // are.
+        let batch = self
+            .registry
+            .as_deref()
+            .filter(|_| kind == Kind::CargoRegistry);
         let locks = match batch {
             Some(_) => vec![],
             None => caches::native_locks(kind, path, &self.config.home)?,
         };
         ensure!(!(self.activity)(kind), "Active ecosystem tools");
         let tree = tree::tree(path, kind, self.cancel, self.deadline)?;
-        self.expected(candidate, expect, &tree)?;
+        self.expected(candidate, &tree)?;
         ensure!(
             root.ino() == fs::metadata(path)?.ino(),
             "Artifact root replaced"
         );
         // Agent scratch is outside every workspace: no checkout owns it.
         ensure!(
-            kind == AGENT_SCRATCH || !caches::contains_tracked(path)?,
+            kind == Kind::AgentScratch || !caches::contains_tracked(path)?,
             "Artifact now contains tracked source"
         );
         still_in_place(locks.iter().chain(batch.unwrap_or_default()))?;
         let held = hold_locks(kind, &tree)?;
         ensure!(!(self.activity)(kind), "Cache became active");
+        // This is before anything is moved, and the look that decides is after that.
         ensure!(
-            kind != AGENT_SCRATCH || !caches::Processes::read(self.proc).using(path),
-            SESSION_IN_USE
+            kind != Kind::AgentScratch || !self.looks.within(LOOK_HOLDS).using(path),
+            "In use by an agent session"
         );
         Ok(Verified {
             tree,
-            root: identity,
-            _locks: locks,
+            above,
+            locks,
             _held: held,
         })
     }
-    // The freshly measured tree is the one the plan or the interruption left.
-    fn expected(&self, candidate: &Candidate, expect: Expect, tree: &tree::Tree) -> Result<()> {
-        match expect {
-            Expect::Measured(fingerprint) => {
-                ensure!(
-                    tree.summary.fingerprint == fingerprint,
-                    "Artifact changed since scan"
-                );
-                // Reads move atime only, outside the fingerprint: only the
-                // freshly measured last use shows a cache used since the scan.
-                // An explicit request for a kind removed only on request is
-                // not held back by the warm window.
-                ensure!(
-                    on_request(&candidate.kind)
-                        || !used_since(candidate, self.policy, self.at, tree.summary.newest),
-                    "Used since scan"
-                );
-            }
-            // Its own unlinks moved ctime: never judged by last use.
-            Expect::Resume(marker) if tree.summary.written > marker.at_ns => {
-                return Err(Stale("Cache written since the interruption").into());
-            }
-            Expect::Resume(_) => {}
-        }
+
+    // The freshly measured tree is the one the plan was made from.
+    fn expected(&self, candidate: &Candidate, tree: &tree::Tree) -> Result<()> {
+        ensure!(
+            tree.summary.fingerprint == candidate.fingerprint,
+            "Artifact changed since scan"
+        );
+        // Reads move atime only, outside the fingerprint: only the
+        // freshly measured last use shows a cache used since the scan.
+        // An explicit request for a kind removed only on request is
+        // not held back by the warm window.
+        ensure!(
+            on_request(candidate.kind)
+                || !used_since(candidate, self.policy, self.at, tree.summary.newest),
+            "Used since scan"
+        );
         Ok(())
     }
-    fn unlink(&mut self, candidate: &Candidate, verified: &Verified) -> Result<Removal> {
-        let (root, kind) = (candidate.path.as_path(), candidate.kind.as_str());
-        let cargo = matches!(kind, "cargo" | "cargo-shared");
-        let first = |path: &Path| cargo && fingerprint(root, path);
-        let mut removal = self.unlink_tree(kind, root, verified, &first)?;
-        if kind == AGENT_SCRATCH && removal.complete && remove_empty_root(root, verified.root) {
-            removal.changed = true;
-        }
-        Ok(removal)
-    }
-    // Every measured file of a verified tree, `first` first, then the empty
-    // directories below its root. Kept files, and files that appeared, keep
-    // their directories.
-    fn unlink_tree(
+    // Every part of a verified tree that goes, one after the other: moved to where nobody
+    // else can reach it, compared there with what was measured, and deleted.
+    fn take_out(
         &mut self,
-        kind: &str,
         root: &Path,
+        near: &Path,
         verified: &Verified,
-        first: &dyn Fn(&Path) -> bool,
+        order: &Order,
+        still: &dyn Fn(&Path) -> Result<()>,
     ) -> Result<Removal> {
         let tree = &verified.tree;
-        let mut parents = ParentDirectory::new(&tree.dirs);
+        let mut measured = Measured::new(tree, verified.above.clone());
         let mut removal = Removal {
-            complete: true,
+            complete: false,
             changed: false,
-            root: verified.root,
         };
-        let files = removal_order(&tree.files, first);
-        let keep = |path: &Path| kept(kind, root, path);
-        self.unlink_files(files, &keep, &mut parents, &mut removal)?;
-        if removal.complete {
-            self.remove_directories(root, tree, &mut parents, &mut removal)?;
+        for path in parcels(tree, root, order.whole, order.keep, order.first) {
+            if self.stop() {
+                return Ok(removal);
+            }
+            let record = Record {
+                path: path.into(),
+                cache: order.of.path.clone(),
+                kind: order.of.kind,
+                owner: order.of.project.clone(),
+            };
+            let taken = self.vault.take(&record, near, &mut measured, still)?;
+            let (vault, run, stop) = self.removing();
+            let mut count = Count { run, stop: &stop };
+            let went = vault.destroy(&taken, path, &mut measured, &mut count)?;
+            removal.changed |= went != Went::Back;
+            if went != Went::Whole {
+                return Ok(removal);
+            }
         }
+        removal.complete = true;
         Ok(removal)
     }
-    // Each file in turn that is not kept, until the cleanup has to stop.
-    fn unlink_files<'t>(
-        &mut self,
-        files: impl Iterator<Item = &'t (PathBuf, Metadata)>,
-        keep: &dyn Fn(&Path) -> bool,
-        parents: &mut ParentDirectory,
-        removal: &mut Removal,
-    ) -> Result<()> {
-        let mut unlinked = HashMap::new();
-        for (path, meta) in files {
-            if self.stop() {
-                removal.complete = false;
-                break;
-            }
-            if keep(path) {
-                continue;
-            }
-            let (fd, name) = parents.entry(path)?;
-            self.unlink_file(fd, name, meta, &mut unlinked)?;
-            removal.changed = true;
-        }
-        Ok(())
+    // Finishes what an earlier cleanup has taken out, as far as the person wants it: of these
+    // owners, nothing that is pinned or whose switch is off, and of an agent session only what
+    // is named and no process uses. It was judged by its age and size then, and is of no use to
+    // anybody since.
+    pub(super) fn finish_leftovers(&mut self) -> Result<bool> {
+        let (policy, owners, looks) = (self.policy, self.owners, Rc::clone(&self.looks));
+        let (pins, unattended) = (Pins::of(policy), self.run.trigger.unattended());
+        // Nobody who is not in it by now can still get at it.
+        let look = OnceCell::new();
+        let may = |record: &Record, at: &Path| {
+            let asked = on_request(record.kind);
+            let in_use = || {
+                let processes = look.get_or_init(|| looks.now());
+                processes.using(&record.path) || processes.inside(at)
+            };
+            owners.include(record.kind, &record.owner)
+                && !pins.hold(&record.cache)
+                && switched_on(record.kind, policy)
+                && !(asked && (unattended || in_use()))
+        };
+        let (vault, run, stop) = self.removing();
+        vault.finish(&may, &mut Count { run, stop: &stop })
     }
-    // Keep the profile root and all lock-bearing ancestors. Removing empty
-    // directories cannot erase newly created files: ENOTEMPTY leaves them intact.
-    fn remove_directories(
-        &self,
-        root: &Path,
-        tree: &tree::Tree,
-        parents: &mut ParentDirectory,
-        removal: &mut Removal,
-    ) -> Result<()> {
-        for (path, meta) in tree.dirs.iter().rev().filter(|(path, _)| path != root) {
-            if self.stop() {
-                removal.complete = false;
-                break;
-            }
-            let (fd, name) = parents.entry(path)?;
-            let actual = rustix::fs::statat(fd, name, AtFlags::SYMLINK_NOFOLLOW)?;
-            if (meta.dev(), meta.ino()) == (actual.st_dev, actual.st_ino)
-                && rustix::fs::unlinkat(fd, name, AtFlags::REMOVEDIR).is_ok()
-            {
-                removal.changed = true;
-            }
-        }
-        Ok(())
+    fn removing(&mut self) -> (&Vault, &mut Run, impl Fn() -> bool + use<'_>) {
+        let (cancel, expired, deadline) = (self.cancel, self.expired, self.deadline);
+        let stop = move || super::stopped(cancel, expired, deadline);
+        (&self.vault, &mut self.run, stop)
     }
-    fn unlink_file(
-        &mut self,
-        fd: &File,
-        name: &OsStr,
-        meta: &Metadata,
-        unlinked: &mut HashMap<(u64, u64), Stat>,
-    ) -> Result<()> {
-        let actual = rustix::fs::statat(fd, name, AtFlags::SYMLINK_NOFOLLOW)?;
-        let inode = (actual.st_dev, actual.st_ino);
-        ensure!(
-            unlinked
-                .get(&inode)
-                .map_or_else(|| same(meta, &actual), |last| unchanged(last, &actual)),
-            "Artifact changed before deletion"
-        );
-        // Keep an inode handle for internally hard-linked Cargo outputs. Our own
-        // unlink changes ctime/link count; record exactly that resulting metadata
-        // rather than treating every later link as an external write.
-        let handle = rustix::fs::openat(
-            fd,
-            name,
-            OFlags::PATH | OFlags::CLOEXEC | OFlags::NOFOLLOW,
-            Mode::empty(),
-        )?;
-        ensure!(
-            unchanged(&actual, &rustix::fs::fstat(&handle)?),
-            "Artifact replaced before deletion"
-        );
-        rustix::fs::unlinkat(fd, name, AtFlags::empty())?;
-        if actual.st_nlink == 1 {
-            self.run.reclaimed += actual.st_blocks.cast_unsigned() * 512;
-        }
-        self.run.removed += 1;
-        if actual.st_nlink > 1 {
-            unlinked.insert(inode, rustix::fs::fstat(&handle)?);
-        } else {
-            unlinked.remove(&inode);
-        }
-        Ok(())
-    }
+}
+// What of a tree goes, and in which order.
+struct Order<'o> {
+    // What it is, and whose.
+    of: &'o Candidate,
+    // All of it, with its own directory.
+    whole: bool,
+    keep: &'o dyn Fn(&Path) -> bool,
+    first: &'o dyn Fn(&Path) -> bool,
 }
