@@ -323,13 +323,13 @@ fn a_broken_store_is_an_error_beside_the_runs_of_the_other_source() {
     let store = shelllist_update_store::Store::open(&database, true, true).unwrap();
     store.publish(&run).unwrap();
     drop(store);
-    let catalog = load_catalog(root.path(), None);
+    let catalog = load_catalog(&Ledger::of(root.path()), None);
     assert!(catalog.available && catalog.error().is_none());
     assert_eq!(catalog.entries[0].job().id, "valid");
     for side in ["", "-wal", "-shm", "-tshm"] {
         let _ = std::fs::write(format!("{}{side}", database.display()), b"broken");
     }
-    let catalog = load_catalog(root.path(), None);
+    let catalog = load_catalog(&Ledger::of(root.path()), None);
     assert!(catalog.entries.is_empty());
     assert!(catalog.error().unwrap().starts_with("Update history: "));
 }

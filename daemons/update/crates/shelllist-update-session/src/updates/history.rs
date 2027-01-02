@@ -15,6 +15,7 @@ use shelllist_daemon_tokio::frames::{refuse, say};
 use shelllist_update_status::{
     HISTORY_LIMIT, JobState, JobStatus, Outcome, RunRecord, title, valid_run_id,
 };
+use shelllist_update_store::public::{self, Ledger};
 use std::{
     collections::hash_map::DefaultHasher,
     hash::{Hash, Hasher},
@@ -37,9 +38,17 @@ const PAGE_BYTES: u32 = 128 * 1024;
 const LOG_BYTES: usize = 32 * 1024;
 const LOG_PATIENCE: Duration = Duration::from_secs(3);
 
-fn worker_runs(root: &Path) -> Result<Catalog> {
-    let database = root.join(shelllist_update_store::FILE_NAME);
-    let Some(runs) = shelllist_update_store::public::history(&database)? else {
+fn worker_runs(ledger: &Ledger) -> Result<Catalog> {
+    let runs = match public::history(ledger) {
+        Err(error) if public::is_other_build(&error) => {
+            return Ok(Catalog {
+                awaits_restart: true,
+                ..Catalog::default()
+            });
+        }
+        runs => runs?,
+    };
+    let Some(runs) = runs else {
         return Ok(Catalog::default());
     };
     let cutoff = super::catalog::retention_cutoff();
@@ -75,16 +84,17 @@ fn from_record(record: RunRecord) -> Entry {
     }
 }
 
-pub(super) fn load_catalog(root: &Path, rebuilds: Option<&Path>) -> Catalog {
+pub(super) fn load_catalog(ledger: &Ledger, rebuilds: Option<&Path>) -> Catalog {
     let mut catalog = Catalog::default();
     let sources = [
-        worker_runs(root),
+        worker_runs(ledger),
         rebuilds.map_or_else(|| Ok(Catalog::default()), manual::load),
     ];
     for source in sources {
         match source {
             Ok(mut source) => {
                 catalog.available |= source.available;
+                catalog.awaits_restart |= source.awaits_restart;
                 catalog.entries.append(&mut source.entries);
                 catalog.errors.append(&mut source.errors);
             }
@@ -111,9 +121,9 @@ pub(super) fn load_catalog(root: &Path, rebuilds: Option<&Path>) -> Catalog {
 }
 
 pub async fn query(config: &Config, params: HistoryParams) -> Result<HistoryPage> {
-    let (root, rebuilds) = (config.state_dir.clone(), config.rebuild_dir.clone());
+    let (ledger, rebuilds) = (config.ledger(), config.rebuild_dir.clone());
     query_with(params, move || {
-        snapshot::catalog(&root, rebuilds.as_deref())
+        snapshot::catalog(&ledger, rebuilds.as_deref())
     })
     .await
 }
@@ -268,6 +278,7 @@ impl Question {
             cursor: (end < matching.len()).then(|| format!("{revision}:{end}")),
             revision,
             error: catalog.error(),
+            awaits_restart: catalog.awaits_restart,
         })
     }
 }
@@ -327,12 +338,17 @@ pub async fn read_log(config: &Config, params: LogParams) -> Result<RunLog> {
             "this is no name of a run",
         ));
     }
-    let (root, rebuilds) = (config.state_dir.clone(), config.rebuild_dir.clone());
+    let (ledger, rebuilds) = (config.ledger(), config.rebuild_dir.clone());
     let wanted = run_id.clone();
     let (job, manual_log) = reader::bounded("Update log lookup timed out", move || {
-        let catalog = snapshot::catalog(&root, rebuilds.as_deref());
+        let catalog = snapshot::catalog(&ledger, rebuilds.as_deref());
         let entry = catalog.entries.iter().find(|it| it.job().id == wanted);
-        let entry = entry.ok_or_else(|| say(NoLog::NotKept, "Run is no longer retained"))?;
+        let entry = entry.ok_or_else(|| {
+            if catalog.awaits_restart {
+                return say(NoLog::AwaitsRestart, "Root is from another build");
+            }
+            say(NoLog::NotKept, "Run is no longer retained")
+        })?;
         Ok((entry.job().clone(), entry.manual_log.clone()))
     })
     .await?;

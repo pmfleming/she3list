@@ -2,6 +2,8 @@
 //! reads and writes nothing of this computer.
 #[path = "session/declarations.rs"]
 mod declarations;
+#[path = "session/installed.rs"]
+mod installed;
 #[path = "session/notifications.rs"]
 mod notifications;
 #[path = "session/root.rs"]

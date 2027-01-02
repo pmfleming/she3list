@@ -54,6 +54,8 @@ pub(crate) struct Catalog {
     pub entries: Vec<Entry>,
     pub available: bool,
     pub errors: Vec<String>,
+    /// Root is from another build: its runs are not here, and that is no error.
+    pub awaits_restart: bool,
     pub open_issues: Vec<OpenIssue>,
 }
 
@@ -62,7 +64,7 @@ impl Catalog {
     pub(super) fn revision(&self) -> Result<u64, CannotWrite> {
         let mut hash = DefaultHasher::new();
         self.fingerprint()?.hash(&mut hash);
-        (&self.errors, self.available).hash(&mut hash);
+        (&self.errors, self.available, self.awaits_restart).hash(&mut hash);
         Ok(hash.finish())
     }
 

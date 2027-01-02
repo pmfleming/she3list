@@ -18,9 +18,9 @@ use shelllist_update_session::{Config, NotificationService, System, run};
 use tokio::{net::UnixListener, sync::oneshot, task::JoinHandle};
 use update_api::{
     UpdateActions, UpdateDaemon, UpdatePolicy, actions,
-    building::BuildSettings,
+    building::{BuildSettings, Power},
     examples,
-    params::{Action, PolicyChange},
+    params::{Action, BegunBy, PolicyChange},
     policy,
     refusals::{NoWorker, NotSaved, NotStarted, WhyNot},
     session::{RunAction, SetBuilds, SetPackagePolicy},
@@ -51,7 +51,7 @@ impl<A, E: Clone> Root<A, E> {
     }
 }
 
-struct Actions(Arc<Root<Action, NotStarted>>);
+pub struct Actions(Arc<Root<Action, NotStarted>>);
 struct Policy(Arc<Root<Saved, NotSaved>>);
 
 #[derive(Debug, PartialEq)]
@@ -107,15 +107,26 @@ macro_rules! listen {
     }};
 }
 
-struct Running {
-    place: Place,
+pub struct Running {
+    pub place: Place,
     stop: oneshot::Sender<()>,
     daemon: JoinHandle<Result<()>>,
 }
 
 impl Running {
     async fn start(owner: u32) -> Result<Self> {
-        let place = Place::new()?;
+        Self::start_in(Place::new()?, |system| system.owner = owner).await
+    }
+    pub async fn start_in(place: Place, more: impl FnOnce(&mut System)) -> Result<Self> {
+        let mut system = System {
+            actions: place.path("actions.sock"),
+            policy: place.path("policy.sock"),
+            observations: None,
+            owner: me(),
+            // Never the one of the computer that runs the tests.
+            bus: Some("unix:path=/nonexistent".into()),
+        };
+        more(&mut system);
         let config = Config {
             runtime_dir: Some(place.path("run")),
             state_dir: place.path("state"),
@@ -123,11 +134,7 @@ impl Running {
             worker: place.worker(),
             shelllist: place.path("bin/shelllist"),
             deliveries: None,
-            system: System {
-                actions: place.path("actions.sock"),
-                policy: place.path("policy.sock"),
-                owner,
-            },
+            system,
         };
         let (stop, stopped) = oneshot::channel();
         let nobody = NotificationService::new(|_, _, _| Box::pin(async { Ok(()) }));
@@ -141,16 +148,16 @@ impl Running {
             daemon,
         })
     }
-    async fn peer(&self) -> Result<Peer> {
+    pub async fn peer(&self) -> Result<Peer> {
         Peer::open(UpdateDaemon, &self.place.socket()).await
     }
-    async fn end(self) -> Result<()> {
+    pub async fn end(self) -> Result<()> {
         let _ = self.stop.send(());
         self.daemon.await?
     }
 }
 
-fn me() -> u32 {
+pub fn me() -> u32 {
     rustix::process::geteuid().as_raw()
 }
 
@@ -174,7 +181,7 @@ async fn what_root_is_asked_and_what_it_refuses_passes_as_it_is() -> Result<()> 
         Action::Reboot,
     ];
     for action in &every {
-        assert_eq!(peer.call::<RunAction>(action).await?, Ok(()));
+        assert_eq!(peer.call::<RunAction>(action).await?, Ok(BegunBy::Root));
     }
     assert_eq!(*begins.asked.lock().unwrap(), every);
     let (field, rule) = (field_name!("plan"), Rule::Form);
@@ -185,6 +192,11 @@ async fn what_root_is_asked_and_what_it_refuses_passes_as_it_is() -> Result<()> 
         Refused::Said(NotStarted::NothingToRecover),
         Refused::Said(NotStarted::RebootNotNeeded),
         Refused::Said(NotStarted::NotTaken),
+        Refused::Said(NotStarted::NotYours),
+        Refused::Said(NotStarted::BatteryLow),
+        Refused::Said(NotStarted::NotOnMains {
+            power: Power::Battery,
+        }),
         Refused::Invalid { field, rule },
         Refused::NotDone(NotDone::Busy),
         Refused::Unknown(Unknown::Unconfirmed),

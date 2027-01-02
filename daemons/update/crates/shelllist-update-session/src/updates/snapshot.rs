@@ -6,6 +6,7 @@
 //! readers reuse that copy. Only the monitor publishes; without a recent monitor
 //! snapshot for the same sources, readers load directly, exactly as before.
 use super::catalog::Catalog;
+use shelllist_update_store::public::Ledger;
 use std::{
     path::{Path, PathBuf},
     sync::{
@@ -56,7 +57,19 @@ pub(super) fn generation() -> u64 {
     GENERATION.load(Ordering::SeqCst)
 }
 
-pub(super) fn publish(root: &Path, manual: Option<&Path>, catalog: Arc<Catalog>) {
+/// The same, unless it was read before the last change that somebody has seen.
+pub(super) fn publish_if(
+    generation: u64,
+    root: &Path,
+    manual: Option<&Path>,
+    catalog: Arc<Catalog>,
+) {
+    if generation == self::generation() {
+        publish(root, manual, catalog);
+    }
+}
+
+fn publish(root: &Path, manual: Option<&Path>, catalog: Arc<Catalog>) {
     let sources = key(root, manual);
     let mut current = current();
     current.retain(|s| s.sources != sources);
@@ -110,12 +123,13 @@ pub(super) fn pinned(hash: u64) -> Option<Arc<Catalog>> {
 }
 
 /// Blocking: call from the bounded reader pool.
-pub(super) fn catalog(root: &Path, manual: Option<&Path>) -> Arc<Catalog> {
+pub(super) fn catalog(ledger: &Ledger, manual: Option<&Path>) -> Arc<Catalog> {
+    let root = ledger.directory();
     if let Some(catalog) = recent(root, manual, Instant::now()) {
         return catalog;
     }
     tracing::debug!(root = %root.display(), "update catalog snapshot unavailable; loading directly");
-    Arc::new(super::history::load_catalog(root, manual))
+    Arc::new(super::history::load_catalog(ledger, manual))
 }
 
 #[cfg(test)]
@@ -142,6 +156,6 @@ mod tests {
         invalidate(root, manual);
         assert!(recent(root, manual, now).is_none());
         // Without a snapshot the reader loads directly (absent sources: empty).
-        assert!(!catalog(root, manual).available);
+        assert!(!catalog(&Ledger::of(root), manual).available);
     }
 }

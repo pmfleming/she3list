@@ -9,6 +9,7 @@ use std::{
 use anyhow::{Context as _, Result, ensure};
 use rustix::process::{Pid, Signal, kill_process};
 use shelllist_daemon_core::socket::Refused;
+use shelllist_update_store::public::{self, Ledger};
 use tokio::{
     process::{Child, Command},
     time::{sleep, timeout},
@@ -76,9 +77,7 @@ impl Place {
         status.notification_owner = NotificationOwner::Desktop;
         status.phase(phase)?;
         status.finish_report(Outcome::code(code))?;
-        let run = shelllist_update_store::public::history(
-            &self.path("state").join(shelllist_update_store::FILE_NAME),
-        )?;
+        let run = public::history(&Ledger::of(&self.path("state")))?;
         let run = run.and_then(|runs| runs.into_iter().next());
         Ok(run.context("no run")?.job.id)
     }
@@ -122,6 +121,7 @@ impl Session {
             .env("XDG_RUNTIME_DIR", place.path("run"))
             // Nothing of the desktop of whoever runs the tests.
             .env("DBUS_SESSION_BUS_ADDRESS", "unix:path=/nonexistent")
+            .env("DBUS_SYSTEM_BUS_ADDRESS", "unix:path=/nonexistent")
             .env("BAR_DAEMON_UPDATE_DESKTOP", "0")
             .env("BAR_DAEMON_UPDATE_WORKER", place.worker())
             .env("BAR_DAEMON_UPDATE_STATE_DIR", place.path("state"))
@@ -145,9 +145,17 @@ impl Session {
 
     /// Asks it to end, and waits until it has.
     pub async fn shutdown(&mut self) -> Result<()> {
+        self.tell_to_end()?;
+        self.ended().await
+    }
+
+    pub fn tell_to_end(&self) -> Result<()> {
         let id = self.daemon.id().context("it has ended already")?;
         let id = Pid::from_raw(i32::try_from(id)?).context("no process")?;
-        kill_process(id, Signal::TERM)?;
+        Ok(kill_process(id, Signal::TERM)?)
+    }
+
+    pub async fn ended(&mut self) -> Result<()> {
         let status = timeout(PATIENCE, self.daemon.wait()).await??;
         ensure!(status.success(), "{status}");
         ensure!(!self.place.socket().exists(), "the socket is left");

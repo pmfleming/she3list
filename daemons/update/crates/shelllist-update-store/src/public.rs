@@ -15,7 +15,10 @@ use shelllist_update_status::{JobStatus, Lane, RunRecord, Stored};
 use std::{
     os::unix::{fs::MetadataExt, net::UnixStream},
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, PoisonError},
+    sync::{
+        Arc, Mutex, PoisonError,
+        atomic::{AtomicU64, Ordering},
+    },
     time::{Duration, Instant, SystemTime},
 };
 use update_api::{
@@ -79,9 +82,13 @@ static RELEASES: Memo<Option<Vec<CheckedRelease>>> = Memo::new();
 static SETTINGS: Memo<Option<BuildSettings>> = Memo::new();
 static BACKGROUND: Memo<Option<BackgroundBuild>> = Memo::new();
 
+/// Another number means: an answer that was asked for before is not to be remembered.
+static FORGOTTEN: AtomicU64 = AtomicU64::new(0);
+
 /// Root is asked again next time, also where nothing has changed: somebody has heard that it
 /// is from another build by now.
 pub fn forget() {
+    FORGOTTEN.fetch_add(1, Ordering::SeqCst);
     HISTORY.forget();
     JOBS.forget();
     RELEASES.forget();
@@ -229,9 +236,14 @@ impl<T: Clone> Memo<T> {
         {
             return Ok(answer.clone());
         }
+        let forgotten = || FORGOTTEN.load(Ordering::SeqCst);
+        let before = forgotten();
         let result = fetch();
-        *last() = match (revision, &result) {
-            (Some(revision), Ok(answer)) => Some((revision, clock.monotonic, answer.clone())),
+        let mut last = last();
+        *last = match (revision, &result) {
+            (Some(revision), Ok(answer)) if before == forgotten() => {
+                Some((revision, clock.monotonic, answer.clone()))
+            }
             _ => None,
         };
         result

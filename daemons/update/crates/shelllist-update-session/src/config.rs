@@ -1,6 +1,7 @@
 use std::path::PathBuf;
 
 use shelllist_daemon_core::{XdgRoot, resolve_xdg_root};
+use shelllist_update_store::public::Ledger;
 
 /// Where the daemon finds things, and what it runs.
 #[derive(Debug, Clone)]
@@ -20,13 +21,18 @@ pub struct Config {
     pub system: System,
 }
 
-/// The sockets of root.
+/// What is outside the session: the sockets of root, and the bus of the system.
 #[derive(Debug, Clone)]
 pub struct System {
     pub actions: PathBuf,
     pub policy: PathBuf,
+    /// Where root tells what it has written down. `None`: at its own socket, for the folder
+    /// of the system, and for any other folder the file is read.
+    pub observations: Option<PathBuf>,
     /// Whoever listens at them has to be this one. Only a test names another than root.
     pub owner: u32,
+    /// The address of the bus with the session manager. `None`: the system bus.
+    pub bus: Option<String>,
 }
 
 impl Default for System {
@@ -34,12 +40,22 @@ impl Default for System {
         Self {
             actions: "/run/nixos-update-actions.sock".into(),
             policy: "/run/nixos-package-policy.sock".into(),
+            observations: None,
             owner: 0,
+            bus: None,
         }
     }
 }
 
 impl Config {
+    /// What root writes down, and how this daemon reads it.
+    pub(crate) fn ledger(&self) -> Ledger {
+        match &self.system.observations {
+            Some(socket) => Ledger::asked_at(&self.state_dir, socket, self.system.owner),
+            None => Ledger::of(&self.state_dir),
+        }
+    }
+
     pub fn from_environment() -> Self {
         let path = |name| std::env::var_os(name).map(PathBuf::from);
         let or = |name, usual: &str| path(name).unwrap_or_else(|| usual.into());

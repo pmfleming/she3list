@@ -6,6 +6,7 @@
 mod api;
 mod config;
 mod daemon;
+mod logind;
 #[expect(
     clippy::disallowed_methods,
     reason = "the bar takes a notification as JSON over D-Bus, until it is on the socket (job 7)"

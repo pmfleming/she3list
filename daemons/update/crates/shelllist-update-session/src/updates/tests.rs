@@ -1,5 +1,6 @@
 use std::{fs, path::Path, time::Duration};
 
+use shelllist_update_store::public::Ledger;
 use tokio::{sync::watch, time::timeout};
 use update_api::overview::UpdateState;
 use update_worker::job::{Job, Outcome, Phase, Status};
@@ -18,7 +19,7 @@ async fn publish_beside_readers(directory: &Path, phase: Phase) {
     let written = async {
         loop {
             publish(directory, phase);
-            let (jobs, _) = jobs::read(directory);
+            let (jobs, _) = jobs::read(&Ledger::of(directory)).unwrap();
             if jobs.first().is_some_and(|job| job.phase == Some(phase)) {
                 break;
             }
@@ -40,14 +41,14 @@ fn publish(directory: &Path, phase: Phase) {
 fn what_cannot_be_read_is_said_and_a_folder_that_is_not_there_is_no_error() {
     let root = tempfile::tempdir().unwrap();
     let directory = root.path().join("updates");
-    let state = read_state(&directory);
+    let state = read_state(&Ledger::of(&directory));
     assert!(!state.available && state.error.is_none());
     assert_eq!(state.state_directory, directory.to_str().unwrap());
     fs::create_dir(&directory).unwrap();
-    let state = read_state(&directory);
+    let state = read_state(&Ledger::of(&directory));
     assert!(state.available && state.jobs.is_empty() && state.error.is_none());
     fs::write(directory.join(shelllist_update_store::FILE_NAME), b"broken").unwrap();
-    let state = read_state(&directory);
+    let state = read_state(&Ledger::of(&directory));
     assert!(state.available && state.error.is_some());
 }
 

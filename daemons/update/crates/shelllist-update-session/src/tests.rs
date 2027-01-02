@@ -14,6 +14,8 @@ pub(crate) fn config(root: &Path) -> Config {
         system: System {
             actions: root.join("actions.sock"),
             policy: root.join("policy.sock"),
+            observations: None,
+            bus: Some("unix:path=/nonexistent".into()),
             owner: rustix::process::geteuid().as_raw(),
         },
     }

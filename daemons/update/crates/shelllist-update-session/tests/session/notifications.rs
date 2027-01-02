@@ -13,8 +13,12 @@ struct Bar(Told);
 #[zbus::interface(name = "org.laufan.BarNotificationInternal1")]
 impl Bar {
     fn notify_update_once(&self, key: &str, run: &str, notification: &str) {
-        let told = (key.into(), run.into(), notification.into());
-        self.0.lock().unwrap().push(told);
+        let mut told = self.0.lock().unwrap();
+        // The bar shows each key once. A daemon that ends before it has written down what it
+        // has told says it again.
+        if !told.iter().any(|(it, _, _)| it == key) {
+            told.push((key.into(), run.into(), notification.into()));
+        }
     }
 }
 

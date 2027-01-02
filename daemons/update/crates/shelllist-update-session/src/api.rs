@@ -11,9 +11,9 @@ use update_api::{
     building::BuildSettings,
     generations::{GenerationPage, Generations},
     history::{HistoryPage, RunLog},
-    overview::{Overview, UpdateState},
+    overview::{Overview, Reported, UpdateState},
     params::{
-        Action, GenerationParams, GenerationsParams, HistoryParams, LogParams, OpenParams,
+        Action, BegunBy, GenerationParams, GenerationsParams, HistoryParams, LogParams, OpenParams,
         PolicyChange, PolicyParams,
     },
     policy, reader,
@@ -24,10 +24,10 @@ use update_api::{
 };
 
 use crate::{
-    Config,
+    Config, logind,
     state::StateStore,
     updates::{self, history, overview},
-    worker::{self, PATIENCE},
+    worker::{self, PATIENCE, Unanswered},
 };
 
 /// Root has less than this to answer, and the caller waits longer.
@@ -44,7 +44,16 @@ impl UpdateDaemon {
     }
 
     async fn look(&self) -> UpdateState {
-        updates::refresh(&self.state, &self.config.state_dir).await
+        updates::refresh(&self.state, &self.config.ledger()).await
+    }
+
+    /// What root answered. Where it is from another build the state says so from now on, and
+    /// not only when the next change is seen.
+    async fn heard<T, E>(&self, answer: Result<T, Unanswered<E>>) -> Result<T, Unanswered<E>> {
+        if let Err(Unanswered::Worker(NoWorker::OtherBuild)) = &answer {
+            updates::look_again(&self.state, &self.config).await;
+        }
+        answer
     }
 }
 
@@ -56,7 +65,11 @@ impl Handler for UpdateDaemon {
     }
 
     async fn overview(&self, (): (), _: Asker) -> Answer<Overview, Never> {
-        overview::get(&self.config).await.map_err(refusal)
+        let overview = overview::get(&self.config).await.map_err(refusal)?;
+        if overview.report == Reported::AwaitsRestart {
+            updates::look_again(&self.state, &self.config).await;
+        }
+        Ok(overview)
     }
 
     async fn history(&self, params: HistoryParams, _: Asker) -> Answer<HistoryPage, NoHistory> {
@@ -75,7 +88,9 @@ impl Handler for UpdateDaemon {
         _: Asker,
     ) -> Answer<Generations, NoGenerations> {
         let list = worker::ask::<reader::List>(self.worker(), params, PATIENCE).await;
-        list.map_err(|why| why.said(NoGenerations::Worker))
+        self.heard(list)
+            .await
+            .map_err(|why| why.said(NoGenerations::Worker))
     }
 
     async fn generation(
@@ -84,7 +99,9 @@ impl Handler for UpdateDaemon {
         _: Asker,
     ) -> Answer<GenerationPage, NoGenerations> {
         let page = worker::ask::<reader::Page>(self.worker(), params, PATIENCE).await;
-        page.map_err(|why| why.said(NoGenerations::Worker))
+        self.heard(page)
+            .await
+            .map_err(|why| why.said(NoGenerations::Worker))
     }
 
     async fn package_policy(
@@ -93,7 +110,9 @@ impl Handler for UpdateDaemon {
         _: Asker,
     ) -> Answer<Option<PackagePolicy>, NoPolicy> {
         let policy = worker::ask::<reader::Policy>(self.worker(), params, PATIENCE).await;
-        policy.map_err(|why| why.said(NoPolicy::Worker))
+        self.heard(policy)
+            .await
+            .map_err(|why| why.said(NoPolicy::Worker))
     }
 
     async fn set_package_policy(
@@ -109,7 +128,8 @@ impl Handler for UpdateDaemon {
             params,
             ROOT_PATIENCE,
         );
-        set.await.map_err(|why| why.said(NotSaved::Worker))
+        let saved = self.heard(set.await).await;
+        saved.map_err(|why| why.said(NotSaved::Worker))
     }
 
     async fn set_builds(&self, chosen: BuildSettings, _: Asker) -> Answer<BuildSettings, NotSaved> {
@@ -121,12 +141,13 @@ impl Handler for UpdateDaemon {
             chosen,
             ROOT_PATIENCE,
         );
-        set.await.map_err(|why| why.said(NotSaved::Worker))
+        let saved = self.heard(set.await).await;
+        saved.map_err(|why| why.said(NotSaved::Worker))
     }
 
-    async fn run_action(&self, action: Action, _: Asker) -> Answer<(), NotStarted> {
+    async fn run_action(&self, action: Action, _: Asker) -> Answer<BegunBy, NotStarted> {
         let system = &self.config.system;
-        let asked = format!("{action:?}");
+        let (asked, restarts) = (format!("{action:?}"), action == Action::Reboot);
         let begin = worker::ask_root::<_, Begin>(
             update_api::UpdateActions,
             system.actions.clone(),
@@ -134,10 +155,17 @@ impl Handler for UpdateDaemon {
             action,
             ROOT_PATIENCE,
         );
-        begin
-            .await
-            .map_err(|why| why.said(NotStarted::Worker))
-            .inspect(|()| tracing::info!(action = asked, "root has begun"))
+        let begun = match self.heard(begin.await).await {
+            Ok(()) => BegunBy::Root,
+            // That is so after every installation, and then the restart is what is left to do.
+            Err(Unanswered::Worker(NoWorker::OtherBuild)) if restarts => {
+                logind::reboot(system.bus.as_deref()).await?;
+                BegunBy::Logind
+            }
+            Err(why) => return Err(why.said(NotStarted::Worker)),
+        };
+        tracing::info!(action = asked, by = ?begun, "it has begun");
+        Ok(begun)
     }
 
     async fn open(&self, params: OpenParams, _: Asker) -> Answer<(), Never> {

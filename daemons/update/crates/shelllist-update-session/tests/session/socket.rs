@@ -2,17 +2,21 @@
 use anyhow::Result;
 use shelllist_daemon_core::{
     BlockingCaller, CannotConnect,
-    api::Daemon as _,
-    socket::{Ended, Event, Fingerprint, Mismatch, Opening},
+    api::{Call as _, Daemon as _},
+    socket::{Ended, Event, Fingerprint, Mismatch, NotDone, Opening, Refused},
 };
 use tokio::time::{Duration, timeout};
 use update_api::{
-    UpdateDaemon,
+    UpdateDaemon, examples,
+    overview::Reported,
     runs::{JobState, Phase},
-    session::{Changed, Overview, Refresh},
+    session::{Changed, Generations, Overview, Refresh},
 };
 
-use super::support::{self, PATIENCE, Session, no};
+use super::{
+    declarations::alive,
+    support::{self, PATIENCE, Session, no},
+};
 
 #[tokio::test]
 async fn a_watch_begins_with_the_whole_state_and_hears_of_each_run() -> Result<()> {
@@ -22,13 +26,14 @@ async fn a_watch_begins_with_the_whole_state_and_hears_of_each_run() -> Result<(
     let first = watching.state().await?;
     assert!(first.available && first.jobs.is_empty() && first.history > 0);
     let run = session.place.run(Phase::Building, 1)?;
-    let mut last = first;
+    let (before, mut last) = (first.history, first);
     let wait = async {
         loop {
             let state = watching.state().await?;
+
             assert!(state.history >= last.history, "it never goes back");
             let done = state.jobs.iter().any(|it| it.status == JobState::Failed);
-            let counted = state.history > last.history;
+            let counted = state.history > before;
             if done && counted {
                 return anyhow::Ok(state);
             }
@@ -74,6 +79,52 @@ async fn a_reader_that_hangs_holds_nobody_up_and_the_end_is_told() -> Result<()>
     }
     assert!(peer.call::<Refresh>(&()).await.is_err());
     Ok(())
+}
+
+/// What is under way when the daemon is told to end has its time and is answered. Whoever asks
+/// after that hears that nothing was done.
+#[tokio::test]
+async fn a_call_under_way_is_answered_before_the_daemon_ends() -> Result<()> {
+    let mut session = Session::start().await?;
+    session.place.order("slow")?;
+    let mut peer = session.peer().await?;
+    let mut list = peer.ask::<Generations>(&Generations::example()).await?;
+    let mut report = peer.ask::<Overview>(&()).await?;
+    support::until("the workers", || session.place.started().len() == 2).await?;
+    session.tell_to_end()?;
+    let late = async {
+        loop {
+            // It has not heard of the end yet when it answers.
+            if let Err(why) = peer.call::<Refresh>(&()).await? {
+                return anyhow::Ok(why);
+            }
+        }
+    };
+    assert_eq!(
+        timeout(PATIENCE, late).await??,
+        Refused::NotDone(NotDone::Stopping)
+    );
+    assert_eq!(list.answer().await?.map_err(no)?, examples::generations());
+    let report = report.answer().await?.map_err(no)?;
+    assert!(matches!(report.report, Reported::Known(_)));
+    session.ended().await
+}
+
+/// One that takes longer than the daemon waits is not silently lost either: the connection ends
+/// without an answer, which every caller takes for "nobody knows". Its worker ends too.
+#[tokio::test]
+async fn a_call_that_takes_too_long_for_the_end_ends_with_its_connection() -> Result<()> {
+    let mut session = Session::start().await?;
+    session.place.order("silent")?;
+    let mut peer = session.peer().await?;
+    let mut list = peer.ask::<Generations>(&Generations::example()).await?;
+    support::until("the worker", || !session.place.started().is_empty()).await?;
+    session.tell_to_end()?;
+    let answer = list.answer().await.unwrap_err();
+    assert_eq!(answer.to_string(), "the connection ended");
+    session.ended().await?;
+    let worker = session.place.started()[0];
+    support::until("the end of the worker", || !alive(worker)).await
 }
 
 #[tokio::test]

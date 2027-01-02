@@ -1,35 +1,66 @@
 //! What is under way, for everybody who watches it.
 use crate::time;
+use std::sync::{
+    Mutex, PoisonError,
+    atomic::{AtomicU64, Ordering},
+};
 use tokio::sync::watch;
 use update_api::overview::UpdateState;
 
 /// The number of the history is 0 until somebody has looked, and never after that.
 #[derive(Debug)]
-pub struct StateStore(watch::Sender<UpdateState>);
+pub struct StateStore {
+    told: watch::Sender<UpdateState>,
+    looks: AtomicU64,
+    /// The look that was told last.
+    last_look: Mutex<u64>,
+}
 
 impl Default for StateStore {
     fn default() -> Self {
-        Self(watch::Sender::new(UpdateState::default()))
+        Self {
+            told: watch::Sender::new(UpdateState::default()),
+            looks: AtomicU64::new(0),
+            last_look: Mutex::new(0),
+        }
     }
 }
 
+/// One look at what root has written down. Two can go on at one time.
+pub struct Look(u64);
+
 impl StateStore {
     pub fn subscribe(&self) -> watch::Receiver<UpdateState> {
-        self.0.subscribe()
+        self.told.subscribe()
     }
 
     pub fn is_known(&self) -> bool {
-        self.0.borrow().history != 0
+        self.told.borrow().history != 0
     }
 
     /// The last one that was read. It may be a little old.
     pub fn last(&self) -> UpdateState {
-        self.0.borrow().clone()
+        self.told.borrow().clone()
+    }
+
+    pub fn look(&self) -> Look {
+        Look(self.looks.fetch_add(1, Ordering::SeqCst) + 1)
+    }
+
+    /// Tells what `look` has found, unless a later one was quicker: what that found stays.
+    pub fn found(&self, Look(look): Look, state: UpdateState) -> UpdateState {
+        let last = self.last_look.lock();
+        let mut last = last.unwrap_or_else(PoisonError::into_inner);
+        if look < *last {
+            return self.last();
+        }
+        *last = look;
+        self.publish(state)
     }
 
     /// Tells it, when it is another one, and gives it back with the number of the history.
     pub fn publish(&self, mut state: UpdateState) -> UpdateState {
-        self.0.send_if_modified(|last| {
+        self.told.send_if_modified(|last| {
             state.history = match last.history {
                 // The daemon was started again, and the history may be another one.
                 0 => time::unix_ms().max(1),
@@ -44,7 +75,7 @@ impl StateStore {
 
     /// The history is another one. Before anybody has looked there is nothing to tell.
     pub fn history_changed(&self) {
-        self.0.send_if_modified(|last| {
+        self.told.send_if_modified(|last| {
             let known = last.history != 0;
             last.history += u64::from(known);
             known
@@ -55,6 +86,20 @@ impl StateStore {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_an_earlier_look_finds_does_not_replace_what_a_later_one_has_found() {
+        let store = StateStore::default();
+        let (early, late) = (store.look(), store.look());
+        let state = |awaits_restart| UpdateState {
+            awaits_restart,
+            ..UpdateState::default()
+        };
+        assert!(store.found(late, state(true)).awaits_restart);
+        assert!(store.found(early, state(false)).awaits_restart);
+        assert!(store.last().awaits_restart);
+        assert!(!store.found(store.look(), state(false)).awaits_restart);
+    }
 
     #[test]
     fn only_another_state_or_another_history_is_told() {

@@ -3,6 +3,7 @@
 use super::{catalog::Catalog, reader, snapshot};
 use crate::{Config, worker};
 use anyhow::{Context, Result};
+use shelllist_update_store::public::{self, Ledger};
 use std::{
     path::{Path, PathBuf},
     sync::Arc,
@@ -30,7 +31,7 @@ const OVERVIEW_PATIENCE: Duration = Duration::from_millis(4500);
 const REPORT_REUSE: Duration = Duration::from_secs(5);
 const FAILURE_REUSE: Duration = Duration::from_secs(2);
 
-type Found = Result<Box<Report>, String>;
+type Found = Result<Box<Report>, NoWorker>;
 struct Shared {
     worker: PathBuf,
     at: Instant,
@@ -69,15 +70,22 @@ async fn shared_report(worker: &Path) -> Found {
 
 async fn read_report(worker: &Path, patience: Duration) -> Found {
     let report = worker::ask::<AskReport>(worker, (), patience).await;
-    report.map(Box::new).map_err(|why| {
-        let why = match why {
-            worker::Unanswered::Worker(NoWorker::NotReached) => "does not start".to_owned(),
-            worker::Unanswered::Worker(NoWorker::OtherBuild) => "is from another build".to_owned(),
-            worker::Unanswered::Worker(NoWorker::Silent) => "says nothing in time".to_owned(),
-            worker::Unanswered::Refused(refused) => format!("failed: {refused:?}"),
-        };
-        format!("The update worker {why}")
+    report.map(Box::new).map_err(|why| match why {
+        worker::Unanswered::Worker(why) => why,
+        worker::Unanswered::Refused(refused) => {
+            tracing::warn!(?refused, "The update worker has no report");
+            NoWorker::Silent
+        }
     })
+}
+
+fn in_words(why: NoWorker) -> String {
+    let why = match why {
+        NoWorker::NotReached => "does not start",
+        NoWorker::OtherBuild => "is from another build",
+        NoWorker::Silent => "says nothing in time",
+    };
+    format!("The update worker {why}")
 }
 
 pub async fn get(config: &Config) -> Result<Overview> {
@@ -86,14 +94,44 @@ pub async fn get(config: &Config) -> Result<Overview> {
         // Bound worker processes independently; blocking catalog work keeps its
         // own shared permit even if this request is cancelled.
         let _permit = READERS.acquire().await?;
-        let (root, rebuilds) = (config.state_dir.clone(), config.rebuild_dir.clone());
-        let catalog = reader::run(move || Ok(snapshot::catalog(&root, rebuilds.as_deref())));
+        let (ledger, rebuilds) = (config.ledger(), config.rebuild_dir.clone());
+        let catalog = reader::run(move || Ok(snapshot::catalog(&ledger, rebuilds.as_deref())));
         let (report, catalog) = tokio::join!(shared_report(&config.worker), catalog);
-        Ok(overview(report, &catalog.context("Read the history")?))
+        let catalog = catalog.context("Read the history")?;
+        let mut awaits_restart =
+            catalog.awaits_restart || matches!(report, Err(NoWorker::OtherBuild));
+        // Something of root could not be read. The history may be from before that, so root is
+        // asked now why.
+        if !awaits_restart && matches!(&report, Ok(report) if report.builds.is_none()) {
+            let ledger = config.ledger();
+            awaits_restart = reader::run(move || Ok(is_of_another_build(&ledger))).await?;
+        }
+        Ok(if awaits_restart {
+            awaiting(&catalog)
+        } else {
+            overview(report, &catalog)
+        })
     };
     tokio::time::timeout(OVERVIEW_PATIENCE, read)
         .await
         .context("Update overview read timed out")?
+}
+
+fn is_of_another_build(ledger: &Ledger) -> bool {
+    public::forget();
+    matches!(public::builds(ledger), Err(error) if public::is_other_build(&error))
+}
+
+/// An update was installed: that is the one thing to say. The problems are those from before
+/// it, and nobody can say by now which of them it has solved.
+fn awaiting(catalog: &Catalog) -> Overview {
+    Overview {
+        report: Reported::AwaitsRestart,
+        history_available: catalog.available,
+        history_error: None,
+        issues: Vec::new(),
+        issue_total: 0,
+    }
 }
 
 fn overview(report: Found, catalog: &Arc<Catalog>) -> Overview {
@@ -101,7 +139,7 @@ fn overview(report: Found, catalog: &Arc<Catalog>) -> Overview {
     Overview {
         report: match report {
             Ok(report) => Reported::Known(report),
-            Err(why) => Reported::Unknown { why },
+            Err(why) => Reported::Unknown { why: in_words(why) },
         },
         history_available: catalog.available,
         history_error: catalog.error(),
@@ -124,11 +162,11 @@ mod tests {
             ..Catalog::default()
         };
         catalog.open_issues = annotate(&mut catalog.entries);
-        let overview = overview(Err("nobody".into()), &Arc::new(catalog));
+        let overview = overview(Err(NoWorker::Silent), &Arc::new(catalog));
         assert_eq!((overview.issues.len(), overview.issue_total), (50, 60));
         assert_eq!(overview.issues[0].run_id, "run-60");
         assert_eq!(overview.history_error.as_deref(), Some("one\ntwo"));
-        let why = "nobody".into();
+        let why = "The update worker says nothing in time".into();
         assert_eq!(overview.report, Reported::Unknown { why });
     }
 
@@ -136,7 +174,7 @@ mod tests {
     async fn a_worker_that_cannot_be_started_is_said() {
         for worker in ["relative", "/nonexistent/update-worker"] {
             let found = read_report(Path::new(worker), REPORT_PATIENCE).await;
-            assert_eq!(found.unwrap_err(), "The update worker does not start");
+            assert_eq!(found.unwrap_err(), NoWorker::NotReached);
         }
     }
 }

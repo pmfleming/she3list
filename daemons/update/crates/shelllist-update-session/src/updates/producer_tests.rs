@@ -1,6 +1,7 @@
 //! Here the real worker writes and the real daemon reads. Nothing of root is started, and no
 //! folder of the system is read or written.
 use super::{history, jobs};
+use shelllist_update_store::public::Ledger;
 use std::path::{Path, PathBuf};
 use update_api::{params::HistoryParams, refusals::NoHistory};
 use update_worker::job::{Job, Outcome, Phase, Status};
@@ -69,7 +70,7 @@ fn worker_crash_child() {
 fn crash_before_publication_preserves_old_record_and_after_publication_marks_interrupted() {
     let root = tempfile::tempdir().unwrap();
     publish(root.path(), Phase::Current, 0);
-    let (old, _) = jobs::read(root.path());
+    let (old, _) = jobs::read(&Ledger::of(root.path())).unwrap();
     assert_eq!(old[0].status, super::JobState::Completed);
     for stage in ["before", "running"] {
         let result = std::process::Command::new(std::env::current_exe().unwrap())
@@ -83,7 +84,7 @@ fn crash_before_publication_preserves_old_record_and_after_publication_marks_int
             .status()
             .unwrap();
         assert_eq!(result.code(), Some(23));
-        let (now, error) = jobs::read(root.path());
+        let (now, error) = jobs::read(&Ledger::of(root.path())).unwrap();
         assert_eq!(error, None);
         match stage {
             "before" => assert_eq!(now, old),

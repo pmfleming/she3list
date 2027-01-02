@@ -7,6 +7,7 @@ use std::{
 };
 
 use shelllist_update_status::{JobState, JobStatus, Lane, stale_superseded_at};
+use shelllist_update_store::public::{self, Ledger};
 use update_api::{generations::JobSeen, observations::LaneJob, overview::UpdateJob};
 
 /// What was read last from each folder. The records themselves, so that a job that ends
@@ -26,16 +27,22 @@ fn last_known(directory: &Path) -> Option<Vec<LaneJob>> {
     known.map(|(_, lanes)| lanes.clone())
 }
 
+/// Root is from another build, so nobody can say what it did. The last known job would be the
+/// update itself, and it would look as if it had been cut short.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct OtherBuild;
+
 /// The jobs, and why they are not the ones of now. What fails for a moment leaves the last
 /// ones, and never makes up a job that failed.
-pub(super) fn read(directory: &Path) -> (Vec<UpdateJob>, Option<String>) {
-    let database = directory.join(shelllist_update_store::FILE_NAME);
-    match shelllist_update_store::public::jobs(&database) {
+pub(super) fn read(ledger: &Ledger) -> Result<(Vec<UpdateJob>, Option<String>), OtherBuild> {
+    let directory = ledger.directory();
+    Ok(match public::jobs(ledger) {
         Ok(lanes) => {
             let lanes = lanes.unwrap_or_default();
             remember(directory, &lanes);
             (shown(lanes), None)
         }
+        Err(error) if public::is_other_build(&error) => return Err(OtherBuild),
         Err(error) => match last_known(directory) {
             Some(lanes) => (
                 shown(lanes),
@@ -48,7 +55,7 @@ pub(super) fn read(directory: &Path) -> (Vec<UpdateJob>, Option<String>) {
                 Some(format!("Update status unavailable: {error:#}")),
             ),
         },
-    }
+    })
 }
 
 fn shown(lanes: Vec<LaneJob>) -> Vec<UpdateJob> {
@@ -188,7 +195,7 @@ pub(super) mod tests {
         let database = root.path().join(FILE_NAME);
         let completed = ended(Phase::Current, 20);
         store(root.path(), &[(Lane::AiTools, written(&completed))]);
-        let (jobs, error) = read(root.path());
+        let (jobs, error) = read(&Ledger::of(root.path())).unwrap();
         assert_eq!((jobs.len(), jobs[0].status), (1, JobState::Completed));
         assert!(error.is_none());
         // The store becomes unreadable, as when the reader of root fails.
@@ -196,7 +203,7 @@ pub(super) mod tests {
             let _ = fs::remove_file(format!("{}{side}", database.display()));
         }
         fs::write(&database, b"not a database").unwrap();
-        let (jobs, error) = read(root.path());
+        let (jobs, error) = read(&Ledger::of(root.path())).unwrap();
         assert_eq!(jobs.len(), 1, "last known jobs retained");
         assert_eq!(jobs[0].lane, Lane::AiTools);
         assert_eq!(jobs[0].status, JobState::Completed, "no made-up failure");
@@ -204,7 +211,7 @@ pub(super) mod tests {
         // Without any earlier look there is nothing to show, only the error.
         let fresh = tempfile::tempdir().unwrap();
         fs::write(fresh.path().join(FILE_NAME), b"junk").unwrap();
-        let (jobs, error) = read(fresh.path());
+        let (jobs, error) = read(&Ledger::of(fresh.path())).unwrap();
         assert!(jobs.is_empty());
         assert!(error.unwrap().starts_with("Update status unavailable"));
     }
@@ -220,7 +227,7 @@ pub(super) mod tests {
             (Lane::AiToolsStale, written(&stale)),
         ];
         store(root.path(), &rows);
-        let (jobs, _) = read(root.path());
+        let (jobs, _) = read(&Ledger::of(root.path())).unwrap();
         let shown = jobs.iter().find(|it| it.lane == Lane::AiToolsStale);
         let shown = shown.unwrap();
         assert_eq!(shown.phase, Some(Phase::Current));
@@ -232,7 +239,7 @@ pub(super) mod tests {
             (Lane::AiToolsStale, written(&stale)),
         ];
         store(root.path(), &rows);
-        let (jobs, _) = read(root.path());
+        let (jobs, _) = read(&Ledger::of(root.path())).unwrap();
         assert!(jobs.iter().any(|it| it.phase == Some(Phase::Stale)));
     }
     #[test]
@@ -240,7 +247,7 @@ pub(super) mod tests {
         let root = tempfile::tempdir().unwrap();
         let status = |job: &JobStatus| {
             store(root.path(), &[(Lane::System, written(job))]);
-            read(root.path()).0.remove(0).status
+            read(&Ledger::of(root.path())).unwrap().0.remove(0).status
         };
         assert_eq!(status(&running()), JobState::Running);
         let another = JobStatus {
@@ -267,7 +274,7 @@ pub(super) mod tests {
             (Lane::AiTools, written(&ended(Phase::Current, 20))),
         ];
         store(root.path(), &rows);
-        let (jobs, error) = read(root.path());
+        let (jobs, error) = read(&Ledger::of(root.path())).unwrap();
         assert!(error.is_none());
         assert_eq!(jobs.len(), 2);
         let broken = jobs.iter().find(|it| it.lane == Lane::System).unwrap();

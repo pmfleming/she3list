@@ -1,6 +1,6 @@
 //! The update worker as the tests of the daemon need it: it answers with the examples of the
 //! api, or does what a file `orders` beside it says. It touches nothing else.
-use std::{fs, path::PathBuf, sync::Arc, time::Duration};
+use std::{fs, io::Write as _, path::PathBuf, sync::Arc, time::Duration};
 
 use anyhow::{Context, Result};
 use shelllist_daemon_core::{
@@ -46,7 +46,11 @@ impl Handler for Played {
     type Caller = Asker;
 
     async fn report(&self, (): (), _: Asker) -> Answer<Report, Never> {
-        Ok(examples::report())
+        let mut report = examples::report();
+        if self.orders == "cannot read root" {
+            report.builds = None;
+        }
+        Ok(report)
     }
     async fn software(&self, (): (), _: Asker) -> Answer<Software, Never> {
         Ok(examples::software())
@@ -82,9 +86,10 @@ async fn main() -> Result<()> {
     if args != ["read"] {
         return Ok(());
     }
-    let mut started = fs::read_to_string(beside("started")).unwrap_or_default();
-    started.push_str(&format!("{}\n", std::process::id()));
-    fs::write(beside("started"), started)?;
+    // Another one may be writing its line now.
+    let mut started = fs::File::options();
+    let mut started = started.create(true).append(true).open(beside("started"))?;
+    started.write_all(format!("{}\n", std::process::id()).as_bytes())?;
     let orders = fs::read_to_string(beside("orders")).unwrap_or_default();
     let input = std::os::fd::AsFd::as_fd(&std::io::stdin()).try_clone_to_owned()?;
     let stream = std::os::unix::net::UnixStream::from(input);
@@ -102,6 +107,9 @@ async fn main() -> Result<()> {
             Ok(())
         }
         orders => {
+            if orders == "slow" {
+                tokio::time::sleep(Duration::from_millis(1500)).await;
+            }
             let played = Arc::new(Played {
                 orders: orders.into(),
             });

@@ -428,9 +428,21 @@ fn unchanged_settled_store_is_answered_without_another_root_reader() {
         6,
         "an old reply is refreshed even when unchanged"
     );
+    // What was asked for before somebody said "forget" is an answer, and it is not remembered.
+    let asked = Cell::new(0);
+    for (forgets, times) in [(true, 1), (false, 2), (false, 2)] {
+        let long = settled(MEMO_AGE * 2);
+        let answer = memo.read(&database, long, || {
+            asked.set(asked.get() + 1);
+            forgets.then(super::forget);
+            Ok(())
+        });
+        assert!(answer.is_ok());
+        assert_eq!(asked.get(), times);
+    }
     // Failures are never remembered and retire the previous reply.
     assert!(
-        memo.read(&database, settled(MEMO_AGE * 2), || anyhow::bail!("down"))
+        memo.read(&database, settled(MEMO_AGE * 4), || anyhow::bail!("down"))
             .is_err()
     );
     assert!(read(settled(MEMO_AGE * 2)));

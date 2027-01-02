@@ -12,6 +12,9 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     path::PathBuf,
 };
+use update_api::building::{BackgroundBuild, BuildState};
+
+const STOPPED: &str = "The battery is low, so the build was stopped. Nothing was installed.";
 
 /// What was told. It is a record in the database of this daemon.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -24,6 +27,9 @@ struct Delivery {
     /// The pending set last announced; a changed set is announced once.
     #[serde(default)]
     pending: Option<String>,
+    /// The build by itself that was stopped last, and told.
+    #[serde(default)]
+    stopped: Option<String>,
 }
 
 pub(super) struct Publisher {
@@ -42,7 +48,8 @@ impl Publisher {
     }
 
     pub(super) async fn reconcile(&mut self, catalog: &Catalog) -> Result<()> {
-        if !catalog.available || !catalog.errors.is_empty() {
+        // What is not here now would be told once more after the restart.
+        if !catalog.available || !catalog.errors.is_empty() || catalog.awaits_restart {
             return Ok(());
         }
         let old = self.load().await?;
@@ -94,6 +101,30 @@ impl Publisher {
         }
         let state = Delivery {
             pending: id,
+            ..old.clone()
+        };
+        self.save(state, &old).await
+    }
+
+    /// One warning for each time that a low battery stops the build that the computer began
+    /// by itself. It is in no history.
+    pub(super) async fn warn(&mut self, build: Option<&BackgroundBuild>) -> Result<()> {
+        let stopped = build.filter(|it| it.state == BuildState::BatteryLow);
+        let stopped = stopped.map(|it| format!("{}:{}", it.plan, it.since));
+        let old = self.load().await?;
+        if let Some(id) = &stopped
+            && old.stopped != stopped
+        {
+            let summary = "Build stopped: the battery is low".to_owned();
+            let body = format!("{STOPPED} It goes on with mains power.");
+            let notification = notification(summary, body, "Open Updates");
+            let key = format!("updates:stopped:{id}");
+            self.service
+                .notify_once(key, String::new(), notification)
+                .await?;
+        }
+        let state = Delivery {
+            stopped,
             ..old.clone()
         };
         self.save(state, &old).await
@@ -164,6 +195,8 @@ impl Delivery {
             let new_problem = update_incidents(self, entry);
             let completed = match entry.run.outcome {
                 Outcome::Activated | Outcome::Staged | Outcome::Partial => true,
+                // Somebody waits for that build, and it does not begin again.
+                Outcome::BatteryLow => true,
                 Outcome::Current | Outcome::Completed => entry.is_manual(),
                 _ => false,
             };
@@ -198,6 +231,7 @@ fn outcome_body(entry: &Entry) -> String {
         outcome if outcome.is_problem() => {
             "Review the recorded outcome and diagnostics in Updates.".into()
         }
+        Outcome::BatteryLow => STOPPED.into(),
         Outcome::Staged => {
             "The candidate is staged for the next boot, not activated in this session.".into()
         }
@@ -284,6 +318,7 @@ mod tests {
         *,
     };
     use crate::{Config, notification::tests::Shown, state::StateStore};
+    use shelllist_update_store::public::Ledger;
     use std::path::Path;
 
     fn publisher(shown: &Shown, root: &Path) -> Publisher {
@@ -328,7 +363,7 @@ mod tests {
     }
 
     async fn reconcile_manual(publisher: &mut Publisher, root: &Path) {
-        let catalog = history::load_catalog(&root.join("absent-worker"), Some(root));
+        let catalog = history::load_catalog(&Ledger::of(&root.join("absent-worker")), Some(root));
         publisher.reconcile(&catalog).await.unwrap();
     }
 
@@ -399,6 +434,65 @@ mod tests {
             reconcile_manual(&mut told, root).await;
             assert_eq!(shown.all().len(), active.len());
         }
+    }
+
+    #[tokio::test]
+    async fn a_build_by_itself_that_a_low_battery_stops_is_told_once_each_time() {
+        let directory = tempfile::tempdir().unwrap();
+        let shown = Shown::default();
+        let build = |state, since| BackgroundBuild {
+            state,
+            since,
+            ..update_api::examples::background_build()
+        };
+        let stopped = |since| build(BuildState::BatteryLow, since);
+        let begun = build(BuildState::Begun, 2);
+        for (build, told) in [
+            (None, 0),
+            (Some(stopped(1)), 1),
+            (Some(stopped(1)), 1),
+            (Some(begun), 1),
+            (Some(stopped(3)), 2),
+        ] {
+            // Each time another one, as after a start.
+            let mut publisher = publisher(&shown, directory.path());
+            publisher.warn(build.as_ref()).await.unwrap();
+            assert_eq!(shown.all().len(), told);
+        }
+        assert!(shown.all()[0].body.contains("Nothing was installed"));
+    }
+
+    /// Between an installation and the restart the runs are not there. They are not new ones
+    /// when they come back, and a battery that was low is told.
+    #[tokio::test]
+    async fn what_is_back_after_the_restart_is_not_told_again() {
+        let directory = tempfile::tempdir().unwrap();
+        let shown = Shown::default();
+        let run = || {
+            let mut stopped = entry("system", None);
+            stopped.run.outcome = Outcome::BatteryLow;
+            stopped.run.record.notification_owner = NotificationOwner::Desktop;
+            stopped
+        };
+        let whole = |entries| Catalog {
+            available: true,
+            entries,
+            ..Catalog::default()
+        };
+        let mut told = publisher(&shown, directory.path());
+        told.reconcile(&whole(vec![])).await.unwrap();
+        told.reconcile(&whole(vec![run()])).await.unwrap();
+        let first = shown.all();
+        assert_eq!(first.len(), 1);
+        assert!(first[0].body.contains("The battery is low"), "{first:?}");
+        let installed = Catalog {
+            awaits_restart: true,
+            ..whole(vec![])
+        };
+        told.reconcile(&installed).await.unwrap();
+        told = publisher(&shown, directory.path());
+        told.reconcile(&whole(vec![run()])).await.unwrap();
+        assert_eq!(shown.all().len(), 1);
     }
 
     #[tokio::test]

@@ -214,7 +214,7 @@ async fn a_worker_that_hangs_leaves_the_rest_of_the_overview_and_is_stopped() ->
             panic!("{overview:?}");
         };
         assert!(why.contains("in time"), "{why}");
-        assert_eq!(overview.issue_total, 1);
+        assert_eq!(overview.issue_total, 1, "{overview:?}");
         assert_eq!(overview.issues[0].run_id, failed);
     }
     let started = session.place.started();
@@ -236,7 +236,7 @@ async fn a_worker_that_hangs_leaves_the_rest_of_the_overview_and_is_stopped() ->
     session.shutdown().await
 }
 
-fn alive(process: i32) -> bool {
+pub fn alive(process: i32) -> bool {
     fs::read_to_string(format!("/proc/{process}/stat")).is_ok_and(|it| {
         it.rsplit_once(')')
             .is_some_and(|(_, it)| !it.starts_with(" Z"))
@@ -267,6 +267,9 @@ const fn every_word_of_root(saved: NotSaved, started: NotStarted) {
         | NotStarted::NothingToRecover
         | NotStarted::RebootNotNeeded
         | NotStarted::NotTaken
+        | NotStarted::NotYours
+        | NotStarted::BatteryLow
+        | NotStarted::NotOnMains { .. }
         | NotStarted::Worker(_) => {}
     }
 }

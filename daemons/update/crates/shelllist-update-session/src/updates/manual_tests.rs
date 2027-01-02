@@ -1,6 +1,7 @@
 use super::{history, manual, watch};
 use serde_json::{Value, json};
 use shelllist_update_status::{Outcome, Phase};
+use shelllist_update_store::public::Ledger;
 use std::{fs, os::unix::fs::PermissionsExt, path::Path, time::Duration};
 use update_api::params::HistoryParams;
 
@@ -28,7 +29,7 @@ fn imports_private_rebuild_history_without_worker_records_or_source_writes() {
     let root = directory.path();
     publish(root, &[report(root, 1, 0, true), report(root, 2, 0, false)]);
     let original = fs::read(root.join("history.jsonl")).unwrap();
-    let catalog = history::load_catalog(&root.join("absent-worker"), Some(root));
+    let catalog = history::load_catalog(&Ledger::of(&root.join("absent-worker")), Some(root));
     assert!(catalog.available);
     assert!(catalog.errors.is_empty(), "{:?}", catalog.errors);
     assert_eq!(catalog.entries.len(), 2);
@@ -62,7 +63,7 @@ fn preserves_activation_when_followup_fails_and_retains_failure_and_cancellation
             report(root, 3, 130, false),
         ],
     );
-    let catalog = history::load_catalog(&root.join("missing"), Some(root));
+    let catalog = history::load_catalog(&Ledger::of(&root.join("missing")), Some(root));
     assert!(catalog.errors.is_empty(), "{:?}", catalog.errors);
     assert_eq!(
         catalog
@@ -79,7 +80,7 @@ fn preserves_activation_when_followup_fails_and_retains_failure_and_cancellation
     );
     assert_eq!(catalog.entries[2].run.deployed, Some(false));
     let result = history::tests::page(
-        history::load_catalog(&root.join("missing"), Some(root)),
+        history::load_catalog(&Ledger::of(&root.join("missing")), Some(root)),
         HistoryParams {
             query: "partial".into(),
             ..Default::default()
