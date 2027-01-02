@@ -12,7 +12,7 @@ apply. URL values are bounded and never become shell code.
 When the caller is a systemd service the opener runs in its own user scope, so a
 browser it starts survives a restart of that service.
 
-One JSON result on stdout reports `outcome`:
+One word on stdout says the outcome, and what went wrong is on stderr:
 
 - `opened`: the opener succeeded, or is still running the browser it started.
 - `failed`: nothing opened (expired or invalid intent, no opener, or the opener

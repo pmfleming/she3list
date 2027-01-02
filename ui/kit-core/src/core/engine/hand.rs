@@ -1,7 +1,7 @@
 //! The hand: presses, pointing and gestures. One gesture is one edit.
 
 use super::{AWAY_PX, Effect, Engine, FieldId, Focus, Gesture, SPENT_MS, Say, Tone, Value};
-use crate::core::field::{Choice, Control, Mark, Zone, moved_pair};
+use crate::core::field::{Choice, Control, End, Zone, moved_pair};
 use crate::core::ids::OptionId;
 use crate::core::input::{Grip, Pointed, Spot, Target};
 use crate::core::plain::is;
@@ -87,7 +87,7 @@ impl Engine {
             Control::Switch { .. } => self.flip(place),
             Control::Pick { options, .. } => {
                 let Some(option) = option_at(options, spot) else {
-                    self.enter_again(place);
+                    self.enter(place);
                     return;
                 };
                 self.enter(place);
@@ -105,7 +105,7 @@ impl Engine {
                     Spot::Less => now.saturating_sub(*step),
                     Spot::More => now.saturating_add(*step),
                     _ => {
-                        self.enter_again(place);
+                        self.enter(place);
                         return;
                     }
                 };
@@ -117,7 +117,7 @@ impl Engine {
             Control::Address { .. } => {
                 self.enter_once(place);
                 if let (Spot::Part(part), Some(f)) = (spot, self.view.fields.get_mut(place)) {
-                    f.control.hold(part);
+                    f.control.edit_part(part);
                     f.fresh = true;
                 }
             }
@@ -220,7 +220,7 @@ impl Engine {
             away: false,
             stay: false,
             own,
-            mark: None,
+            end: None,
         });
         self.pointed = None;
         if own {
@@ -243,6 +243,10 @@ impl Engine {
             return;
         }
         let place = g.field;
+        // The edit was saved or left meanwhile: question 15.
+        if self.edit.is_none() || !is(self.field, place) {
+            return;
+        }
         let Some(f) = self.view.fields.get(place) else {
             return;
         };
@@ -255,16 +259,12 @@ impl Engine {
             self.tell(effect);
             return;
         }
-        // The edit was saved or left meanwhile: question 15.
-        if self.edit.is_none() || !is(self.field, place) {
-            return;
-        }
         let away = grip.beyond > AWAY_PX;
-        let Some((new, mark)) = under_the_hand(&f.control, g.mark, grip.point) else {
+        let Some((new, end)) = under_the_hand(&f.control, g.end, grip.point) else {
             return;
         };
-        if let Some(mark) = mark {
-            self.hold_mark(place, mark);
+        if let Some(end) = end {
+            self.edit_end(place, end);
         }
         if !self.slides(place) {
             self.put(place, new);
@@ -315,14 +315,14 @@ impl Engine {
     }
 
     /// Remembers which mark is in the hand.
-    fn hold_mark(&mut self, place: usize, mark: Mark) {
+    fn edit_end(&mut self, place: usize, end: End) {
         if let Some(g) = &mut self.gesture {
-            g.mark = Some(mark);
+            g.end = Some(end);
         }
         if let Some(f) = self.view.fields.get_mut(place) {
-            f.control.hold(match mark {
-                Mark::Lower => 0,
-                Mark::Upper => 1,
+            f.control.edit_part(match end {
+                End::Lower => 0,
+                End::Upper => 1,
             });
         }
     }
@@ -387,13 +387,13 @@ fn place_apart(stops: &[crate::core::ruler::Stop], v: i64, at: i128) -> i128 {
 }
 
 /// The value a field gets when the hand is at this point of its line, and the
-/// mark of a pair that is in the hand. `held` is the mark that was taken
+/// mark of a pair that is in the hand. `editing` is the mark that was taken
 /// before.
 fn under_the_hand(
     control: &Control,
-    held: Option<Mark>,
+    editing: Option<End>,
     point: crate::core::ruler::Point,
-) -> Option<(Value, Option<Mark>)> {
+) -> Option<(Value, Option<End>)> {
     match control {
         Control::Slider {
             min,
@@ -429,12 +429,12 @@ fn under_the_hand(
             ..
         } => {
             let to = nearest(stops, point, *min, *max, 1);
-            let mark = match held {
+            let end = match editing {
                 Some(m) => m,
-                None => nearer_mark(stops, *lower, *upper, point.percent()),
+                None => nearer_end(stops, *lower, *upper, point.percent()),
             };
-            let (a, b) = moved_pair((*lower, *upper), mark, to, (*min, *max), *gap);
-            Some((Value::Pair(a, b), Some(mark)))
+            let (a, b) = moved_pair((*lower, *upper), end, to, (*min, *max), *gap);
+            Some((Value::Pair(a, b), Some(end)))
         }
         _ => None,
     }
@@ -442,10 +442,10 @@ fn under_the_hand(
 
 /// The mark of a pair that stands nearer to a point; the upper one if both
 /// are as near.
-fn nearer_mark(stops: &[crate::core::ruler::Stop], lower: i64, upper: i64, at: i128) -> Mark {
+fn nearer_end(stops: &[crate::core::ruler::Stop], lower: i64, upper: i64, at: i128) -> End {
     if place_apart(stops, lower, at) < place_apart(stops, upper, at) {
-        Mark::Lower
+        End::Lower
     } else {
-        Mark::Upper
+        End::Upper
     }
 }

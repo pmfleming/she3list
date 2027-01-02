@@ -26,12 +26,12 @@ pub(crate) fn measure<T>(
     }
     samples.sort();
     println!(
-        "NM_BENCH {}",
-        serde_json::json!({
-            "name": name, "iterations_per_sample": iterations, "samples": samples.len(),
-            "min_ns_per_iteration": samples[0], "median_ns_per_iteration": samples[2],
-            "max_ns_per_iteration": samples[4],
-        })
+        "NM_BENCH {name}: {} ns at least, {} in the middle and {} at most for each of \
+         {iterations} in {} samples",
+        samples[0],
+        samples[2],
+        samples[4],
+        samples.len(),
     );
     Ok(())
 }
@@ -44,8 +44,7 @@ fn benchmark_wifi_status() -> Result<()> {
     let fake = super::workflows::FakeNm::new([super::workflows::Outcome::Connected], false)?;
     fake.nm.add_and_activate_wifi_connection_for(
         &crate::model::example_connect_target(false),
-        None,
-        None,
+        &crate::auth::Credentials::default(),
     )?;
     assert!(fake.nm.wifi_status()?.active);
     measure(

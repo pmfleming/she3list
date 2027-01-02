@@ -14,7 +14,7 @@ use gpui::{
     VisualTestContext, point, px, size,
 };
 use kit_core::core::engine::Focus;
-use kit_core::core::ids::TabId;
+use kit_core::core::ids::{FieldId, TabId};
 use kit_core::desk::words::{letters, sentence, string};
 use time_weather_core::model::Tab;
 use time_weather_core::seam::{Ask, News, Want};
@@ -478,6 +478,68 @@ fn a_moved_time_is_a_change_to_the_engine() {
     for keys in ["1 5 0 0", "up"] {
         desk.keys(keys);
         assert!(desk.look(|it| it.engine().is_changed()), "after {keys}");
+    }
+}
+
+/// The field with the marker, and whether it is open.
+fn marked(desk: &Desk) -> (Option<FieldId>, bool) {
+    desk.look(|it| (it.engine().field_id(), it.engine().edit().is_some()))
+}
+
+/// `time.move.enter`: Tab and Shift Tab leave a picture at the time that it was moved to, as
+/// Enter does. It is the only field of its tab, so the marker comes round to it.
+#[test]
+fn tab_keeps_the_time_a_picture_was_moved_to() {
+    for (way, moves, picture) in [
+        ("alt-t", "1 5 0 0", CLOCK),
+        ("right f7 alt-t", "right right", HOURS),
+        ("right f7 alt-t", "down right", HOURS),
+    ] {
+        let left = |key: &str| {
+            let mut desk = Desk::open();
+            desk.keys(way);
+            assert_eq!(marked(&desk), (Some(picture), true), "{way}");
+            desk.keys(moves).keys(key);
+            let kept = (desk.moved(), desk.day());
+            assert_eq!(marked(&desk), (Some(picture), false), "{picture:?}, {key}");
+            (kept, desk.says(), desk.asked())
+        };
+        let kept = left("enter");
+        assert_ne!(kept.0, (None, None), "{picture:?}");
+        assert_eq!((left("tab"), left("shift-tab")), (kept.clone(), kept));
+        assert_eq!(left("escape").0, (None, None), "{picture:?}");
+    }
+}
+
+/// Tab past a picture that nobody has moved leaves it as it was: at now, or at the time that
+/// was kept before.
+#[test]
+fn tab_past_a_picture_that_was_not_moved_changes_nothing() {
+    for way in ["alt-t", "right f7 alt-t"] {
+        for key in ["tab", "shift-tab"] {
+            let mut desk = Desk::open();
+            desk.keys(way).keys(key);
+            assert_eq!((desk.moved(), desk.day()), (None, None), "{way}, {key}");
+            desk.keys(way).keys("right enter");
+            let kept = desk.moved();
+            assert!(kept.is_some() && !desk.is_open());
+            desk.keys("alt-t").keys(key);
+            assert_eq!((desk.moved(), desk.is_open()), (kept, false));
+            assert_eq!(desk.asked(), []);
+        }
+    }
+}
+
+/// Digits that are no time are not kept by Tab either: the picture stays open, and they can
+/// be typed again. Escape gives back what was there before.
+#[test]
+fn tab_stays_at_a_time_that_there_is_not() {
+    for key in ["enter", "tab", "shift-tab"] {
+        let mut desk = Desk::open();
+        desk.keys("alt-t 1 5 0 0 enter alt-t 1 2 7 5").keys(key);
+        assert_eq!(marked(&desk), (Some(CLOCK), true), "{key}");
+        desk.keys("escape");
+        assert_eq!((desk.is_open(), desk.moved()), (false, Some(THREE)));
     }
 }
 

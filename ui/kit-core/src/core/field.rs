@@ -34,7 +34,7 @@ pub enum Layout {
 /// The two marks of a linked pair.
 #[derive(Clone, Copy)]
 #[cfg_attr(feature = "desk", derive(Debug, PartialEq, Eq))]
-pub enum Mark {
+pub enum End {
     /// The lower one.
     Lower,
     /// The upper one.
@@ -112,8 +112,8 @@ pub enum Control {
         max: i64,
         /// The least distance.
         gap: i64,
-        /// The mark that is held.
-        held: Mark,
+        /// The mark that the keys move: the one that is edited.
+        editing: End,
         /// The ruler.
         stops: Vec<Stop>,
     },
@@ -121,8 +121,8 @@ pub enum Control {
     Address {
         /// The five parts.
         parts: Address,
-        /// The part that is held, 0 to 4.
-        held: usize,
+        /// The part that is edited, 0 to 4.
+        editing: usize,
         /// The marker went on by itself, so one separator is swallowed.
         moved_on: bool,
     },
@@ -139,8 +139,8 @@ pub enum Control {
     Own {
         /// The value, in the panel's own writing.
         value: Text,
-        /// The part of the picture that is held.
-        held: u32,
+        /// The part of the picture that is edited.
+        editing: u32,
         /// ↑ ↓ mean something in it.
         up_down: bool,
         /// ← → mean something in it.
@@ -269,7 +269,7 @@ pub enum FieldKey {
 pub enum Took {
     /// The field used it and holds this value now.
     Changed,
-    /// The field used it; only what is held changed.
+    /// The field used it; only the part that is edited changed.
     Moved,
     /// The field has no use for it.
     Nothing,
@@ -281,7 +281,7 @@ pub fn part_limit(i: usize) -> u32 {
 }
 
 /// The first part of an address that is empty or too high.
-pub fn wrong_part(parts: &Address) -> Option<usize> {
+pub fn invalid_part(parts: &Address) -> Option<usize> {
     let mut i = 0;
     while i < 5 {
         match parts.get(i) {
@@ -351,15 +351,15 @@ fn typed_part(old: Option<u32>, fresh: bool, digit: u32) -> u32 {
     id = "kit.field.pair",
     promise = "The two marks keep their distance and their limits. The mark in the hand goes where it is asked to, as far as that allows, and the other moves only if it is pushed.",
     statement = r#"
-        ∀ (a b «to» min max gap : Std.I64) (m : core.field.Mark),
+        ∀ (a b «to» min max gap : Std.I64) (m : core.field.End),
           0 ≤ gap.val → min.val ≤ a.val → a.val + gap.val ≤ b.val → b.val ≤ max.val →
           -2^62 < min.val → max.val < 2^62 →
           ∃ a' b', core.field.moved_pair (a, b) m «to» (min, max) gap = ok (a', b') ∧
             min.val ≤ a'.val ∧ a'.val + gap.val ≤ b'.val ∧ b'.val ≤ max.val ∧
-            (m = core.field.Mark.Lower →
+            (m = core.field.End.Lower →
               a'.val = Max.max min.val (Min.min («to»).val (max.val - gap.val)) ∧
               (b' = b ∨ (b.val < b'.val ∧ b'.val = a'.val + gap.val))) ∧
-            (m = core.field.Mark.Upper →
+            (m = core.field.End.Upper →
               b'.val = Max.max (min.val + gap.val) (Min.min («to»).val max.val) ∧
               (a' = a ∨ (a'.val < a.val ∧ a'.val = b'.val - gap.val)))
     "#,
@@ -367,18 +367,18 @@ fn typed_part(old: Option<u32>, fresh: bool, digit: u32) -> u32 {
 )]
 pub fn moved_pair(
     (lower, upper): (i64, i64),
-    mark: Mark,
+    end: End,
     to: i64,
     (min, max): (i64, i64),
     gap: i64,
 ) -> (i64, i64) {
-    match mark {
-        Mark::Lower => {
+    match end {
+        End::Lower => {
             let lower = clamp(to, min, max.saturating_sub(gap));
             let least = lower.saturating_add(gap);
             (lower, if upper < least { least } else { upper })
         }
-        Mark::Upper => {
+        End::Upper => {
             let upper = clamp(to, min.saturating_add(gap), max);
             let most = upper.saturating_sub(gap);
             (if lower > most { most } else { lower }, upper)
@@ -571,7 +571,7 @@ impl Control {
 
     /// Is the value one that must not be saved? Only numbers and addresses
     /// know this by themselves; for others the panel says so.
-    pub fn wrong(&self) -> bool {
+    pub fn is_invalid(&self) -> bool {
         match self {
             Control::Number {
                 value, min, max, ..
@@ -579,7 +579,7 @@ impl Control {
                 Some(n) => *n < *min || *n > *max,
                 None => true,
             },
-            Control::Address { parts, .. } => wrong_part(parts).is_some(),
+            Control::Address { parts, .. } => invalid_part(parts).is_some(),
             _ => false,
         }
     }
@@ -617,45 +617,47 @@ impl Control {
         matches!(self, Control::Words { note: true, .. })
     }
 
-    /// The part that is held, as a plain number.
-    pub fn held(&self) -> u32 {
+    /// The part that is edited, as a plain number.
+    pub fn editing(&self) -> u32 {
         match self {
-            Control::Pair { held, .. } => match held {
-                Mark::Lower => 0,
-                Mark::Upper => 1,
+            Control::Pair { editing, .. } => match editing {
+                End::Lower => 0,
+                End::Upper => 1,
             },
-            Control::Address { held, .. } => {
-                if *held < 4 {
-                    *held as u32
+            Control::Address { editing, .. } => {
+                if *editing < 4 {
+                    *editing as u32
                 } else {
                     4
                 }
             }
-            Control::Own { held, .. } => *held,
+            Control::Own { editing, .. } => *editing,
             _ => 0,
         }
     }
 
-    /// Takes hold of a part.
-    pub fn hold(&mut self, part: u32) {
+    /// Goes on with this part.
+    pub fn edit_part(&mut self, part: u32) {
         match self {
-            Control::Pair { held, .. } => {
-                *held = if part == 0 { Mark::Lower } else { Mark::Upper };
+            Control::Pair { editing, .. } => {
+                *editing = if part == 0 { End::Lower } else { End::Upper };
             }
-            Control::Address { held, moved_on, .. } => {
-                *held = if part < 4 { part as usize } else { 4 };
+            Control::Address {
+                editing, moved_on, ..
+            } => {
+                *editing = if part < 4 { part as usize } else { 4 };
                 *moved_on = false;
             }
-            Control::Own { held, .. } => *held = part,
+            Control::Own { editing, .. } => *editing = part,
             _ => {}
         }
     }
 
-    /// Takes hold of the part of an address that is wrong.
-    pub fn hold_wrong_part(&mut self) {
-        if let Control::Address { parts, held, .. } = self {
-            if let Some(part) = wrong_part(parts) {
-                *held = part;
+    /// Goes on with the part of an address that is invalid.
+    pub fn edit_invalid_part(&mut self) {
+        if let Control::Address { parts, editing, .. } = self {
+            if let Some(part) = invalid_part(parts) {
+                *editing = part;
             }
         }
     }
@@ -751,37 +753,37 @@ impl Control {
                 min,
                 max,
                 gap,
-                held,
+                editing,
                 ..
             } => {
                 let by = if shift { 5 } else { 1 };
-                let now = match held {
-                    Mark::Lower => *lower,
-                    Mark::Upper => *upper,
+                let now = match editing {
+                    End::Lower => *lower,
+                    End::Upper => *upper,
                 };
                 let to = match key {
                     FieldKey::Up => {
-                        *held = Mark::Upper;
+                        *editing = End::Upper;
                         return Took::Moved;
                     }
                     FieldKey::Down => {
-                        *held = Mark::Lower;
+                        *editing = End::Lower;
                         return Took::Moved;
                     }
                     FieldKey::Right => now.saturating_add(by),
                     FieldKey::Left => now.saturating_sub(by),
                     _ => return Took::Nothing,
                 };
-                let (a, b) = moved_pair((*lower, *upper), *held, to, (*min, *max), *gap);
+                let (a, b) = moved_pair((*lower, *upper), *editing, to, (*min, *max), *gap);
                 *lower = a;
                 *upper = b;
                 Took::Changed
             }
             Control::Address {
                 parts,
-                held,
+                editing,
                 moved_on,
-            } => address_key(parts, held, moved_on, key, shift, fresh),
+            } => address_key(parts, editing, moved_on, key, shift, fresh),
         }
     }
 }
@@ -797,7 +799,7 @@ fn part_at(parts: &Address, at: usize) -> Option<u32> {
 /// The keys of an address.
 fn address_key(
     parts: &mut Address,
-    held: &mut usize,
+    editing: &mut usize,
     moved_on: &mut bool,
     key: FieldKey,
     shift: bool,
@@ -805,13 +807,13 @@ fn address_key(
 ) -> Took {
     let was_moved = *moved_on;
     *moved_on = false;
-    let at = if *held > 4 { 4 } else { *held };
+    let at = if *editing > 4 { 4 } else { *editing };
     let old = part_at(parts, at);
     let limit = part_limit(at) as i64;
     let new = match key {
         FieldKey::Dot | FieldKey::Slash => {
             if !was_moved {
-                *held = if key == FieldKey::Slash || at >= 4 {
+                *editing = if key == FieldKey::Slash || at >= 4 {
                     4
                 } else {
                     at.saturating_add(1)
@@ -821,12 +823,12 @@ fn address_key(
             return Took::Moved;
         }
         FieldKey::Left => {
-            *held = at.saturating_sub(1);
+            *editing = at.saturating_sub(1);
             *fresh = true;
             return Took::Moved;
         }
         FieldKey::Right => {
-            *held = if at >= 4 { 4 } else { at.saturating_add(1) };
+            *editing = if at >= 4 { 4 } else { at.saturating_add(1) };
             *fresh = true;
             return Took::Moved;
         }
@@ -849,7 +851,7 @@ fn address_key(
             *fresh = false;
             match old {
                 None if at > 0 => {
-                    *held = at.saturating_sub(1);
+                    *editing = at.saturating_sub(1);
                     return Took::Moved;
                 }
                 Some(n) if n >= 10 => n.checked_div(10),
@@ -863,7 +865,7 @@ fn address_key(
     }
     if let (FieldKey::Digit(_), Some(n)) = (key, new) {
         if at < 4 && n >= 100 {
-            *held = at.saturating_add(1);
+            *editing = at.saturating_add(1);
             *fresh = true;
             *moved_on = true;
         }
@@ -919,6 +921,10 @@ pub struct Field {
     pub wait: Option<Label>,
     /// Saving it does something; it holds no setting.
     pub acts: bool,
+    /// Tab keeps what is in the hand, as Enter does. A field that `acts` says so if
+    /// its value is set there; without it Tab gives the old value back, so that going
+    /// past a field never does what it does. Every other field is kept by Tab anyway.
+    pub tab_keeps: bool,
     /// It only changes the view: remembered, never reported as saved.
     pub view_only: bool,
     /// Its value is never said aloud.
@@ -929,8 +935,8 @@ pub struct Field {
     pub tells: bool,
     /// It can only be looked at; the bar shows its arrows.
     pub looks: bool,
-    /// The panel says its value is wrong.
-    pub marked_wrong: bool,
+    /// The panel says its value is invalid.
+    pub invalid: bool,
     /// Several things with different values.
     pub mixed: bool,
     /// On its way to the service.
@@ -967,11 +973,11 @@ impl Field {
     }
 
     /// Must its value not be saved?
-    pub fn wrong(&self) -> bool {
+    pub fn is_invalid(&self) -> bool {
         if self.control.judges() {
-            self.control.wrong()
+            self.control.is_invalid()
         } else {
-            self.marked_wrong
+            self.invalid
         }
     }
 }

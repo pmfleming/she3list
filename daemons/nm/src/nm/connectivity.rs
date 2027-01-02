@@ -2,6 +2,8 @@ use crate::model::{ConnectivityStatus, ConnectivityStatusExt, PrimaryConnectionI
 use std::time::Instant;
 
 use anyhow::{Context, Result};
+use nm_api::refusals::NoPortal;
+use shelllist_daemon_tokio::frames::say;
 
 use zbus::OwnedObjectPath;
 
@@ -26,16 +28,21 @@ impl Nm {
         let status = self.portal_context_from(&root, ConnectivityStatus::from_nm_code(code));
         let after: OwnedObjectPath = root.get_property("PrimaryConnection")?;
         let final_code: u32 = root.get_property("Connectivity")?;
-        anyhow::ensure!(
-            before == after
-                && code == final_code
-                && status
-                    .primary_connection
-                    .as_ref()
-                    .is_some_and(|p| p.path == before.as_str())
-                && owner == bus.get_name_owner(destination)?.as_str(),
-            "network changed while preparing portal launch"
-        );
+        // Without a connection there is none to have changed, and nothing to sign in to.
+        let primary = status
+            .primary_connection
+            .as_ref()
+            .map_or("/", |primary| &primary.path);
+        let same = before == after
+            && code == final_code
+            && primary == before.as_str()
+            && owner == bus.get_name_owner(destination)?.as_str();
+        if !same {
+            return Err(say(
+                NoPortal::Changed,
+                "network changed while preparing portal launch",
+            ));
+        }
         Ok((format!("{}:{owner}", self.conn.server_guid()), status))
     }
 

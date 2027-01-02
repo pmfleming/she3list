@@ -1,7 +1,7 @@
 //! What the status bar says now, and what else is told at a glance.
 
 use super::{Engine, Focus, Label, Say, Tone};
-use crate::core::field::{Control, Field, Layout, Mark, Zone};
+use crate::core::field::{Control, End, Field, Layout, Zone};
 use crate::core::find::{has_words, under};
 use crate::core::ids::TabId;
 use crate::core::say::{EnterDoes, Hint, Line, Offer, Source, Spoken, spoken};
@@ -79,7 +79,7 @@ impl Engine {
 
     /// The way out of a failed save, unless a wrong value is spoken of.
     fn offer_beside(&self, source: Source) -> Option<Offer> {
-        if source == Source::Wrong || !self.shows_offer() {
+        if source == Source::Invalid || !self.shows_offer() {
             return None;
         }
         self.offer()
@@ -132,10 +132,10 @@ impl Engine {
     }
 
     /// The value of the marked field is wrong.
-    fn says_wrong(&self) -> Option<Spoke> {
+    fn says_invalid(&self) -> Option<Spoke> {
         match self.marked() {
-            Some(f) if f.wrong() => Some((
-                Source::Wrong,
+            Some(f) if f.is_invalid() => Some((
+                Source::Invalid,
                 match f.rule {
                     Some(rule) => Say::Own(rule),
                     None => Say::NotValid(f.name),
@@ -192,8 +192,8 @@ impl Engine {
         }
     }
 
-    /// The mark of a pair that is held.
-    fn says_mark(&self) -> Option<Spoke> {
+    /// The mark of a pair that is edited.
+    fn says_end(&self) -> Option<Spoke> {
         let Some(f) = self.marked() else {
             return None;
         };
@@ -202,14 +202,17 @@ impl Engine {
         }
         match &f.control {
             Control::Pair {
-                lower, upper, held, ..
+                lower,
+                upper,
+                editing,
+                ..
             } => Some((
                 Source::Field,
-                Say::HeldMark {
-                    mark: *held,
-                    value: match held {
-                        Mark::Lower => *lower,
-                        Mark::Upper => *upper,
+                Say::EditingEnd {
+                    end: *editing,
+                    value: match editing {
+                        End::Lower => *lower,
+                        End::Upper => *upper,
                     },
                     wording: f.wording,
                 },
@@ -233,7 +236,7 @@ impl Engine {
         }
         let mut said = self.refusal();
         if said.is_none() {
-            said = self.says_wrong();
+            said = self.says_invalid();
         }
         if said.is_none() {
             said = self.says_failed();
@@ -253,7 +256,7 @@ impl Engine {
         if self.view.bar.holds && self.view.bar.runs {
             // Something is running; nothing saved before covers it.
             return match said {
-                Some((Source::Refusal | Source::Wrong | Source::Pointed, _, _)) => said,
+                Some((Source::Refusal | Source::Invalid | Source::Pointed, _, _)) => said,
                 Some(_) => self.says_pointed(),
                 None => None,
             };
@@ -271,7 +274,7 @@ impl Engine {
 
     /// The field that has the marker.
     fn says_field(&self) -> Option<Spoke> {
-        let mut said = self.says_mark();
+        let mut said = self.says_end();
         if said.is_none() {
             said = self.says_choice();
         }
@@ -292,9 +295,9 @@ impl Engine {
         if self.is_counting_aloud() {
             return self.refusal();
         }
-        let wrong = self.says_wrong();
-        if wrong.is_some() {
-            return wrong;
+        let invalid = self.says_invalid();
+        if invalid.is_some() {
+            return invalid;
         }
         let refusal = self.refusal();
         if refusal.is_some() {
@@ -337,7 +340,7 @@ impl Engine {
     pub(super) fn offers_retry(&self) -> bool {
         self.shows_offer()
             && match self.spoke() {
-                Some((Source::Wrong, _, _)) => false,
+                Some((Source::Invalid, _, _)) => false,
                 _ => true,
             }
     }
@@ -431,11 +434,11 @@ impl Engine {
         out
     }
 
-    /// Does this tab wear the mark of something wrong on it?
-    pub fn tab_is_marked(&self, tab: TabId) -> bool {
+    /// Does this tab tell that something on it is invalid or failed?
+    pub fn tab_tells(&self, tab: TabId) -> bool {
         if let Some(i) = self.view.tab_place(tab) {
             if let Some(t) = self.view.tabs.get(i) {
-                if t.marked {
+                if t.tells {
                     return false;
                 }
             }
@@ -443,7 +446,7 @@ impl Engine {
         let mut i = 0;
         while i < self.view.fields.len() {
             if let Some(f) = self.view.fields.get(i) {
-                if f.zone == Zone::Tab(tab) && (f.failed.is_some() || f.wrong()) {
+                if f.zone == Zone::Tab(tab) && (f.failed.is_some() || f.is_invalid()) {
                     return true;
                 }
             }

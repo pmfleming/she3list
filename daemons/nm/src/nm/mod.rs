@@ -1,7 +1,7 @@
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
-use crate::sync_dbus::{Connection, Proxy};
+use crate::sync_dbus::{Connection, Proxy, connection::Builder};
 use anyhow::Result;
 use zbus::OwnedObjectPath;
 
@@ -107,7 +107,20 @@ pub(crate) struct Nm {
 
 impl Nm {
     pub(crate) fn new(config: crate::Config) -> Result<Self> {
-        let conn = Connection::system()
+        Self::over(Connection::system(), config)
+    }
+
+    /// For the daemon, which NetworkManager calls too.
+    pub(crate) fn of_daemon(config: crate::Config) -> Result<Self> {
+        Self::over(
+            crate::daemon_secret::with_agent(Connection::system()),
+            config,
+        )
+    }
+
+    fn over(system: Builder<'_>, config: crate::Config) -> Result<Self> {
+        let conn = system
+            .build()
             .map_err(|error| ensure_domain(ErrorOperation::ConnectSystemBus, error.into()))?;
         Self::on(
             config,
@@ -177,11 +190,6 @@ impl Nm {
             statistics: statistics::StatisticsRefresh::default(),
             scan_schedule: scan_schedule::ScanScheduler::default(),
         })
-    }
-
-    #[cfg(test)]
-    pub(crate) fn configure(&mut self, change: impl FnOnce(&mut crate::Config)) {
-        change(Arc::make_mut(&mut self.config));
     }
 
     pub(crate) fn config(&self) -> &crate::Config {

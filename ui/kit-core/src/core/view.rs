@@ -133,8 +133,8 @@ pub struct Tab {
     pub key: Chord,
     /// This thing has no such page, for this reason.
     pub asleep: Option<Label>,
-    /// The panel marks it by itself, so the engine does not.
-    pub marked: bool,
+    /// The panel tells by itself what there is to tell on it, so the engine does not.
+    pub tells: bool,
     /// It is a state of its own.
     pub leads_to: Option<StateId>,
 }

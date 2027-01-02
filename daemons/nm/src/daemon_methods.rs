@@ -1,75 +1,32 @@
-//! The work of the methods that take more than one call of the application.
+//! What the parameters of a method mean, for the daemon and for the command line.
 use std::sync::Arc;
-use std::time::Duration;
 
 use anyhow::Result;
-use nm_api::methods::Method;
 use nm_api::params::{
     ActivateProfileParams, DeactivateParams, DiscoveryServicesParams, NetworksParams,
-    ProfileOperationParams, RequestStatusParams,
+    ProfileOperationParams,
 };
-use nm_api::replies::{DoneStatus, NetworksReply, ProfileReply, RequestStatus};
+use nm_api::replies::{NetworksReply, ProfileReply};
 
-use crate::application::{Application, NetworksRequest, ProfileOperation, ProfileOperationResult};
+use crate::application::Application;
 use crate::daemon_runtime::DaemonRuntime;
 use crate::discovery::ServiceQuery;
-use crate::error::{DomainError, ErrorOperation};
+use crate::error::{DomainError, ErrorOperation, Rule, field_name};
 use crate::model::{
-    ActiveConnectionSelector, DiscoverySnapshot, NetworkDeactivateResult, ProfileActivationResult,
-    ProfileSelector, SelectionKind, WifiConnectTarget, connect_target_for_network_key,
+    ActiveConnectionSelector, ProfileSelector, SelectionKind, WifiConnectTarget,
+    WifiConnectTargetExt, connect_target_for_network_key,
 };
 
-pub(crate) fn request_status(
-    runtime: &DaemonRuntime,
-    params: &RequestStatusParams,
-    owner: Option<&str>,
-) -> Result<RequestStatus> {
-    if params.request_id.trim().is_empty() {
-        return Err(DomainError::validation(
-            ErrorOperation::Status,
-            "request_id must not be empty",
-        )
-        .into());
-    }
-    Ok(runtime.request_status(&params.request_id, owner))
-}
-
-pub(crate) fn discover_services(
-    runtime: &Arc<DaemonRuntime>,
-    params: DiscoveryServicesParams,
-) -> Result<DiscoverySnapshot> {
-    let query = ServiceQuery::new(
+pub(crate) fn service_query(params: DiscoveryServicesParams) -> Result<ServiceQuery> {
+    ServiceQuery::new(
         params.service_type,
         params.name,
         params.interface_index,
         params.family,
-    )?;
-    runtime.call_application(Method::DiscoveryServices, move |application| {
-        application.discover_services(&query)
-    })
+    )
 }
 
-pub(crate) fn activate_profile(
-    runtime: &Arc<DaemonRuntime>,
-    params: ActivateProfileParams,
-) -> Result<ProfileActivationResult> {
-    let selector = profile_selector(params)?;
-    runtime.call_application(Method::NetworkActivateProfile, move |application| {
-        application.activate_network_profile(&selector)
-    })
-}
-
-pub(crate) fn deactivate(
-    runtime: &Arc<DaemonRuntime>,
-    params: DeactivateParams,
-) -> Result<NetworkDeactivateResult> {
-    let selector = active_selector(params)?;
-    runtime.call_application(Method::NetworkDeactivate, move |application| {
-        application.deactivate_network_connection(&selector)
-    })
-}
-
-fn profile_selector(params: ActivateProfileParams) -> Result<ProfileSelector> {
+pub(crate) fn profile_selector(params: ActivateProfileParams) -> Result<ProfileSelector> {
     let selector = ProfileSelector {
         uuid: nonempty(params.uuid),
         path: nonempty(params.path),
@@ -79,7 +36,7 @@ fn profile_selector(params: ActivateProfileParams) -> Result<ProfileSelector> {
     Ok(selector)
 }
 
-fn active_selector(params: DeactivateParams) -> Result<ActiveConnectionSelector> {
+pub(crate) fn active_selector(params: DeactivateParams) -> Result<ActiveConnectionSelector> {
     let selector = ActiveConnectionSelector {
         path: nonempty(params.path),
         uuid: nonempty(params.uuid),
@@ -88,8 +45,36 @@ fn active_selector(params: DeactivateParams) -> Result<ActiveConnectionSelector>
     Ok(selector)
 }
 
-fn nonempty(value: Option<String>) -> Option<String> {
+pub(crate) fn nonempty(value: Option<String>) -> Option<String> {
     value.filter(|value| !value.trim().is_empty())
+}
+
+/// The network that a request names by `key` or describes in `target`: one of the two.
+pub(crate) fn one_network(
+    operation: ErrorOperation,
+    key: Option<&str>,
+    target: Option<&WifiConnectTarget>,
+) -> Result<WifiConnectTarget> {
+    let (field, rule, message) = match (key, target) {
+        (Some(key), None) => return connect_target_for_network_key(operation, key, None),
+        (None, Some(target)) => {
+            target.validate(operation)?;
+            return Ok(target.clone());
+        }
+        (Some(_), Some(_)) => (
+            field_name!("target"),
+            Rule::Against {
+                other: field_name!("key"),
+            },
+            "a network is named by a key or described by a target, not both",
+        ),
+        (None, None) => (
+            field_name!("key"),
+            Rule::Missing,
+            "a network needs a key or a target",
+        ),
+    };
+    Err(DomainError::validation(operation, field, rule, message).into())
 }
 
 pub(crate) fn networks(
@@ -98,22 +83,9 @@ pub(crate) fn networks(
 ) -> Result<NetworksReply> {
     let background_scans = Arc::clone(runtime);
     runtime.call_read(ErrorOperation::Networks, move |nm| {
-        let application = Application::new(nm);
-        let result = application
+        Application::new(nm)
             .with_background_scans(&background_scans)
-            .networks(NetworksRequest::new(
-                params.cached,
-                params.refresh_cache,
-                Duration::from_secs(
-                    params
-                        .refresh_timeout
-                        .unwrap_or(crate::generated::SCAN_DEFAULT_TIMEOUT.as_secs()),
-                ),
-            ))?;
-        Ok(NetworksReply {
-            networks: result.networks,
-            snapshot: result.snapshot,
-        })
+            .networks(&params)
     })
 }
 
@@ -121,64 +93,19 @@ pub(crate) fn profile_operation(
     runtime: &Arc<DaemonRuntime>,
     params: ProfileOperationParams,
 ) -> Result<ProfileReply> {
-    use ProfileOperationParams as Params;
-    let operation = match params {
-        Params::Details { path } => ProfileOperation::Details { path },
-        Params::Update { path, settings } => ProfileOperation::Update { path, settings },
-        Params::RevealSecret { path } => ProfileOperation::RevealSecret { path },
-        Params::Delete { path } => ProfileOperation::Delete { path },
-        Params::Forget {
-            request_id,
-            key,
-            target,
-        } => {
-            let target = forget_target(key, target)?;
-            let result = crate::forget::execute(runtime, request_id, target)?;
-            return Ok(ProfileReply::Forgotten(result));
-        }
-        Params::SetRemember { path, enabled } => ProfileOperation::SetRemember { path, enabled },
-        Params::SetAutoconnect { path, enabled } => {
-            ProfileOperation::SetAutoconnect { path, enabled }
-        }
-        Params::SetCasting { path, enabled } => ProfileOperation::SetCasting { path, enabled },
-        Params::SetMacRandomization { path, randomized } => {
-            ProfileOperation::SetMacRandomization { path, randomized }
-        }
-        Params::Share { path } => ProfileOperation::Share { path },
-        Params::SetSendHostname { path, enabled } => {
-            ProfileOperation::SetSendHostname { path, enabled }
-        }
-    };
-    let result = runtime.call(ErrorOperation::ProfileOperation, move |nm| {
-        Application::new(nm).profile_operation(operation)
-    })?;
-    Ok(match result {
-        ProfileOperationResult::Updated { message } => ProfileReply::Done {
-            status: DoneStatus::Ok,
-            message: message.into(),
-        },
-        ProfileOperationResult::Details(details) => ProfileReply::Details(details),
-        ProfileOperationResult::Secret(secret) => ProfileReply::Secret(secret),
-        ProfileOperationResult::Share(payload) => ProfileReply::Share(payload),
-    })
-}
-
-fn forget_target(
-    key: Option<String>,
-    target: Option<Box<WifiConnectTarget>>,
-) -> Result<Box<WifiConnectTarget>> {
-    let result = match (key, target) {
-        (Some(key), None) => connect_target_for_network_key(&key, None).map(Box::new),
-        (None, Some(target)) => Ok(target),
-        (Some(_), Some(_)) => Err(anyhow::anyhow!(
-            "forget request must provide either key or target, not both"
-        )),
-        (None, None) => Err(anyhow::anyhow!("forget request must provide key or target")),
-    };
-    result.map_err(|error| {
-        DomainError::validation(ErrorOperation::ProfileOperation, &error)
-            .with_cause(error)
-            .into()
+    if let ProfileOperationParams::Forget {
+        request_id,
+        key,
+        target,
+    } = params
+    {
+        let operation = ErrorOperation::ProfileOperation;
+        let target = one_network(operation, key.as_deref(), target.as_deref())?;
+        let result = crate::forget::execute(runtime, request_id, target)?;
+        return Ok(ProfileReply::Forgotten(result));
+    }
+    runtime.call(ErrorOperation::ProfileOperation, move |nm| {
+        Application::new(nm).profile_operation(params)
     })
 }
 
@@ -186,7 +113,7 @@ fn forget_target(
 mod tests {
     use super::{
         ActivateProfileParams, DeactivateParams, ErrorOperation, active_selector,
-        connect_target_for_network_key, forget_target, profile_selector,
+        connect_target_for_network_key, one_network, profile_selector,
     };
 
     const PROFILE_PATH: &str = "/org/freedesktop/NetworkManager/Settings/1";
@@ -209,21 +136,23 @@ mod tests {
         };
         assert!(active_selector(blank).is_err());
 
-        let key = || Some("ssid-hex:4578616d706c65|security:personal".to_string());
-        let target = || connect_target_for_network_key("ssid-hex:4c6162", None).ok();
-        assert_eq!(forget_target(key(), None).unwrap().ssid.as_str(), "Example");
+        const FORGET: ErrorOperation = ErrorOperation::ProfileOperation;
+        let key = Some("ssid-hex:4578616d706c65|security:personal");
+        let target = connect_target_for_network_key(FORGET, "ssid-hex:4c6162", None).unwrap();
+        let target = Some(&target);
         assert_eq!(
-            forget_target(None, target().map(Box::new))
-                .unwrap()
-                .ssid
-                .as_str(),
+            one_network(FORGET, key, None).unwrap().ssid.as_str(),
+            "Example"
+        );
+        assert_eq!(
+            one_network(FORGET, None, target).unwrap().ssid.as_str(),
             "Lab"
         );
-        for (key, target) in [(key(), target()), (None, None), (Some("bad".into()), None)] {
-            let error = forget_target(key, target.map(Box::new)).unwrap_err();
-            let report =
-                crate::error::ErrorReport::from_error(&error, ErrorOperation::ProfileOperation);
+        for (key, target) in [(key, target), (None, None), (Some("bad"), None)] {
+            let error = one_network(FORGET, key, target).unwrap_err();
+            let report = crate::error::ErrorReport::from_error(&error, ErrorOperation::Initialize);
             assert_eq!(report.code, crate::error::ErrorCode::ValidationError);
+            assert_eq!(report.operation, FORGET);
         }
     }
 }

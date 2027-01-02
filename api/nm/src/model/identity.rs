@@ -1,7 +1,7 @@
-//! Names that have a grammar. A value of these types is a valid one, and the refusal of
-//! another is a part of the wire: its text reaches the caller.
+//! Names that have a grammar. A value of these types is a valid one, so a caller finds
+//! out that a name is none before it can send it.
 use serde::de::Error as _;
-use serde::{Deserialize, Deserializer, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 /// Why a text is no such name.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -45,7 +45,7 @@ macro_rules! string_identity {
 }
 
 /// The name of a Wi-Fi network: bytes, which need not be text.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct Ssid {
     bytes: Vec<u8>,
     display: String,
@@ -75,6 +75,18 @@ impl Ssid {
     }
 }
 
+impl Serialize for Ssid {
+    fn serialize<S: Serializer>(&self, to: S) -> std::result::Result<S::Ok, S::Error> {
+        self.bytes.serialize(to)
+    }
+}
+
+impl<'de> Deserialize<'de> for Ssid {
+    fn deserialize<D: Deserializer<'de>>(from: D) -> std::result::Result<Self, D::Error> {
+        Self::from_bytes(Vec::deserialize(from)?).map_err(D::Error::custom)
+    }
+}
+
 impl std::fmt::Display for Ssid {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(&self.display)
@@ -83,7 +95,6 @@ impl std::fmt::Display for Ssid {
 
 /// The hardware address of an access point, written `02:00:00:00:00:01`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize)]
-#[serde(transparent)]
 pub struct Bssid(String);
 
 impl Bssid {
@@ -107,7 +118,6 @@ impl Bssid {
 string_identity!(Bssid);
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize)]
-#[serde(transparent)]
 pub struct InterfaceName(String);
 
 impl InterfaceName {
@@ -132,7 +142,6 @@ string_identity!(InterfaceName);
 /// NetworkManager runs. The grammar is that of D-Bus, written here because no bus may come
 /// with this crate; the daemon tests that both agree.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize)]
-#[serde(transparent)]
 pub struct NmObjectPath(String);
 
 impl NmObjectPath {

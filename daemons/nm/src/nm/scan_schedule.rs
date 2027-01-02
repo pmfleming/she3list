@@ -282,7 +282,7 @@ mod tests {
 
     use super::{ScanScheduler, ScanTurn, ScanWait, SharedScanOutcome};
     use crate::deadline::Deadline;
-    use crate::error::{ErrorCode, ErrorOperation, ErrorReport, ErrorSource};
+    use crate::error::{ErrorCode, ErrorOperation, ErrorReport};
 
     #[test]
     fn targeted_scans_only_join_a_scope_that_covers_their_ssids() {
@@ -379,13 +379,10 @@ mod tests {
                 scheduler.complete(
                     "/devices/1",
                     1,
-                    SharedScanOutcome::Failed(ErrorReport {
-                        code: ErrorCode::AuthorizationRequired,
-                        operation: ErrorOperation::Scan,
-                        source: ErrorSource::NetworkManager,
-                        message: "scan permission denied".into(),
-                        details: Default::default(),
-                    }),
+                    SharedScanOutcome::Failed(ErrorReport::of_code(
+                        ErrorCode::AuthorizationRequired,
+                        ErrorOperation::Scan,
+                    )),
                 );
             }
             let outcome = scheduler.wait_for_completion(
@@ -397,7 +394,7 @@ mod tests {
             assert_eq!(discriminant(&outcome), discriminant(&expected));
             if let ScanWait::Completed(SharedScanOutcome::Failed(report)) = &outcome {
                 assert_eq!(report.code, ErrorCode::AuthorizationRequired);
-                assert_eq!(report.message, "scan permission denied");
+                assert_eq!(report.message, "made up");
             }
             assert_eq!(
                 outcome.into_result("scan wait expired").is_ok(),
