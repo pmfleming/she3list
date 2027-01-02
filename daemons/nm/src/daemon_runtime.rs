@@ -402,7 +402,7 @@ impl DaemonRuntime {
             S::OPERATION,
             Box::new(move || {
                 if nm.ensure_current_owner().is_err() {
-                    operation.cancellation().store(true, Ordering::Release);
+                    operation.lose();
                 }
                 work(&nm, &operation);
             }),

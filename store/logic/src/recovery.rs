@@ -274,6 +274,72 @@ pub fn replaces_file(action: Action) -> bool {
     }
 }
 
+/// What exactly is wrong with a database, and so what a question is about. Some of them are one
+/// problem to a person, and still not the same question.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Diagnosis {
+    Missing,
+    Damaged,
+    /// The engine fails on the file every time.
+    EngineFails,
+    /// Every check is passed, and this process finds damage all the same.
+    Distrusted,
+    /// The log beside it belongs to another one, or to an earlier state of it.
+    ForeignLog,
+    MissingLog,
+    OtherEngine,
+}
+
+/// Written out, so that the proof can go through the cases.
+fn same_problem(asked: Diagnosis, found: Diagnosis) -> bool {
+    matches!(
+        (asked, found),
+        (Diagnosis::Missing, Diagnosis::Missing)
+            | (Diagnosis::Damaged, Diagnosis::Damaged)
+            | (Diagnosis::EngineFails, Diagnosis::EngineFails)
+            | (Diagnosis::Distrusted, Diagnosis::Distrusted)
+            | (Diagnosis::ForeignLog, Diagnosis::ForeignLog)
+            | (Diagnosis::MissingLog, Diagnosis::MissingLog)
+            | (Diagnosis::OtherEngine, Diagnosis::OtherEngine)
+    )
+}
+
+/// The last word before anything is replaced: what becomes of the action that `open_action` has
+/// decided. `there`: there is a database. `asked`: what the person was asked about, and `found`
+/// what the last look has found. An answer that was for another problem is void, and the
+/// person is asked about this one.
+#[contract(
+    id = "store.recovery.an_answer_is_for_its_problem",
+    promise = "An answer replaces a database that is still there only if the last look finds the very problem that the person was asked about.",
+    statement = r#"
+        ∀ (a b : recovery.Action) (w : recovery.Chosen) (asked : Option recovery.Diagnosis)
+            (found : recovery.Diagnosis),
+          w ≠ .Nothing → recovery.carried_out a true w asked found = .ok b →
+            recovery.replaces_file b = .ok true → asked = some found
+    "#,
+    tier = T4,
+)]
+pub fn carried_out(
+    action: Action,
+    there: bool,
+    chosen: Chosen,
+    asked: Option<Diagnosis>,
+    found: Diagnosis,
+) -> Action {
+    let void = match (there, chosen) {
+        (false, _) | (true, Chosen::Nothing) => false,
+        (true, Chosen::Keep | Chosen::Restore | Chosen::Empty) => match asked {
+            None => true,
+            Some(asked) => !same_problem(asked, found),
+        },
+    };
+    if void && replaces_file(action) {
+        Action::AwaitChoice
+    } else {
+        action
+    }
+}
+
 /// What a person can ask for while a database cannot be opened. To wait is to
 /// ask for nothing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1012,6 +1078,48 @@ mod tests {
                 assert!(!deletes_now(Some(false), copies, chosen));
                 let laid_down = deletes(copies, chosen);
                 assert_eq!(deletes_now(None, copies, chosen), laid_down);
+            }
+        }
+    }
+
+    /// An answer replaces a database that is there only for the problem that it was about.
+    /// Everything else is done as it was decided.
+    #[test]
+    fn an_answer_is_for_its_problem() {
+        use Diagnosis::*;
+        let problems = [
+            Missing,
+            Damaged,
+            EngineFails,
+            Distrusted,
+            ForeignLog,
+            MissingLog,
+            OtherEngine,
+        ];
+        let asked = problems.into_iter().map(Some).chain([None]);
+        for (asked, found) in asked.flat_map(|asked| problems.map(|found| (asked, found))) {
+            for chosen in [
+                Chosen::Nothing,
+                Chosen::Keep,
+                Chosen::Restore,
+                Chosen::Empty,
+            ] {
+                for action in [Action::Restore, Action::StartEmpty, Action::Create] {
+                    let now = |there| carried_out(action, there, chosen, asked, found);
+                    assert_eq!(now(false), action);
+                    let void = chosen != Chosen::Nothing && asked != Some(found);
+                    let expected = if void { Action::AwaitChoice } else { action };
+                    assert_eq!(now(true), expected);
+                }
+                for action in [
+                    Action::CheckFile,
+                    Action::Open { clear_marker: true },
+                    Action::AwaitChoice,
+                    Action::StandBack,
+                    Action::LeaveAlone,
+                ] {
+                    assert_eq!(carried_out(action, true, chosen, asked, found), action);
+                }
             }
         }
     }

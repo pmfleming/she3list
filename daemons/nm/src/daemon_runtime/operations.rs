@@ -98,6 +98,8 @@ struct Entry {
     target_ssid: Option<Arc<[u8]>>,
     cancellation: Arc<AtomicBool>,
     timed_out: bool,
+    /// Its NetworkManager has gone, and nobody had cancelled it before.
+    lost: bool,
     /// When its work was over and it had let go of everything.
     ended: Option<Instant>,
 }
@@ -105,6 +107,11 @@ struct Entry {
 impl Entry {
     fn is_of(&self, owner: &str) -> bool {
         self.owner.as_deref() == Some(owner)
+    }
+
+    /// Asks it to end, because what it was asked of has gone.
+    fn lose(&mut self) {
+        self.lost |= !self.cancellation.swap(true, Ordering::AcqRel);
     }
 
     fn cancel(&self) -> Cancelled {
@@ -160,6 +167,7 @@ impl Operations {
             target_ssid: target_ssid.map(Arc::from),
             cancellation: Arc::clone(&operation.cancellation),
             timed_out: false,
+            lost: false,
             ended: None,
         };
         let mut table = self.table();
@@ -264,9 +272,10 @@ impl Operations {
 
     /// Ends all that began with another NetworkManager than the one that is there now.
     pub(super) fn cancel_unless_with(&self, nm_owner: Option<&str>) {
-        for entry in self.table().values().filter(|entry| entry.ended.is_none()) {
+        let mut table = self.table();
+        for entry in table.values_mut().filter(|entry| entry.ended.is_none()) {
             if Some(entry.nm.destination()) != nm_owner {
-                entry.cancel();
+                entry.lose();
                 entry.nm.wake_waiters();
             }
         }
@@ -349,6 +358,13 @@ impl<S> Operation<S> {
         &self.cancellation
     }
 
+    /// The NetworkManager that it began with has gone before its work began.
+    pub(super) fn lose(&self) {
+        if let Some(entry) = self.operations.table().get_mut(&self.id) {
+            entry.lose();
+        }
+    }
+
     #[cfg(test)]
     pub(crate) fn shared_cancellation(&self) -> Arc<AtomicBool> {
         Arc::clone(&self.cancellation)
@@ -405,7 +421,8 @@ impl Operation<ConnectProgress> {
     /// Its end and a cancellation have one order. When the cancellation was first, a success
     /// that was just found out is none: its link is about to be disconnected, and it may not
     /// open a sign-in page. A failure is none either: what was being ended found nothing more.
-    /// The same holds when NetworkManager is another one by now.
+    /// The same holds when NetworkManager is another one by now, and then nobody cancelled it:
+    /// it is lost. Of the two, the one that was first is told.
     ///
     /// The last revision is for an end. A connect that would need it for anything else has
     /// failed, and is ended: it is never counted from the beginning again, and it never
@@ -419,13 +436,14 @@ impl Operation<ConnectProgress> {
             .is_some_and(|nm| nm.ensure_current_owner().is_err());
         let table = self.operations.table();
         let entry = table.get(&self.id)?;
-        let ended_first = over && (lost || self.cancellation.load(Ordering::Acquire));
-        let step = if ended_first || matches!(step, ConnectStep::Cancelled { .. }) {
-            ConnectStep::Cancelled {
+        let cancelled = self.cancellation.load(Ordering::Acquire) && !entry.lost;
+        let step = match step {
+            step if !over => step,
+            _ if lost && !cancelled || entry.lost => ConnectStep::Lost,
+            step if !cancelled && !matches!(step, ConnectStep::Cancelled { .. }) => step,
+            _ => ConnectStep::Cancelled {
                 timed_out: entry.timed_out,
-            }
-        } else {
-            step
+            },
         };
         let mut told = None;
         self.tell.send_if_modified(|now| {

@@ -136,7 +136,8 @@ shelllist_daemon_core::declare_api! {
     }
     streams {
         /// Names the entries, their preferences and what runs, but not the windows. Another
-        /// number means: ask again.
+        /// number means: ask again. The numbers are of this connection: after a new one, ask
+        /// again whatever the number is.
         Changed {
             name: "applications.changed", state: u64, handler: changed, example: 41,
         }

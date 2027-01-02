@@ -168,6 +168,12 @@ impl Session {
         Ok(self.daemon.kill().await?)
     }
 
+    /// Where the next daemons write what belongs into the journal, as much of it as on a
+    /// desktop.
+    pub fn write_errors_to(&mut self, file: fs::File) {
+        self.daemon_command.env_remove("RUST_LOG").stderr(file);
+    }
+
     /// One more daemon with the same files, the same bus and the same compositor.
     pub fn another_daemon(&mut self) -> Result<Child> {
         Ok(self.daemon_command.spawn()?)

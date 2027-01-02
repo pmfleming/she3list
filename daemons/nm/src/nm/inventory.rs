@@ -51,7 +51,7 @@ impl Nm {
         let active_paths: Vec<OwnedObjectPath> = self
             .root_proxy()
             .get_property("ActiveConnections")
-            .unwrap_or_default();
+            .context("read the active connections")?;
         active_paths
             .iter()
             .filter_map(|path| self.active_connection_summary(path).transpose())

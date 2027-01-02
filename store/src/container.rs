@@ -89,8 +89,8 @@ pub(crate) fn create(layout: &Layout) -> Result<(), EngineError> {
     Ok(())
 }
 
-/// Keep a history of the engine versions that wrote this file.
-pub(crate) fn note_engine(connection: &Connection, version: &str) -> Result<(), EngineError> {
+/// Whether this is the version that wrote this file last.
+pub(crate) fn knows_engine(connection: &Connection, version: &str) -> Result<bool, EngineError> {
     let last = engine::run(
         connection,
         "SELECT version FROM store__engines ORDER BY id DESC LIMIT 1",
@@ -98,9 +98,11 @@ pub(crate) fn note_engine(connection: &Connection, version: &str) -> Result<(), 
         None,
     )?;
     let known = last.rows.first().and_then(|row| row.first());
-    if matches!(known, Some(Value::Text(known)) if known == version) {
-        return Ok(());
-    }
+    Ok(matches!(known, Some(Value::Text(known)) if known == version))
+}
+
+/// Keep a history of the engine versions that wrote this file.
+pub(crate) fn note_engine(connection: &Connection, version: &str) -> Result<(), EngineError> {
     engine::run(
         connection,
         "INSERT INTO store__engines(version, since_ms) VALUES (?1, ?2)",

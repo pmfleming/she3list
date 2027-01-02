@@ -20,7 +20,8 @@
 use crate::{
     engine::{self, Connection},
     error::EngineError,
-    files::{self, Layout, Lock},
+    files::{self, Layout, Lock, Mark},
+    written::LogNote,
 };
 use std::time::{Duration, Instant};
 use store_logic::log::{Emptying, emptying};
@@ -127,20 +128,46 @@ pub(crate) fn reading(
 
 /// Empty the log if it has grown and there is a pause in the reading. The longer
 /// it is, the longer this waits for one. Whether it was emptied.
-fn shorten(connection: &Connection, layout: &Layout, limit: Duration) -> Result<bool, EngineError> {
+fn shorten(
+    connection: &Connection,
+    layout: &Layout,
+    note: Option<&LogNote>,
+    limit: Duration,
+) -> Result<bool, EngineError> {
     let patience = match emptying(files::length(&layout.log())) {
         Emptying::Leave => return Ok(false),
         Emptying::IfQuiet => Duration::from_millis(20),
         Emptying::Wait | Emptying::CloseEverywhere => limit,
     };
-    empty(connection, layout, patience)
+    empty(connection, layout, note, patience)
 }
 
-fn empty(connection: &Connection, layout: &Layout, limit: Duration) -> Result<bool, EngineError> {
+fn empty(
+    connection: &Connection,
+    layout: &Layout,
+    note: Option<&LogNote>,
+    limit: Duration,
+) -> Result<bool, EngineError> {
     match Lock::exclusive_within(&layout.readers(), limit, || false)? {
-        Some(_alone) => engine::empty_log(connection).map(|()| true),
+        Some(_alone) => empty_noted(connection, layout, note).map(|()| true),
         None => Ok(false),
     }
+}
+
+/// Empty the log, and say so before and after.
+pub(crate) fn empty_noted(
+    connection: &Connection,
+    layout: &Layout,
+    note: Option<&LogNote>,
+) -> Result<(), EngineError> {
+    if let Some(note) = note {
+        note.empties(connection)?;
+    }
+    engine::empty_log(connection)?;
+    if let Some(note) = note {
+        note.emptied(Mark::of(&layout.main()))?;
+    }
+    Ok(())
 }
 
 /// Leave no log behind when the store ends, if nobody is reading: whoever then
@@ -153,6 +180,7 @@ fn empty(connection: &Connection, layout: &Layout, limit: Duration) -> Result<bo
 pub(crate) fn leave_no_log(
     connection: &Connection,
     layout: &Layout,
+    note: Option<&LogNote>,
     gone: bool,
 ) -> Result<bool, EngineError> {
     if layout.only.is_none() {
@@ -161,7 +189,7 @@ pub(crate) fn leave_no_log(
     if !gone && files::length(&layout.log()) == 0 {
         return Ok(true);
     }
-    empty(connection, layout, Duration::from_millis(100))
+    empty(connection, layout, note, Duration::from_millis(100))
 }
 
 /// Move the log into the database if it has grown. If somebody is reading, it
@@ -169,13 +197,14 @@ pub(crate) fn leave_no_log(
 pub(crate) fn tidy(
     connection: &Connection,
     layout: &Layout,
+    note: Option<&LogNote>,
     limit: Duration,
 ) -> Result<bool, EngineError> {
     if emptying(files::length(&layout.log())) == Emptying::Leave {
         return Ok(false);
     }
     if layout.only.is_some() {
-        return shorten(connection, layout, limit);
+        return shorten(connection, layout, note, limit);
     }
     let (turn, unfinished) = match WriteTurn::take(layout, limit) {
         Err(EngineError::Busy) => return Ok(false),
@@ -186,7 +215,7 @@ pub(crate) fn tidy(
         return Ok(false);
     }
     // This looks again: somebody else may have done it in the meantime.
-    let emptied = shorten(connection, layout, limit)?;
+    let emptied = shorten(connection, layout, note, limit)?;
     turn.finish();
     Ok(emptied)
 }

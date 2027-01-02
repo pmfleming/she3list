@@ -28,12 +28,13 @@ mod statement;
 pub mod testing;
 mod turns;
 mod writer;
+mod written;
 
 pub use choice::{Broken, NotDone, Problem};
 pub use config::{Migration, ReadOnly, Registration, StoreConfig, TableLimit};
 pub use error::{ReadError, Unavailable, Why, WriteError};
 pub use handle::{Namespace, Reader, Ready, Transaction};
-pub use health::{FileHealth, NamespaceHealth, StoreHealth};
+pub use health::{FileHealth, NamespaceHealth, SetAsideLog, StoreHealth};
 pub use session::RecoveryRecord;
 pub use shared::{Counts, Written};
 pub use snapshots::SnapshotRecord;

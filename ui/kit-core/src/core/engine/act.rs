@@ -278,6 +278,7 @@ impl Engine {
         if self.memory.value(self.owner(), new.id).is_some() {
             return;
         }
+        self.forget_replaced(place, new);
         let refused = self.shows_refused(place, &new.control.value());
         if let Some(f) = self.view.fields.get_mut(place) {
             let editing = f.control.editing();

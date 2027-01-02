@@ -1,0 +1,26 @@
+[package]
+name = "storage-api"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "The messages of the storage daemon's socket, as types"
+repository.workspace = true
+
+# Nothing that runs, waits or opens anything: the shell depends on this crate too, and
+# tests/neutral.rs checks it. No `serde_json`: nothing on the socket is JSON.
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+shelllist-daemon-core = { path = "../../framework/crates/shelllist-daemon-core" }
+
+[build-dependencies]
+shelllist-daemon-core = { path = "../../framework/crates/shelllist-daemon-core" }
+
+[dev-dependencies]
+shelllist-daemon-core = { path = "../../framework/crates/shelllist-daemon-core", features = ["rules"] }
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[lints.clippy]
+all = "warn"

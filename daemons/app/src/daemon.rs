@@ -36,12 +36,12 @@ impl AppDaemon {
     }
 
     /// One number out of what has changed, told when it is another one.
-    pub(crate) async fn revisions<W: Watch<State = u64>>(
+    pub(crate) fn revisions<W: Watch<State = u64>>(
         &self,
         number: fn(StateRevision) -> u64,
     ) -> Answer<States<W>, W::Refused> {
-        let changes = self.applications.subscribe_state();
-        let first = number(self.applications.revisions().await);
+        let mut changes = self.applications.subscribe_state();
+        let first = number(*changes.borrow_and_update());
         let later = stream::unfold((changes, first), move |(mut changes, last)| async move {
             loop {
                 changes.changed().await.ok()?;

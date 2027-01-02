@@ -162,7 +162,11 @@ indices are retained for per-instance resolution. It is an on-demand snapshot,
 not an application casting implementation.
 
 Requests have an eight-second budget, two-second per-instance timeouts, eight
-concurrent resolutions and a 128-instance cap. Partial results carry warnings;
+concurrent resolutions and a 128-instance cap. Of one instance at most 8 places (SRV
+records) and 4096 bytes of text are told, counted as in its TXT record: DNS-SD has one
+place for a service, usually some 200 bytes of text, and advises against more than 1300
+(RFC 6763, sections 5 and 6.2). The services of one answer together take at most what an
+answer over the socket may be long; after that no more instances are taken. Partial results carry warnings;
 absent records are an empty success, whereas disabled/unavailable resolution and
 transport errors are failures. Without systemd-resolved the answer is the refusal
 `NoResolver`; NetworkManager is not asked and need not run. Untrusted DNS names are validated and arbitrary TXT
