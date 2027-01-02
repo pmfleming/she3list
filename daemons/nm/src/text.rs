@@ -463,6 +463,9 @@ impl Why for Problem {
     fn why(&self) -> String {
         let words = match self {
             Self::NoNetworkManager => "NetworkManager does not answer.",
+            Self::NoResolver => {
+                "systemd-resolved does not run, and nothing else looks for services."
+            }
             Self::NotAllowed => "NetworkManager does not allow it.",
             Self::NotFound => "It is not there.",
             Self::TimedOut => "It took too long.",

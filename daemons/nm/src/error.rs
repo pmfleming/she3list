@@ -645,23 +645,27 @@ fn zbus_error_code(error: &zbus::Error, operation: ErrorOperation) -> ErrorCode 
     }
 }
 
+/// Whether what it asks of the bus is asked of NetworkManager. A new one has to say so here.
 fn networkmanager_operation(operation: ErrorOperation) -> bool {
-    matches!(
-        operation,
+    match operation {
         ErrorOperation::ConnectSystemBus
-            | ErrorOperation::CreateDbusProxy
-            | ErrorOperation::Status
-            | ErrorOperation::Connectivity
-            | ErrorOperation::Inventory
-            | ErrorOperation::Statistics
-            | ErrorOperation::HotspotOperation
-            | ErrorOperation::VpnOperation
-            | ErrorOperation::Networks
-            | ErrorOperation::Scan
-            | ErrorOperation::Connect
-            | ErrorOperation::Disconnect
-            | ErrorOperation::ProfileOperation
-    )
+        | ErrorOperation::CreateDbusProxy
+        | ErrorOperation::Status
+        | ErrorOperation::Connectivity
+        | ErrorOperation::Inventory
+        | ErrorOperation::Statistics
+        | ErrorOperation::HotspotOperation
+        | ErrorOperation::VpnOperation
+        | ErrorOperation::QrOperation
+        | ErrorOperation::Networks
+        | ErrorOperation::BandOperation
+        | ErrorOperation::Scan
+        | ErrorOperation::Connect
+        | ErrorOperation::Disconnect
+        | ErrorOperation::ProfileOperation => true,
+        // The bus itself, systemd-resolved, the journal.
+        ErrorOperation::Initialize | ErrorOperation::Discovery | ErrorOperation::Logs => false,
+    }
 }
 
 fn dbus_name_is_authorization(name: &str) -> bool {
@@ -672,6 +676,16 @@ fn dbus_name_is_authorization(name: &str) -> bool {
             | "org.freedesktop.DBus.Error.AccessDenied"
             | "org.freedesktop.PolicyKit1.Error.Failed"
     )
+}
+
+/// Whether nobody has the name that was asked, and nobody could be started to have it.
+pub(crate) fn service_is_absent(error: &zbus::Error) -> bool {
+    dbus_error_name(error).is_some_and(|name| {
+        dbus_name_is_absent_service(&name)
+            // The bus asked systemd to start it: there is no such unit, or it did not start.
+            || name.starts_with("org.freedesktop.systemd1.")
+            || name.starts_with("org.freedesktop.DBus.Error.Spawn.")
+    })
 }
 
 fn dbus_name_is_absent_service(name: &str) -> bool {

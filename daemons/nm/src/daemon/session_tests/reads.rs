@@ -240,7 +240,7 @@ pub(super) fn plain_update() -> WifiProfileUpdate {
 type Found = (i32, u16, u16, Vec<u8>);
 
 /// It is there, and has nothing to tell.
-struct Resolver;
+pub(super) struct Resolver;
 #[zbus::interface(name = "org.freedesktop.resolve1.Manager")]
 impl Resolver {
     fn resolve_record(

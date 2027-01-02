@@ -69,21 +69,6 @@ impl<'a> Application<'a> {
         operation_result(ErrorOperation::Connectivity, self.nm.connectivity_check())
     }
 
-    pub(crate) fn discover_services(
-        &self,
-        query: &crate::discovery::ServiceQuery,
-    ) -> Result<crate::model::DiscoverySnapshot> {
-        operation_result(
-            ErrorOperation::Discovery,
-            // Discovery runs on a daemon blocking worker with the Tokio timer
-            // driver active; keep the D-Bus requests cancellable at the deadline.
-            futures::executor::block_on(crate::discovery::resolve_services(
-                self.nm.connection().inner().clone(),
-                query,
-            )),
-        )
-    }
-
     pub(crate) fn hotspot_capabilities(&self) -> Result<HotspotCapabilities> {
         operation_result(
             ErrorOperation::HotspotOperation,

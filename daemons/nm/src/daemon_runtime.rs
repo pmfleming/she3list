@@ -8,9 +8,10 @@ use nm_api::replies::Observed;
 use tokio::sync::{broadcast, mpsc, oneshot};
 
 use crate::application::{Application, BackgroundScanScheduler, ScanRequest};
+use crate::discovery::{ServiceQuery, resolve_services};
 use crate::error::{DomainError, ErrorCode, ErrorOperation, ErrorSource, err_chain, recover_lock};
 use crate::generated::{CONTROL_QUEUE_CAPACITY, WORK_QUEUE_CAPACITY, WORKER_COUNT};
-use crate::model::NetworkHealthEvent;
+use crate::model::{DiscoverySnapshot, NetworkHealthEvent};
 use crate::nm::Nm;
 
 mod admission;
@@ -318,6 +319,15 @@ impl DaemonRuntime {
         T: Send + 'static,
     {
         self.call_on_lane(&self.read_work, operation, task)
+    }
+
+    /// Asks the resolver of the system. NetworkManager has no part in it and need not run.
+    pub(crate) fn discover_services(&self, query: ServiceQuery) -> Result<DiscoverySnapshot> {
+        let bus = self.nm.connection().inner().clone();
+        self.read_work.call(ErrorOperation::Discovery, move || {
+            // A worker has the timers of Tokio, so what is asked ends with its deadline.
+            futures::executor::block_on(resolve_services(bus, &query))
+        })
     }
 
     fn call_on_lane<T>(

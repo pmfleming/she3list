@@ -162,7 +162,8 @@ not an application casting implementation.
 Requests have an eight-second budget, two-second per-instance timeouts, eight
 concurrent resolutions and a 128-instance cap. Partial results carry warnings;
 absent records are an empty success, whereas disabled/unavailable resolution and
-transport errors are failures. Untrusted DNS names are validated and arbitrary TXT
+transport errors are failures. Without systemd-resolved the answer is the refusal
+`NoResolver`; NetworkManager is not asked and need not run. Untrusted DNS names are validated and arbitrary TXT
 bytes are preserved.
 
 ## Validation

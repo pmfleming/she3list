@@ -9,12 +9,15 @@ use crate::model::{HotspotUnavailableReason, TypedReason, WifiBand};
 
 /// Why NetworkManager, or the daemon for it, did not do what was asked.
 ///
-/// A method that only reads says one of the first four. The others come from what changes
+/// A method that only reads says one of the first six. The others come from what changes
 /// something, and from the end of an operation.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Problem {
     /// NetworkManager does not run or does not answer. Later it may.
     NoNetworkManager,
+    /// systemd-resolved does not run, and `discovery.services` asks nobody else. It says
+    /// this whether NetworkManager runs or not.
+    NoResolver,
     /// NetworkManager does not let this user do it.
     NotAllowed,
     /// What was named is not there: a profile, a device, a connection, a network.

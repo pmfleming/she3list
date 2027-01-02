@@ -7,10 +7,8 @@ use nm_api::{
     events::{BandStep, ConnectStep, HotspotProgress},
     model::{EnterpriseAuth, TargetIpAddress, WifiBand, WifiConnectTarget, WifiProfileUpdate},
     network::{
-        ActivateProfile, ClaimPortal, ConnectVpn, Connections, Connectivity, Deactivate, Devices,
-        DisconnectVpn, DiscoverServices, HotspotCapabilities, HotspotStatus, Inventory,
-        PreparePortal, SetAirplaneMode, SetWwanEnabled, StartHotspot, State, VpnList, VpnStatus,
-        WatchStatistics,
+        ActivateProfile, ClaimPortal, ConnectVpn, Connectivity, Deactivate, DiscoverServices,
+        PreparePortal, SetAirplaneMode, SetWwanEnabled, StartHotspot, WatchStatistics,
     },
     operations::{Cancel, Logs, Status as OperationStatus},
     params::{
@@ -18,13 +16,13 @@ use nm_api::{
         ConnectTargetParams, DeactivateParams, DiscoveryServicesParams, HotspotStartParams,
         LogsParams, NetworksParams, PortalMode, PrepareParams, ProfileOperationParams as Operation,
         QrConnectParams, QrPayloadParams, ScanParams, SecretProvideParams, SetEnabledParams,
-        StatisticsWatchParams, VpnConnectParams, VpnSelectParams,
+        StatisticsWatchParams, VpnConnectParams,
     },
     refusals::{NoLogs, NoOperation, NoPortal, Problem},
     replies::{RequestStatus, SecretAnswer},
     wifi::{
-        BandStatus, ConnectQr, ConnectTarget, Connecting, Disconnect, Networks, ParseQr, Profile,
-        ProvideSecret, RenderQr, Saved, Scan, SetBand, SetEnabled, Status,
+        BandStatus, ConnectQr, ConnectTarget, Connecting, Networks, ParseQr, Profile,
+        ProvideSecret, RenderQr, Scan, SetBand, SetEnabled,
     },
 };
 use shelllist_daemon_core::{
@@ -432,44 +430,6 @@ fn what_networkmanager_does_not_do() -> Result<()> {
             let (_, mut steps) = begin(&mut peer, &params).await?;
             let last = steps.until(|now| now.step.is_over()).await?;
             ensure!(matches!(last.step, ConnectStep::Failed(_)), "{last:?}");
-            Ok(())
-        },
-    )
-}
-
-/// Later it may be there again, and nothing of this is the fault of the caller.
-#[test]
-fn without_a_networkmanager() -> Result<()> {
-    session(
-        concat!(module_path!(), "::without_a_networkmanager"),
-        with([]),
-        async |session| {
-            let mut peer = session.peer().await?;
-            session.fake.peer.server.inner().clone().close().await?;
-            ensure!(give::<Status>(&mut peer, &()).await?.status().is_none());
-            let peer = &mut peer;
-            let gone = || Problem::NoNetworkManager;
-            says::<Saved>(peer, &(), gone()).await?;
-            says::<Connectivity>(peer, &(), gone()).await?;
-            says::<Inventory>(peer, &(), gone()).await?;
-            says::<Devices>(peer, &(), gone()).await?;
-            says::<Connections>(peer, &(), gone()).await?;
-            says::<State>(peer, &(), gone()).await?;
-            says::<VpnList>(peer, &(), gone()).await?;
-            says::<VpnStatus>(peer, &(), gone()).await?;
-            says::<DisconnectVpn>(peer, &VpnSelectParams::default(), gone()).await?;
-            says::<HotspotCapabilities>(peer, &(), gone()).await?;
-            says::<HotspotStatus>(peer, &(), gone()).await?;
-            says::<Disconnect>(peer, &(), gone()).await?;
-            says::<SetEnabled>(peer, &SetEnabledParams { enabled: true }, gone()).await?;
-            says::<WatchStatistics>(peer, &StatisticsWatchParams::default(), gone()).await?;
-            let manual = PrepareParams {
-                mode: PortalMode::Manual,
-                connect_request_id: None,
-                fallback: false,
-            };
-            let refused = refuse::<PreparePortal>(peer, &manual).await?;
-            assert_eq!(refused, Refused::Said(NoPortal::Network(gone())));
             Ok(())
         },
     )

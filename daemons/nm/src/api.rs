@@ -613,10 +613,7 @@ impl network::Handler for NmDaemon {
         _: Asker,
     ) -> Answer<model::DiscoverySnapshot, Problem> {
         self.ask(ErrorOperation::Discovery, |runtime| {
-            let query = daemon_methods::service_query(params)?;
-            runtime.call_read(ErrorOperation::Discovery, move |nm| {
-                Application::new(nm).discover_services(&query)
-            })
+            runtime.discover_services(daemon_methods::service_query(params)?)
         })
         .await
     }

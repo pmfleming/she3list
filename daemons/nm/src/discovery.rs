@@ -10,7 +10,10 @@ use nm_api::model::{DiscoveredService, DiscoveryAddress, DiscoverySnapshot, Disc
 use nm_api::params::AddressFamily;
 use zbus::{Connection, Proxy};
 
-use crate::error::{DomainError, ErrorOperation, Rule, ensure_domain, field_name};
+use crate::error::{
+    DomainError, ErrorCode, ErrorOperation, ErrorSource, Problem, Rule, ensure_domain, field_name,
+    service_is_absent,
+};
 
 pub(crate) const RESOLVED_DESTINATION: &str = "org.freedesktop.resolve1";
 pub(crate) const RESOLVED_PATH: &str = "/org/freedesktop/resolve1";
@@ -125,7 +128,7 @@ pub(crate) async fn resolve_services(
     )
     .await
     .map_err(|_| discovery_timeout())?
-    .map_err(|error| ensure_domain(ErrorOperation::Discovery, error.into()))?;
+    .map_err(unresolved)?;
     resolve_with_proxy(&proxy, query, deadline).await
 }
 
@@ -165,7 +168,23 @@ async fn resolve_one(
     )
     .await
     .map_err(|_| discovery_timeout())?
-    .map_err(|error| ensure_domain(ErrorOperation::Discovery, error.into()))
+    .map_err(unresolved)
+}
+
+/// What the resolver said no with, or that there is none.
+fn unresolved(error: zbus::Error) -> anyhow::Error {
+    if service_is_absent(&error) {
+        return DomainError::new(
+            ErrorCode::NotFound,
+            ErrorOperation::Discovery,
+            ErrorSource::Dbus,
+            "systemd-resolved does not run",
+        )
+        .said(Problem::NoResolver)
+        .with_cause(error.into())
+        .into();
+    }
+    ensure_domain(ErrorOperation::Discovery, error.into())
 }
 
 fn discovery_timeout() -> anyhow::Error {
@@ -200,7 +219,7 @@ async fn browse(
     {
         Ok(reply) => reply,
         Err(error) if empty_browse_error(&error) => return Ok(empty_snapshot(query, 0)),
-        Err(error) => return Err(ensure_domain(ErrorOperation::Discovery, error.into())),
+        Err(error) => return Err(unresolved(error)),
     };
 
     let (records, response_flags) = reply;
