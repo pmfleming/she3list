@@ -11,7 +11,10 @@ use serde::Deserialize;
 use tokio::{process::Command, sync::Mutex, time::sleep};
 use uuid::Uuid;
 
-use crate::owned::{Owned, release_owned, take_owned};
+use crate::{
+    owned::{Owned, release_owned, take_owned},
+    program,
+};
 
 const SESSION_TTL: Duration = Duration::from_secs(300);
 const ACTIVE_TARGET_TIMEOUT: Duration = Duration::from_millis(200);
@@ -227,7 +230,7 @@ fn view(id: String, target_available: bool, state: SessionState) -> SessionView 
     reason = "the answers of Hyprland are JSON"
 )]
 async fn active_target() -> Option<Target> {
-    let mut command = Command::new("hyprctl");
+    let mut command = program::command("hyprctl");
     command.args(["-j", "activewindow"]).kill_on_drop(true);
     let output = tokio::time::timeout(ACTIVE_TARGET_TIMEOUT, command.output())
         .await
@@ -255,11 +258,12 @@ async fn command_output(command: &mut Command) -> std::io::Result<std::process::
 }
 
 async fn hyprland_dispatch(lua: &str, legacy_dispatcher: &str, legacy_argument: &str) -> bool {
-    if dispatch_succeeded(command_output(Command::new("hyprctl").args(["dispatch", lua])).await) {
+    if dispatch_succeeded(command_output(program::command("hyprctl").args(["dispatch", lua])).await)
+    {
         return true;
     }
     dispatch_succeeded(
-        command_output(Command::new("hyprctl").args([
+        command_output(program::command("hyprctl").args([
             "dispatch",
             legacy_dispatcher,
             legacy_argument,
@@ -291,7 +295,7 @@ async fn paste_after_hidden(target: Target) {
     if !hyprland_dispatch(&lua_shortcut, "sendshortcut", &legacy_shortcut).await {
         let _ = tokio::time::timeout(
             COMMAND_TIMEOUT,
-            Command::new("notify-send")
+            program::command("notify-send")
                 .kill_on_drop(true)
                 .args([
                     "-a",

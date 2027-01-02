@@ -40,6 +40,7 @@ use crate::{
         OperationStatus, SearchPage, SearchRequest, acted,
     },
     owned::{Owned, release_owned, take_owned},
+    program,
     refusals::Invalid,
     selection::{SENSITIVE_BYTES, SENSITIVE_SECONDS, is_mime, secret},
     session::SessionManager,
@@ -691,7 +692,7 @@ fn launch_command(
     scoped: bool,
 ) -> Command {
     let mut command = if scoped {
-        let mut command = Command::new("systemd-run");
+        let mut command = program::command("systemd-run");
         command
             .args([
                 "--user",
@@ -704,7 +705,7 @@ fn launch_command(
             .arg(program);
         command
     } else {
-        Command::new(program)
+        program::command(program)
     };
     command.args(arguments);
     command

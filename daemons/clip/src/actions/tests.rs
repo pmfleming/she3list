@@ -231,6 +231,12 @@ fn launched_handlers_leave_the_service_cgroup_under_systemd() {
         args(super::launch_command("xdg-open", &["/tmp/a b"], false)),
         ["xdg-open", "/tmp/a b"]
     );
+    // What the daemon tells systemd of itself is not theirs to say, in a scope or not.
+    for scoped in [true, false] {
+        let launched = super::launch_command("xdg-open", &["/tmp/a b"], scoped);
+        let mut changed = launched.as_std().get_envs();
+        assert!(changed.any(|it| it == ("NOTIFY_SOCKET".as_ref(), None)));
+    }
 }
 
 #[test]

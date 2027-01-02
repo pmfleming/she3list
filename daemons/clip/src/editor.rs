@@ -2,6 +2,8 @@ use std::{ffi::OsStr, io, path::Path};
 
 use tokio::process::Command;
 
+use crate::program;
+
 const INPUT_PLACEHOLDER: &str = "{input}";
 const OUTPUT_PLACEHOLDER: &str = "{output}";
 
@@ -62,7 +64,7 @@ impl ImageEditorCommand {
     }
 
     pub fn command(&self, input: &Path, output: &Path) -> Command {
-        let mut command = Command::new(&self.argv[0]);
+        let mut command = program::command(&self.argv[0]);
         command.kill_on_drop(true);
         command.process_group(0);
         command.args(

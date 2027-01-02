@@ -17,6 +17,7 @@ use crate::{
         ScreenshotRegion, operation_error,
     },
     model::{OperationKind, OperationResult, OperationStatus},
+    program,
     selection::secret,
 };
 
@@ -40,7 +41,7 @@ impl HistoryBackend {
         let path = unique_path(&self.runtime_directory("clip-daemon/screenshots")?, "png");
         drop(private_file(&path)?);
         let staged = StagedCapture(path);
-        let mut command = Command::new("grim");
+        let mut command = program::command("grim");
         command
             .args([
                 "-g",
@@ -130,7 +131,7 @@ async fn notify(event: OperationResult) {
     if event.status == OperationStatus::Cancelled {
         return;
     }
-    let mut notification = Command::new("notify-send");
+    let mut notification = program::command("notify-send");
     notification
         .args(["-a", "clip-daemon", "Screenshot", &event.message])
         .kill_on_drop(true);
@@ -177,7 +178,7 @@ async fn capture(
 }
 
 async fn grab(mode: ScreenshotMode, input: &Path) -> BackendResult<bool> {
-    let mut command = Command::new("grim");
+    let mut command = program::command("grim");
     if matches!(mode, ScreenshotMode::Region) {
         let Some(geometry) = select_region("slurp").await? else {
             return Ok(false);
@@ -209,7 +210,7 @@ async fn edit_capture(
 }
 
 async fn select_region(program: &str) -> BackendResult<Option<String>> {
-    let mut child = Command::new(program)
+    let mut child = program::command(program)
         .args(["-f", "%x,%y %wx%h"])
         .stdin(Stdio::null())
         .stdout(Stdio::piped())

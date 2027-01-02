@@ -3,6 +3,7 @@ mod actions;
 mod config;
 mod history_search;
 mod owned;
+mod program;
 mod refusals;
 mod wayland_io;
 #[cfg(test)]

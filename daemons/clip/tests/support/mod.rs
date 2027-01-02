@@ -257,7 +257,11 @@ fn tool(name: &str) -> Result<PathBuf> {
 fn script(root: &Path, name: &str, text: &str) -> Result<()> {
     let path = root.join("bin").join(name);
     let shell = tool("bash")?;
-    fs::write(&path, format!("#!{}\n{text}", shell.display()))?;
+    // None of them may speak to systemd in the place of the daemon.
+    let quiet = format!(
+        "[ -z \"${{NOTIFY_SOCKET+set}}\" ] || echo \"{name} can notify\" >> \"$HOME/effects\""
+    );
+    fs::write(&path, format!("#!{}\n{quiet}\n{text}", shell.display()))?;
     Ok(fs::set_permissions(
         path,
         fs::Permissions::from_mode(0o700),
@@ -341,6 +345,7 @@ fn program(root: &Path) -> Command {
             "CLIP_DAEMON_IMAGE_EDITOR_COMMAND",
             "editor\n{input}\n{output}",
         )
+        .env("NOTIFY_SOCKET", root.join("systemd"))
         .env("RUST_LOG", "error");
     if let Some(profile) = std::env::var_os("LLVM_PROFILE_FILE") {
         command.env("LLVM_PROFILE_FILE", profile);
