@@ -230,23 +230,17 @@ mod modules {
         assert!(!SYSTEM.contains("bin/ai-tools update") && !SYSTEM.contains("build-pending"));
     }
 
-    /// A person turns it on, and then it waits for mains power.
+    /// The unit is always there and asks for itself whether it may: no configuration decides it.
     #[test]
-    fn the_computer_builds_by_itself_only_where_that_was_chosen() {
-        let (_, option) = SESSION
-            .split_once("buildInBackground = lib.mkOption {")
-            .unwrap();
-        let (option, _) = option.split_once("};").unwrap();
-        assert!(option.contains("default = false;"));
-        let chosen = SESSION.matches("lib.mkIf cfg.buildInBackground").count();
-        assert_eq!(chosen, 2, "the unit, and what starts it");
-        assert_eq!(SESSION.matches("nixos-update-build").count(), 2);
+    fn a_check_and_mains_power_start_the_build_and_the_worker_decides() {
+        for line in [
+            "nixos-update-check.onSuccess = [ \"nixos-update-build.service\" ];",
+            "SUBSYSTEM==\"power_supply\", ATTR{online}==\"1\"",
+            "systemctl start --no-block nixos-update-build.service",
+        ] {
+            assert_eq!(SESSION.matches(line).count(), 1, "{line}");
+        }
         assert_eq!(SESSION.matches("update-worker build-pending").count(), 1);
-        assert_eq!(
-            SESSION
-                .matches("unitConfig.ConditionACPower = true;")
-                .count(),
-            1
-        );
+        assert!(!SESSION.contains("ConditionACPower"));
     }
 }

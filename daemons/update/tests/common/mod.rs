@@ -105,7 +105,14 @@ impl Fixture {
             f.config.ai_state_directory.join("current"),
         )
         .unwrap();
-        for program in ["nix", "nix-env", "nix-store", "nix-build", "notify-send"] {
+        for program in [
+            "nix",
+            "nix-env",
+            "nix-store",
+            "nix-build",
+            "notify-send",
+            "systemd-ac-power",
+        ] {
             f.effect(program, program);
         }
         f.effect_at(&f.config.local_build_helper, "local-build");

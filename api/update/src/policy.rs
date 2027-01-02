@@ -1,6 +1,10 @@
-//! Which release of a package is chosen, as the person decides it: for
+//! What the person decides: which release of a package is chosen, and when the computer
+//! builds by itself. For
 //! `/run/nixos-package-policy.sock`. Only whose system it is may ask, and root.
-use crate::{examples, params::PolicyChange, refusals::NotSaved, software::PackagePolicy};
+use crate::{
+    building::BuildSettings, examples, params::PolicyChange, refusals::NotSaved,
+    software::PackagePolicy,
+};
 use shelllist_daemon_core::{ExecutionMode, MethodPolicy, Sensitivity};
 
 const EFFECT: MethodPolicy = MethodPolicy {
@@ -21,6 +25,13 @@ shelllist_daemon_core::declare_api! {
             refuses: NotSaved, handler: set, policy: EFFECT,
             example: examples::policy_change(),
             result_example: examples::package_policy(),
+        }
+        /// What is kept from now on.
+        SetBuilds {
+            name: "policy.setBuilds", params: BuildSettings, result: BuildSettings,
+            refuses: NotSaved, handler: set_builds, policy: EFFECT,
+            example: examples::build_settings(),
+            result_example: examples::build_settings(),
         }
     }
 }

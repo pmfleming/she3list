@@ -1,4 +1,4 @@
-use super::{DEADLINE, Memo, ask, remote, serve};
+use super::{DEADLINE, Memo, ask, choose_builds, remote, serve};
 use crate::{FILE_NAME, Store};
 use anyhow::Result;
 use shelllist_daemon_core::api::CallTo;
@@ -15,9 +15,11 @@ use std::{
     time::{Duration, Instant},
 };
 use update_api::{
-    UpdateObservations, examples,
+    UpdateObservations,
+    building::BuildSettings,
+    examples,
     generations::JobSeen,
-    observations::{History, Jobs, Releases, Unreadable},
+    observations::{Builds, History, Jobs, Releases, Unreadable},
 };
 
 /// Asks a reader of its own, as systemd starts one for each connection.
@@ -98,6 +100,32 @@ fn a_broken_job_does_not_hide_the_others_and_a_broken_release_is_an_error() {
         .replace("releases", &[("one".into(), "broken".into())])
         .unwrap();
     assert!(request::<Releases>(root.path()).is_err());
+}
+
+#[test]
+fn what_was_chosen_for_the_builds_comes_back_and_a_broken_word_is_no_choice() {
+    let root = tempfile::tempdir().unwrap();
+    let database = root.path().join(FILE_NAME);
+    assert_eq!(request::<Builds>(root.path()).unwrap(), None);
+    for (in_background, on_battery) in [(true, false), (false, true), (true, true)] {
+        let chosen = BuildSettings {
+            in_background,
+            on_battery,
+        };
+        choose_builds(&database, chosen).unwrap();
+        assert_eq!(request::<Builds>(root.path()).unwrap(), Some(chosen));
+    }
+    let store = Store::open(&database, true, true).unwrap();
+    for rows in [
+        vec![("in-background".into(), "on".into())],
+        vec![
+            ("in-background".into(), "on".into()),
+            ("on-battery".into(), "1".into()),
+        ],
+    ] {
+        store.replace("builds", &rows).unwrap();
+        assert!(request::<Builds>(root.path()).is_err(), "{rows:?}");
+    }
 }
 
 #[test]

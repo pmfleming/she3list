@@ -11,6 +11,7 @@
 //! the deployed lock. Only remote inputs (to observed eligible revisions),
 //! eligible package selections and AI tools move.
 use crate::{
+    building::{self, Wanted, may_build},
     config::Config,
     deployed, fs,
     job::{Job, Phase, Status, now},
@@ -426,6 +427,13 @@ async fn system_update(
     attempt: &mut Attempt,
 ) -> Result<()> {
     let config = system.config;
+    // A setting that cannot be read takes nothing away from a person.
+    let chosen = building::chosen(config).unwrap_or_default();
+    let power = building::power(system.runner).await;
+    ensure!(
+        may_build(Wanted::ByHand, chosen, power),
+        "the update waits for mains power"
+    );
     let prepared = prepare(system, approval, items, attempt.started_at).await?;
 
     attempt.step = AttemptStep::Build;
@@ -546,12 +554,17 @@ async fn build(
 /// What was built ahead: a folder for each plan that was tried.
 const AHEAD: &str = "update/ahead";
 
-/// Builds the system of the pending plan and installs nothing, so that an update finds it
-/// built. Each plan is tried once. Tools are not built: they are downloaded when it is time.
+/// Builds the system of the pending plan, where that was chosen, and installs nothing, so that
+/// an update finds it built. Each plan is tried once. Tools are not built: they are downloaded when it is time.
 ///
 /// It is in no lane and holds no lock while it builds. An update need not wait for it, and
 /// looks at everything again.
 pub async fn build_ahead(config: &Config, runner: &crate::process::Runner) -> Result<()> {
+    let chosen = building::chosen(config)?;
+    let power = building::power(runner).await;
+    if !may_build(Wanted::ByItself, chosen, power) {
+        return Ok(());
+    }
     if fs::lock(&config.deployment_lock, false)?.is_none() {
         return Ok(());
     }

@@ -1,4 +1,5 @@
-//! Which release of a package is chosen. Only whose system it is may change that, and root.
+//! What the person decides: which release of a package is chosen, and when the computer builds
+//! by itself. Only whose system it is may change that, and root.
 use crate::{
     application_releases::inventory,
     availability::Ledger,
@@ -18,6 +19,7 @@ use std::{path::Path, sync::Arc};
 use tokio::net::UnixStream;
 use update_api::{
     UpdatePolicy,
+    building::BuildSettings,
     params::{Pin, PolicyChange, PolicyParams},
     policy::{self, Handler},
     refusals::{NoPolicy, NotSaved},
@@ -257,15 +259,16 @@ shelllist_daemon_tokio::serve_tables! {
     tables: [policy];
 }
 
-impl Handler for Service {
-    type Caller = Asker;
-
-    async fn set(&self, change: PolicyChange, _: Asker) -> Answer<PackagePolicy, NotSaved> {
+impl Service {
+    async fn saves<T: Send + 'static>(
+        &self,
+        save: impl FnOnce(&Config) -> Result<T> + Send + 'static,
+    ) -> Answer<T, NotSaved> {
         if !self.allowed {
             return Err(Refused::Said(NotSaved::NotYours));
         }
         let config = self.config.clone();
-        let saved = tokio::task::spawn_blocking(move || update(&config, change));
+        let saved = tokio::task::spawn_blocking(move || save(&config));
         saved
             .await
             .map_err(anyhow::Error::from)
@@ -274,23 +277,40 @@ impl Handler for Service {
     }
 }
 
+impl Handler for Service {
+    type Caller = Asker;
+
+    async fn set(&self, change: PolicyChange, _: Asker) -> Answer<PackagePolicy, NotSaved> {
+        self.saves(move |config| update(config, change)).await
+    }
+
+    async fn set_builds(&self, chosen: BuildSettings, _: Asker) -> Answer<BuildSettings, NotSaved> {
+        self.saves(move |config| crate::building::choose(config, chosen))
+            .await
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{Service, update, view};
     use crate::{
+        building,
         config::Config,
         fs,
         test_packages::{candidate, record, register},
     };
-    use shelllist_daemon_core::{BlockingCaller, blocking_caller::NoAnswer, socket::Refused};
+    use shelllist_daemon_core::{
+        BlockingCaller, api::CallTo, blocking_caller::NoAnswer, socket::Refused,
+    };
     use shelllist_daemon_tokio::frames::{FrameLimits, refusal, serve_connection};
     use std::{sync::Arc, time::Duration};
     use update_api::{
         UpdatePolicy,
+        building::BuildSettings,
         params::{Pin, PolicyChange, PolicyParams},
-        policy::Set,
+        policy::{Set, SetBuilds},
         refusals::{NoPolicy, NotSaved},
-        software::{Choice, PackagePolicy},
+        software::Choice,
     };
 
     fn of(package: &str) -> PolicyParams {
@@ -387,37 +407,63 @@ mod tests {
         assert!(matches!(refusal::<NoPolicy>(long), Refused::Invalid { .. }));
     }
 
+    /// One question over a connection of its own, as systemd accepts it.
+    async fn ask<M>(
+        config: &Arc<Config>,
+        allowed: bool,
+        params: M::Params,
+    ) -> Result<M::Result, NoAnswer<NotSaved>>
+    where
+        M: CallTo<UpdatePolicy, Refused = NotSaved>,
+        M::Params: Send + 'static,
+        M::Result: Send + 'static,
+    {
+        let (ours, theirs) = tokio::net::UnixStream::pair().unwrap();
+        let service = Arc::new(Service {
+            config: config.clone(),
+            allowed,
+        });
+        let call = tokio::task::spawn_blocking(move || {
+            let stream = theirs.into_std().unwrap();
+            stream.set_nonblocking(false).unwrap();
+            let long = Duration::from_secs(5);
+            let mut caller = BlockingCaller::over(UpdatePolicy, stream, long).unwrap();
+            caller.call::<M>(&params, long)
+        });
+        let never = std::future::pending();
+        serve_connection(ours, service, FrameLimits::default(), never)
+            .await
+            .unwrap();
+        call.await.unwrap()
+    }
+
     #[tokio::test]
-    async fn only_whose_system_it_is_may_change_a_policy() {
+    async fn only_whose_system_it_is_may_decide() {
         let root = tempfile::tempdir().unwrap();
         let (config, change) = configured(root.path());
         let config = Arc::new(config);
-        let ask = async |allowed| -> Result<PackagePolicy, NoAnswer<NotSaved>> {
-            let (ours, theirs) = tokio::net::UnixStream::pair().unwrap();
-            let service = Arc::new(Service {
-                config: config.clone(),
-                allowed,
-            });
-            let change = change.clone();
-            let call = tokio::task::spawn_blocking(move || {
-                let stream = theirs.into_std().unwrap();
-                stream.set_nonblocking(false).unwrap();
-                let long = Duration::from_secs(5);
-                let mut caller = BlockingCaller::over(UpdatePolicy, stream, long).unwrap();
-                caller.call::<Set>(&change, long)
-            });
-            let never = std::future::pending();
-            serve_connection(ours, service, FrameLimits::default(), never)
-                .await
-                .unwrap();
-            call.await.unwrap()
-        };
-        let refused = ask(false).await.unwrap_err();
+        let refused = ask::<Set>(&config, false, change.clone()).await;
         assert!(matches!(
             refused,
-            NoAnswer::Refused(Refused::Said(NotSaved::NotYours))
+            Err(NoAnswer::Refused(Refused::Said(NotSaved::NotYours)))
         ));
         assert_eq!(view(&config, &of("editor")).unwrap().unwrap().revision, 0);
-        assert_eq!(ask(true).await.unwrap().revision, 1);
+        let saved = ask::<Set>(&config, true, change).await;
+        assert_eq!(saved.unwrap().revision, 1);
+
+        let chosen = BuildSettings {
+            in_background: true,
+            on_battery: false,
+        };
+        let refused = ask::<SetBuilds>(&config, false, chosen).await;
+        assert!(matches!(
+            refused,
+            Err(NoAnswer::Refused(Refused::Said(NotSaved::NotYours)))
+        ));
+        let now = || building::chosen(&config).unwrap();
+        assert_eq!(now(), BuildSettings::default(), "both are off");
+        let saved = ask::<SetBuilds>(&config, true, chosen).await;
+        assert_eq!(saved.unwrap(), chosen);
+        assert_eq!(now(), chosen);
     }
 }

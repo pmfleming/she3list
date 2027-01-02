@@ -8,6 +8,7 @@ use shelllist_daemon_core::{
 use shelllist_daemon_tokio::frames::{Asker, States, refusal};
 use update_api::{
     actions::Begin,
+    building::BuildSettings,
     generations::{GenerationPage, Generations},
     history::{HistoryPage, RunLog},
     overview::{Overview, UpdateState},
@@ -106,6 +107,18 @@ impl Handler for UpdateDaemon {
             system.policy.clone(),
             system.owner,
             params,
+            ROOT_PATIENCE,
+        );
+        set.await.map_err(|why| why.said(NotSaved::Worker))
+    }
+
+    async fn set_builds(&self, chosen: BuildSettings, _: Asker) -> Answer<BuildSettings, NotSaved> {
+        let system = &self.config.system;
+        let set = worker::ask_root::<_, policy::SetBuilds>(
+            update_api::UpdatePolicy,
+            system.policy.clone(),
+            system.owner,
+            chosen,
             ROOT_PATIENCE,
         );
         set.await.map_err(|why| why.said(NotSaved::Worker))

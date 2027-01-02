@@ -3,6 +3,7 @@
 //! The daemon implements [`Handler`]. A caller names the unit struct of a method or of a
 //! stream.
 use crate::{
+    building::BuildSettings,
     examples,
     generations::{self, GenerationPage, Generations as List},
     history::{HistoryPage, RunLog},
@@ -84,6 +85,14 @@ shelllist_daemon_core::declare_api! {
             refuses: NotSaved, handler: set_package_policy, policy: EFFECT,
             example: examples::policy_change(),
             result_example: examples::package_policy(),
+        }
+        /// When the computer builds by itself. What it is now is in the report of the
+        /// [`Overview`]. Root checks who asks.
+        SetBuilds {
+            name: "updates.setBuilds", params: BuildSettings, result: BuildSettings,
+            refuses: NotSaved, handler: set_builds, policy: EFFECT,
+            example: examples::build_settings(),
+            result_example: examples::build_settings(),
         }
         /// Answers when root has begun. What becomes of it is in the jobs, the history and
         /// the next update.

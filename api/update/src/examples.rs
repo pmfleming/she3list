@@ -1,5 +1,6 @@
 //! Made-up values with every optional part present and no two numbers alike.
 use crate::{
+    building::*,
     generations::*,
     history::{HistoryEntry, HistoryPage, RunIssue, RunLog},
     observations::*,
@@ -517,6 +518,16 @@ pub fn report() -> Report {
         }),
         configuration: "/home/test/configuration".into(),
         applications: applications(),
+        builds: Some(build_settings()),
+        power: Power::Battery,
+    }
+}
+
+#[must_use]
+pub fn build_settings() -> BuildSettings {
+    BuildSettings {
+        in_background: true,
+        on_battery: false,
     }
 }
 

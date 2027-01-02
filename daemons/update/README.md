@@ -40,11 +40,22 @@ and the meaning of a history query. A second daemon ends before it has told anyb
 
 ### When something is built
 
-A check runs by itself once a day and builds nothing. Building begins with "Update". With
-`services.update-daemon.buildInBackground = true` (off by default) the system of the pending
-plan is also built after a check, on mains power only, and not installed. Each plan is tried
-once. That it waits for mains power is one line in
-[`nix/session-module.nix`](nix/session-module.nix): `unitConfig.ConditionACPower`.
+A check runs by itself once a day and builds nothing. Building begins with "Update". Two
+settings of the person change that. Both are off until somebody turns them on:
+
+| `BuildSettings` | On |
+|---|---|
+| `in_background` | What is pending is built after a check, and not installed. It waits for mains power and begins when that comes |
+| `on_battery` | It does not wait for mains power |
+
+`session::SetBuilds` changes them, for the person whose system it is, and `reader::Report` says
+what they are. Root keeps them in its ledger, as two words and not as JSON. Each plan is built
+once by itself. A build that has begun goes on when mains power goes away.
+
+"Update" pressed by hand builds on battery too. The report has `power`, so that the one
+confirmation can say that it is the battery. [`may_build`](src/building.rs) is the one place
+that decides all of this. `nixos-update-build.service` is started by each check, and by udev
+when mains power comes, and asks there.
 
 ### The JSON that is left
 
@@ -83,7 +94,7 @@ update-worker source preflight ROOT
 update-worker source prepare ROOT DESTINATION MANIFEST
 update-worker source verify ROOT MANIFEST
 update-worker check-all [daily]
-update-worker build-pending                         # builds, installs nothing
+update-worker build-pending                         # builds where that was chosen, installs nothing
 update-worker update PLAN
 update-worker recover
 update-worker approve-current /absolute/successful-rebuild-manifest

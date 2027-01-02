@@ -3,7 +3,7 @@
 //! [`serve`] answers one connection of `update_api::observations`, and the functions here ask
 //! it. Root itself, a test and whoever names another database read the file.
 use crate::{FILE_NAME, Store};
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use shelllist_daemon_core::{
     BlockingCaller,
     api::CallTo,
@@ -20,6 +20,7 @@ use std::{
 };
 use update_api::{
     UpdateObservations,
+    building::BuildSettings,
     generations::JobSeen,
     observations::{self, CheckedRelease, Handler, LaneJob, Unreadable},
 };
@@ -42,6 +43,20 @@ pub fn jobs(database: &Path) -> Result<Option<Vec<LaneJob>>> {
 pub fn releases(database: &Path) -> Result<Option<Vec<CheckedRelease>>> {
     static MEMO: Memo<Option<Vec<CheckedRelease>>> = Memo::new();
     read::<observations::Releases>(database, &MEMO, local_releases)
+}
+/// When the computer builds by itself.
+pub fn builds(database: &Path) -> Result<Option<BuildSettings>> {
+    static MEMO: Memo<Option<BuildSettings>> = Memo::new();
+    read::<observations::Builds>(database, &MEMO, local_builds)
+}
+/// Keeps what the person has chosen. Only root can.
+pub fn choose_builds(database: &Path, chosen: BuildSettings) -> Result<()> {
+    let row = |key: &str, on| (key.to_owned(), if on { ON } else { OFF }.to_owned());
+    let rows = [
+        row(IN_BACKGROUND, chosen.in_background),
+        row(ON_BATTERY, chosen.on_battery),
+    ];
+    Store::open(database, true, true)?.replace(BUILDS, &rows)
 }
 fn read<M>(
     database: &Path,
@@ -191,6 +206,27 @@ where
         error => anyhow::anyhow!("System observation reader: {error}"),
     })
 }
+const BUILDS: &str = "builds";
+const IN_BACKGROUND: &str = "in-background";
+const ON_BATTERY: &str = "on-battery";
+const ON: &str = "on";
+const OFF: &str = "off";
+
+fn local_builds(path: &Path) -> Result<Option<BuildSettings>> {
+    let Some(rows) = Store::read_namespace(path, BUILDS, true)? else {
+        return Ok(None);
+    };
+    // What is not one of the two words is never taken for a yes or a no.
+    let chosen = |key: &str| match rows.iter().find(|(it, _)| it == key) {
+        Some((_, word)) if word == ON => Ok(true),
+        Some((_, word)) if word == OFF => Ok(false),
+        _ => bail!("The setting {key} of the builds cannot be read"),
+    };
+    Ok(Some(BuildSettings {
+        in_background: chosen(IN_BACKGROUND)?,
+        on_battery: chosen(ON_BATTERY)?,
+    }))
+}
 fn local_jobs(path: &Path) -> Result<Option<Vec<LaneJob>>> {
     Ok(Store::read_namespace(path, "jobs", true)?.map(|rows| lanes(&rows)))
 }
@@ -311,6 +347,10 @@ impl Handler for Reader {
 
     async fn releases(&self, (): (), _: Asker) -> Answer<Option<Vec<CheckedRelease>>, Unreadable> {
         self.read(local_releases).await
+    }
+
+    async fn builds(&self, (): (), _: Asker) -> Answer<Option<BuildSettings>, Unreadable> {
+        self.read(local_builds).await
     }
 }
 

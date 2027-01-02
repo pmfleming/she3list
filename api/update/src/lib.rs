@@ -53,6 +53,7 @@
 //! [`pending::Attempt`] and [`software::Policy`].
 
 pub mod actions;
+pub mod building;
 pub mod examples;
 pub mod generations;
 pub mod history;

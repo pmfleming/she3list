@@ -3,11 +3,12 @@ use serde_json::{Value, json};
 use shelllist_daemon_core::socket::Refused;
 use std::fs;
 use update_api::{
+    building::BuildSettings,
     params::Action,
     refusals::{NotStarted, WhyNot},
 };
 use update_worker::{
-    deployed,
+    building, deployed,
     job::{Job, now},
     pending, transaction, update, upstream,
 };
@@ -329,6 +330,14 @@ async fn an_action_starts_its_own_unit_and_an_update_only_what_is_pending_now() 
     assert_eq!(f.calls().len(), calls, "nothing was started");
 }
 
+fn choose(f: &Fixture, in_background: bool, on_battery: bool) {
+    let chosen = BuildSettings {
+        in_background,
+        on_battery,
+    };
+    assert_eq!(building::choose(&f.config, chosen).unwrap(), chosen);
+}
+
 async fn build_ahead(f: &Fixture) -> anyhow::Result<i32> {
     update_worker::cli::administer_as(&f.config, &["build-pending"]).await
 }
@@ -338,6 +347,7 @@ async fn build_ahead(f: &Fixture) -> anyhow::Result<i32> {
 #[tokio::test]
 async fn what_is_pending_is_built_ahead_once_and_not_installed() {
     let f = approved().await;
+    choose(&f, true, false);
     let id = plan(&f);
     let lock = f.read("flake/flake.lock");
     let held = update_worker::fs::lock(&f.config.deployment_lock, false)
@@ -373,6 +383,7 @@ async fn what_is_pending_is_built_ahead_once_and_not_installed() {
 #[tokio::test]
 async fn a_plan_that_does_not_build_ahead_is_not_tried_again_by_itself() {
     let f = approved().await;
+    choose(&f, true, false);
     let id = plan(&f);
     f.mark("fail-build");
     assert!(build_ahead(&f).await.is_err());
@@ -390,9 +401,52 @@ async fn a_plan_that_does_not_build_ahead_is_not_tried_again_by_itself() {
 #[tokio::test]
 async fn nothing_is_built_ahead_where_an_update_would_be_refused() {
     let f = approved().await;
+    choose(&f, true, false);
     fs::write(f.config.flake_directory.join("flake.lock"), b"{}").unwrap();
     assert_eq!(why_not(&f), Some(WhyNot::LockChanged));
     let calls = f.calls().len();
     build_ahead(&f).await.unwrap();
     assert_eq!(f.calls().len(), calls);
+}
+
+/// Nobody has chosen it: nothing is built. On battery it waits, and is built when mains power
+/// has come.
+#[tokio::test]
+async fn the_computer_builds_by_itself_only_where_and_on_what_power_it_was_chosen() {
+    let f = approved().await;
+    let id = plan(&f);
+    let calls = f.calls().len();
+    let built = f.config.state_directory.join("update/ahead").join(id);
+    build_ahead(&f).await.unwrap();
+    choose(&f, false, true);
+    build_ahead(&f).await.unwrap();
+    choose(&f, true, false);
+    f.mark("on-battery");
+    build_ahead(&f).await.unwrap();
+    assert_eq!(f.calls().len(), calls, "nothing was begun");
+    assert!(!built.exists(), "a plan that waits was not tried");
+    fs::remove_file(f.root().join("on-battery")).unwrap();
+    build_ahead(&f).await.unwrap();
+    assert!(built.join("build-1").exists());
+}
+
+#[tokio::test]
+async fn on_battery_it_is_built_where_that_was_chosen_too() {
+    let f = approved().await;
+    let id = plan(&f);
+    choose(&f, true, true);
+    f.mark("on-battery");
+    build_ahead(&f).await.unwrap();
+    let ahead = f.config.state_directory.join("update/ahead");
+    assert!(ahead.join(id).join("build-1").exists());
+}
+
+/// The press is the choice of the person, whatever the settings are.
+#[tokio::test]
+async fn an_update_by_hand_builds_on_battery() {
+    let f = approved().await;
+    let id = plan(&f);
+    f.mark("on-battery");
+    f.system_job(Job::Update(id)).await.unwrap();
+    assert_eq!(f.profile("active"), f.root().join("candidate"));
 }

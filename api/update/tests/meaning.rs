@@ -69,7 +69,9 @@ fn every_method_says_what_it_does() {
     for method in Method::ALL {
         let mode = method.policy().unwrap().execution;
         let expected = match method {
-            Method::SetPackagePolicy | Method::RunAction | Method::Open => ExecutionMode::Effect,
+            Method::SetPackagePolicy | Method::SetBuilds | Method::RunAction | Method::Open => {
+                ExecutionMode::Effect
+            }
             _ => ExecutionMode::Read,
         };
         assert_eq!(mode, expected, "{}", method.name());

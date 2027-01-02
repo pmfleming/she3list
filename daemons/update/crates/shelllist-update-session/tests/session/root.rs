@@ -17,11 +17,13 @@ use shelllist_daemon_tokio::frames::{Asker, FrameLimits, serve_connection};
 use shelllist_update_session::{Config, NotificationService, System, run};
 use tokio::{net::UnixListener, sync::oneshot, task::JoinHandle};
 use update_api::{
-    UpdateActions, UpdateDaemon, UpdatePolicy, actions, examples,
+    UpdateActions, UpdateDaemon, UpdatePolicy, actions,
+    building::BuildSettings,
+    examples,
     params::{Action, PolicyChange},
     policy,
     refusals::{NoWorker, NotSaved, NotStarted, WhyNot},
-    session::{RunAction, SetPackagePolicy},
+    session::{RunAction, SetBuilds, SetPackagePolicy},
     software::PackagePolicy,
 };
 
@@ -50,7 +52,13 @@ impl<A, E: Clone> Root<A, E> {
 }
 
 struct Actions(Arc<Root<Action, NotStarted>>);
-struct Policy(Arc<Root<PolicyChange, NotSaved>>);
+struct Policy(Arc<Root<Saved, NotSaved>>);
+
+#[derive(Debug, PartialEq)]
+enum Saved {
+    Policy(PolicyChange),
+    Builds(BuildSettings),
+}
 
 mod begins {
     shelllist_daemon_tokio::serve_tables! {
@@ -76,8 +84,12 @@ impl actions::Handler for Actions {
 impl policy::Handler for Policy {
     type Caller = Asker;
     async fn set(&self, change: PolicyChange, _: Asker) -> Answer<PackagePolicy, NotSaved> {
-        self.0.heard(change)?;
+        self.0.heard(Saved::Policy(change))?;
         Ok(examples::package_policy())
+    }
+    async fn set_builds(&self, chosen: BuildSettings, _: Asker) -> Answer<BuildSettings, NotSaved> {
+        self.0.heard(Saved::Builds(chosen))?;
+        Ok(chosen)
     }
 }
 
@@ -186,7 +198,7 @@ async fn what_root_is_asked_and_what_it_refuses_passes_as_it_is() -> Result<()> 
 }
 
 #[tokio::test]
-async fn a_policy_is_saved_by_root_and_refused_in_its_words() -> Result<()> {
+async fn what_a_person_decides_is_saved_by_root_and_refused_in_its_words() -> Result<()> {
     let running = Running::start(me()).await?;
     let saves = Root::new();
     let served = Arc::clone(&saves);
@@ -198,7 +210,10 @@ async fn a_policy_is_saved_by_root_and_refused_in_its_words() -> Result<()> {
     let change = SetPackagePolicy::example();
     let saved = peer.call::<SetPackagePolicy>(&change).await?;
     assert_eq!(saved, Ok(examples::package_policy()));
-    assert_eq!(*saves.asked.lock().unwrap(), std::slice::from_ref(&change));
+    let chosen = SetBuilds::example();
+    assert_eq!(peer.call::<SetBuilds>(&chosen).await?, Ok(chosen));
+    let asked = [Saved::Policy(change.clone()), Saved::Builds(chosen)];
+    assert_eq!(*saves.asked.lock().unwrap(), asked);
     for why in [
         NotSaved::Deploying,
         NotSaved::Busy,
@@ -211,6 +226,8 @@ async fn a_policy_is_saved_by_root_and_refused_in_its_words() -> Result<()> {
     ] {
         saves.refuses(Refused::Said(why));
         let refused = peer.call::<SetPackagePolicy>(&change).await?;
+        assert_eq!(refused, Err(Refused::Said(why)));
+        let refused = peer.call::<SetBuilds>(&chosen).await?;
         assert_eq!(refused, Err(Refused::Said(why)));
     }
     drop(peer);

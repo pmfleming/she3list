@@ -6,6 +6,7 @@ use serde::Deserialize;
 use shelllist_update_status::JobStatus;
 use std::{fmt::Write, path::PathBuf};
 use update_api::{
+    building::BuildSettings,
     generations::JobSeen,
     observations::LaneJob,
     overview::{Baseline, Report, Timers, ToolState},
@@ -231,6 +232,14 @@ fn render_job(output: &mut String, lane: &LaneJob, tools: &[ToolState], observed
         detail(output, &job_error_summary(&error, tools));
     }
 }
+fn builds(chosen: Option<BuildSettings>) -> &'static str {
+    match chosen {
+        None => "unknown",
+        Some(it) if !it.in_background => "no",
+        Some(it) if it.on_battery => "yes, also on battery",
+        Some(_) => "yes, on mains power",
+    }
+}
 fn render(report: &Report, rebuilds: &Rebuilds, jobs: &[LaneJob]) -> String {
     let mut output = String::new();
     let observed = report.observed_at;
@@ -261,6 +270,7 @@ fn render(report: &Report, rebuilds: &Rebuilds, jobs: &[LaneJob]) -> String {
         "System: staged for next boot={}",
         yes_or_no(report.system.staged_for_next_boot)
     );
+    let _ = writeln!(output, "Builds by itself: {}", builds(report.builds));
     for tool in &report.tools {
         render_tool(&mut output, &tool.report, observed);
     }

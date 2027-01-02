@@ -25,11 +25,6 @@ in
       default = true;
       description = "Allow wheel members to request validated check, update and reboot actions.";
     };
-    buildInBackground = lib.mkOption {
-      type = lib.types.bool;
-      default = false;
-      description = "Build what a check found before anybody asks for the update. It is installed only on Update.";
-    };
   };
   config = lib.mkIf cfg.enable {
     # Authorize access to the broker socket, not generic systemd unit management.
@@ -63,12 +58,15 @@ in
         RestrictAddressFamilies = [ "AF_UNIX" ];
       };
     };
-    # Each check starts it, also the hourly ones that find nothing to do, and each plan is
-    # built once. Without the option there is no such unit, and only Update builds.
-    systemd.services.nixos-update-check = lib.mkIf cfg.buildInBackground {
-      onSuccess = [ "nixos-update-build.service" ];
-    };
-    systemd.services.nixos-update-build = lib.mkIf cfg.buildInBackground (
+    # Builds what is pending where the person has chosen that, and ends at once where not: the
+    # settings are in the ledger of root, and `src/building.rs` says when there may be a build.
+    # Each check starts it, also the hourly ones that find nothing to do, and so does mains
+    # power when it comes. Each plan is built once.
+    systemd.services.nixos-update-check.onSuccess = [ "nixos-update-build.service" ];
+    services.udev.extraRules = ''
+      ACTION=="add|change", SUBSYSTEM=="power_supply", ATTR{online}=="1", RUN+="${pkgs.systemd}/bin/systemctl start --no-block nixos-update-build.service"
+    '';
+    systemd.services.nixos-update-build =
       systemdLib.nixBuildService {
         ExecStart = "${cfg.package}/bin/update-worker build-pending";
         StateDirectory = "nixos-delayed-updates-v2";
@@ -77,11 +75,9 @@ in
       }
       // {
         description = "Build the pending updates without installing them";
-        # The one place that says when the computer builds by itself: on mains power. On
-        # battery it is skipped, and the next check starts it again.
-        unitConfig.ConditionACPower = true;
-      }
-    );
+        # A charger can come and go many times in a row.
+        unitConfig.StartLimitIntervalSec = 0;
+      };
     environment.systemPackages = [ cfg.package ];
     systemd.user.services.update-daemon = {
       description = "Update history, observations and desktop delivery";

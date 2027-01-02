@@ -121,6 +121,10 @@ async fn report_inner(config: &Config) -> Result<Report> {
     let approval = approval(config);
     let baseline = baseline_state(config, &runner, &approval).await;
     let applications = crate::application_releases::report(config);
+    let builds = crate::building::chosen(config)
+        .inspect_err(|error| eprintln!("When to build cannot be read: {error:#}"))
+        .ok();
+    let power = crate::building::power(&runner).await;
     Ok(Report {
         observed_at: now(),
         system: system(config, approval.ok().flatten().as_ref())?,
@@ -134,6 +138,8 @@ async fn report_inner(config: &Config) -> Result<Report> {
         repository: git::report(config, &runner).await,
         configuration: config.flake_directory.to_string_lossy().into_owned(),
         applications,
+        builds,
+        power,
     })
 }
 fn system(config: &Config, approval: Option<&Approval>) -> Result<SystemState> {

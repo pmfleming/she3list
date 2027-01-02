@@ -17,7 +17,7 @@ use update_api::{
     runs::{JobState, Lane, Phase},
     session::{
         Changed, Generation, Generations, History, Log, Method, Open, Overview, PackagePolicyOf,
-        Refresh, RunAction, SetPackagePolicy, Software, Stream,
+        Refresh, RunAction, SetBuilds, SetPackagePolicy, Software, Stream,
     },
 };
 
@@ -71,8 +71,7 @@ async fn every_declared_method_and_stream_reaches_its_typed_handler() -> Result<
     assert_eq!(opened, "updates run run-1 token\nupdates next \n");
     // Root has no sockets here, or not for this process. Nothing is asked of a real one: on
     // a computer with this service both examples are refused, as they name no such plan.
-    let _ = (RunAction::NAME, SetPackagePolicy::NAME);
-    served.extend([RunAction::NAME, SetPackagePolicy::NAME]);
+    served.extend([RunAction::NAME, SetBuilds::NAME, SetPackagePolicy::NAME]);
     let mut watching = peer.watch::<Changed>(&()).await?;
     assert_eq!(watching.state().await?.jobs, state.jobs);
     served.sort_unstable();

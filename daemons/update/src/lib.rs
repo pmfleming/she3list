@@ -11,6 +11,7 @@ pub mod application_releases;
     reason = "nix takes the request and gives its answer as JSON"
 )]
 pub mod availability;
+pub mod building;
 #[expect(
     clippy::disallowed_methods,
     reason = "the Nix module writes the configuration as JSON, and the rebuild scripts read a plan as JSON until they are a command"

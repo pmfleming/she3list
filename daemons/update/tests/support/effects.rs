@@ -328,6 +328,8 @@ impl Effect {
                         .collect::<std::collections::BTreeMap<_, _>>()
                 )?
             ),
+            // It says so only with how it ends.
+            "systemd-ac-power" => return Ok(i32::from(self.has("on-battery"))),
             "touch" => self.mark("effect")?,
             "systemctl" => self.log_call(args)?,
             "activation" => {

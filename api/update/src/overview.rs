@@ -1,5 +1,6 @@
 //! How everything stands now. Unknown stays unknown: `None` never means no.
 use crate::{
+    building::{BuildSettings, Power},
     runs::{JobState, Lane, Phase},
     software::{Applications, ToolReport},
 };
@@ -118,6 +119,11 @@ pub struct Report {
     /// Where the configuration is.
     pub configuration: String,
     pub applications: Applications,
+    /// When the computer builds by itself. `None`: it cannot be read.
+    pub builds: Option<BuildSettings>,
+    /// What it runs on now. Whoever asks a person to confirm an update says it when that is the
+    /// battery.
+    pub power: Power,
 }
 
 /// A problem that no later run has solved.
