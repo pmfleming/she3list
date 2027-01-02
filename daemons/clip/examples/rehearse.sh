@@ -1,20 +1,24 @@
 #!/usr/bin/env bash
 # Runs the acceptance rehearsal cut off from the session of whoever starts it: no display, no
 # host D-Bus, no network, its own process space, its own runtime folder and its own /tmp. The
-# home is empty there, and nothing outside can be written.
+# home and /run are empty there, and no file outside can be written. A read-only folder does
+# not keep anybody from a socket in it, so it begins only if none from outside is in reach.
 #
 #   nix develop .#clip -c daemons/clip/examples/rehearse.sh [ARGUMENTS OF THE EXAMPLE]
 #
 # `just rehearse` builds the programs first. `--package OUT` takes the daemon of a package.
 #
 # labwc is the parent of the nested Hyprland, which cannot start headless without a card.
-# Everything started here ends with the sandbox.
+# Everything started here ends with the sandbox, and the sandbox with this script.
 set -u
 script=$(readlink -f "$0")
 root=$(readlink -f "$(dirname "$script")/../../..")
 built=${CARGO_TARGET_DIR:-$root/target}/debug
 
 inside() {
+  while read -r socket; do
+    [ ! -S "$socket" ] || { echo "A socket outside is in reach: $socket" >&2; return 1; }
+  done < "$XDG_RUNTIME_DIR/outside"
   WLR_BACKENDS=headless WLR_LIBINPUT_NO_DEVICES=1 labwc -C "$XDG_RUNTIME_DIR/labwc" \
     > "$XDG_RUNTIME_DIR/labwc.log" 2>&1 &
   export WAYLAND_DISPLAY=wayland-0
@@ -29,14 +33,31 @@ inside() {
 if [ "${1-}" = --inside ]; then shift; inside "$@"; exit; fi
 
 run=$(mktemp -d "${TMPDIR:-/tmp}/clip-nest.XXXXXX") || exit
-trap 'rm -rf "$run"' EXIT
+# What ran in the sandbox may take a moment to go.
+trap 'rm -rf "$run" 2> /dev/null || { sleep 0.5; rm -rf "$run"; }' EXIT
+# Every socket that has a path, which is the last of its eight fields.
+awk '$8 ~ /^\// { print $8 }' /proc/net/unix | sort -u > "$run/outside"
 mkdir "$run/labwc" && echo '<labwc_config/>' > "$run/labwc/rc.xml"
 runtime=/run/user/$(id -u)
-timeout "${NEST_TIMEOUT:-300}" bwrap --ro-bind / / --dev /dev --proc /proc \
+sandbox=
+ends() {
+  trap '' INT TERM
+  [ -z "$sandbox" ] || { kill "$sandbox"; wait "$sandbox"; }
+  exit "$1"
+}
+trap 'ends 130' INT
+trap 'ends 143' TERM
+nix=/nix/var/nix/daemon-socket
+[ -d $nix ] && hidden=(--tmpfs $nix) || hidden=()
+timeout --foreground "${NEST_TIMEOUT:-300}" bwrap --ro-bind / / --dev /dev --proc /proc \
   --dev-bind-try /dev/dri/renderD128 /dev/dri/renderD128 \
   --tmpfs "$HOME" --tmpfs /tmp --ro-bind "$root" "$root" --ro-bind "$built" "$built" \
-  --tmpfs /run/user --bind "$run" "$runtime" --tmpfs /run/systemd --tmpfs /run/dbus \
+  --tmpfs /run --bind "$run" "$runtime" "${hidden[@]}" \
+  --ro-bind-try /run/current-system /run/current-system \
+  --ro-bind-try /run/opengl-driver /run/opengl-driver \
   --unshare-net --unshare-pid --die-with-parent \
   --clearenv --setenv PATH "$PATH" --setenv HOME "$runtime" --setenv TMPDIR /tmp \
   --setenv XDG_RUNTIME_DIR "$runtime" --setenv CARGO_TARGET_DIR "$(dirname "$built")" \
-  bash "$script" --inside "$@"
+  bash "$script" --inside "$@" &
+sandbox=$!
+wait "$sandbox"
