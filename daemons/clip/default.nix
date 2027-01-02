@@ -41,6 +41,7 @@ in
     nativeCheckInputs = [
       pkgs.bash
       pkgs.coreutils
+      pkgs.dbus
     ];
     LIBCLANG_PATH = "${pkgs.llvmPackages.libclang.lib}/lib";
     checkFlags = [ "--test-threads=1" ];

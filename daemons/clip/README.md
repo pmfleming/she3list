@@ -196,6 +196,12 @@ file copy/cut, thumbnails, favorites, bulk delete, inline edits, screenshots,
 annotation cancellation, image-as-file, safe URL/file opening and confirmed wipe.
 A committed edit with failed external publication is reported as partial success.
 
+A path that is copied may have a `..` in it. An address has none, so the daemon follows the
+folders first, as every program that opens the path does: after a folder that is a link, `..`
+is the folder above the one that the link leads to. If the way leads nowhere, nothing is
+copied. Paths need not be UTF-8, with one exception: the database engine takes only such a
+path, so `XDG_DATA_HOME` must be one.
+
 Pictures are annotated with `satty`, or with the command in `CLIP_DAEMON_IMAGE_EDITOR_COMMAND`:
 one argument on each line, the program first, `{input}` and `{output}` on lines of their own. No
 shell reads it, and no line is empty. With a value that is not like this the

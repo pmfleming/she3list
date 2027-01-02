@@ -376,7 +376,8 @@ pub enum FileSelectionOperation {
     Cut,
 }
 
-/// At most [`crate::MAX_FILES`] absolute paths. The files themselves are not sent.
+/// At most [`crate::MAX_FILES`] absolute paths. The files themselves are not sent. A `..` is
+/// followed as a program would that opens the path; refused if that leads nowhere.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FileSelection {
     pub operation: FileSelectionOperation,

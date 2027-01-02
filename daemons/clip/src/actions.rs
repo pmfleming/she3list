@@ -1,6 +1,6 @@
 use std::{
     collections::{HashMap, HashSet},
-    path::PathBuf,
+    path::{Component, PathBuf},
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -10,7 +10,7 @@ use clip_api::{
     model::{Committed, Edit, Paste, Publication, Session},
     params::{
         ActionParams, Content, DeleteEntriesParams, EditCancelParams, EditCommitParams,
-        EntryParams, PublishParams, PublishTextParams, QueryParams, SearchParams,
+        EntryParams, FilePath, PublishParams, PublishTextParams, QueryParams, SearchParams,
         SensitiveTextParams, SessionParams, SettingsUpdate, ThumbnailParams,
     },
     refusals::{
@@ -268,6 +268,9 @@ impl ClipboardService {
         max_entry_bytes: u64,
     ) -> Answer<OperationResult, NotPublished> {
         validate_files(&params)?;
+        let params = tokio::task::spawn_blocking(move || resolved(params))
+            .await
+            .map_err(|_| operation_error("The paths could not be looked at"))??;
         Ok(self.backend.publish_files(params, max_entry_bytes).await?)
     }
 
@@ -530,6 +533,30 @@ fn validate_files(selection: &FileSelection) -> Result<(), Invalid> {
         return Err(Invalid { field, rule });
     }
     Ok(())
+}
+
+/// A `..` is the folder above the one that the way before it has led to, which may be a link to
+/// another place. Every program that opens the path goes that way, and an address cannot say
+/// it, so it is gone here. The file itself is not followed: a link is copied as a link.
+fn resolved(selection: FileSelection) -> Result<FileSelection, Invalid> {
+    let resolved = |path: FilePath| {
+        let way = path.reveal_secret();
+        if !way.components().any(|it| it == Component::ParentDir) {
+            return Some(path);
+        }
+        let whole = match (way.parent(), way.file_name()) {
+            (Some(folder), Some(name)) => folder.canonicalize().ok()?.join(name),
+            _ => way.canonicalize().ok()?,
+        };
+        Some(FilePath::new(whole))
+    };
+    let paths: Option<Vec<_>> = selection.paths.into_iter().map(resolved).collect();
+    let field = field_name!("paths");
+    let paths = paths.ok_or(Invalid {
+        field,
+        rule: Rule::Form,
+    })?;
+    Ok(FileSelection { paths, ..selection })
 }
 
 fn validate_sensitive(params: &SensitiveTextParams) -> Result<(), Invalid> {
