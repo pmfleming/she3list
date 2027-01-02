@@ -200,7 +200,7 @@ fn scan_budgeted(
         registry_free: None,
         caches: 0,
         sessions: 0,
-        completed_before: vec![],
+        completed_before: InOldForm::default(),
         units: Units {
             at: started,
             bound: units::bound(policy),
@@ -303,7 +303,7 @@ struct Scanner<'a> {
     caches: usize,
     sessions: usize,
     // Logs that are complete in the form of the daemon before this one.
-    completed_before: Vec<PathBuf>,
+    completed_before: InOldForm,
     units: Units<'a>,
 }
 // Cold units inside Cargo profiles, gathered while their profiles are
@@ -477,7 +477,7 @@ impl Scanner<'_> {
             completed_before,
             ..
         } = self;
-        if let Some(note) = in_the_old_form(&completed_before) {
+        if let Some(note) = completed_before.note() {
             // First, so that what is only observed does not push it out.
             let notes = &mut result.observation_notes;
             notes.insert(0, note);
@@ -871,9 +871,10 @@ impl Scanner<'_> {
         }
         let children = self.children(&path, room);
         let old = |it: &PathBuf| it.file_name().is_some_and(|it| it == COMPLETED_BEFORE);
-        let workspace = discover && walk.category == Category::Projects;
-        if workspace && children.iter().any(old) && completed_before(&path) {
-            self.completed_before.push(path);
+        // The workspace itself is not for the daemon to clean.
+        let inside = discover && walk.category == Category::Projects && path != walk.root;
+        if inside && children.iter().any(old) && completed_before(&path) {
+            self.completed_before.add(path);
         }
         let children = children.into_iter().rev();
         children
@@ -887,21 +888,36 @@ impl Scanner<'_> {
     }
 }
 
-// What the owner reads of logs that nobody cleans until their producer says in the form of now
-// that they are complete.
-fn in_the_old_form(logs: &[PathBuf]) -> Option<String> {
+// Logs that nobody cleans until their producer says in the form of now that they are complete:
+// the first of them, and how many there are besides.
+#[derive(Default)]
+struct InOldForm {
+    first: Vec<PathBuf>,
+    more: usize,
+}
+impl InOldForm {
     const NAMED: usize = 8;
-    let first = logs.iter().take(NAMED).map(|it| it.display().to_string());
-    let first = first.collect::<Vec<_>>().join(", ");
-    let more = match logs.len().saturating_sub(NAMED) {
-        0 => String::new(),
-        more => format!(" and {more} more"),
-    };
-    let note = format!(
-        "Completed logs that stay until {COMPLETED} takes the place of {COMPLETED_BEFORE}: \
-         {first}{more}"
-    );
-    (!logs.is_empty()).then_some(note)
+    fn add(&mut self, logs: PathBuf) {
+        if self.first.len() < Self::NAMED {
+            self.first.push(logs);
+        } else {
+            self.more += 1;
+        }
+    }
+    // What the owner reads of them.
+    fn note(&self) -> Option<String> {
+        let first = self.first.iter().map(|it| it.display().to_string());
+        let first = first.collect::<Vec<_>>().join(", ");
+        let more = match self.more {
+            0 => String::new(),
+            more => format!(" and {more} more"),
+        };
+        let note = format!(
+            "Completed logs that stay until {COMPLETED} takes the place of {COMPLETED_BEFORE}: \
+             {first}{more}"
+        );
+        (!self.first.is_empty()).then_some(note)
+    }
 }
 // A child still to visit. Discovery stops at a repository's own data and at
 // anything this user does not own.

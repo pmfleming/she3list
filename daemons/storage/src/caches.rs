@@ -536,7 +536,7 @@ pub(crate) fn native_locks(kind: Kind, path: &Path, home: &Path) -> Result<Vec<N
 // The producer's word for it: this file, with the number of its format and the time in
 // seconds since 1970, each on a line of its own.
 pub(crate) const COMPLETED: &str = ".storage-completed";
-// What the daemon before this one asked for. It was JSON, and nothing reads it any more.
+// What the daemon before this one asked for, which was JSON. Nothing is cleaned for it any more.
 pub(crate) const COMPLETED_BEFORE: &str = ".storage-completed.json";
 fn completion(bytes: &[u8]) -> Option<u64> {
     let text = std::str::from_utf8(bytes).ok()?.strip_prefix("1\n")?;
@@ -544,17 +544,41 @@ fn completion(bytes: &[u8]) -> Option<u64> {
     let digits = time.bytes().all(|digit| digit.is_ascii_digit());
     digits.then(|| time.parse().ok()).flatten()
 }
-pub(crate) fn completed_logs(path: &Path) -> bool {
-    let marker = shelllist_daemon_core::read_bytes_bounded(&path.join(COMPLETED), 4096);
+#[expect(
+    clippy::disallowed_methods,
+    reason = "programs that are not ours have left this file, and some still write it"
+)]
+fn completion_before(bytes: &[u8]) -> Option<u64> {
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Completion {
+        schema_version: u32,
+        completed_at: u64,
+    }
+    let read = serde_json::from_slice::<Completion>(bytes).ok()?;
+    (read.schema_version == 1).then_some(read.completed_at)
+}
+// Whether this file says so, of a time that has been.
+fn says_complete(file: &Path, completion: fn(&[u8]) -> Option<u64>) -> bool {
+    let marker = shelllist_daemon_core::read_bytes_bounded(file, 4096);
     let marker = marker.ok().flatten();
     let completed_at = marker.as_deref().and_then(completion);
-    completed_at.is_some_and(|it| (1..=now()).contains(&it)) && logs(path, &[COMPLETED]).is_some()
+    completed_at.is_some_and(|it| (1..=now()).contains(&it))
 }
-// Logs that would go if their producer said in the form of now that they are complete.
+pub(crate) fn completed_logs(path: &Path) -> bool {
+    says_complete(&path.join(COMPLETED), completion) && logs(path, &[COMPLETED]).is_some()
+}
+// Logs of which their producer has said in the form of before that they are complete, and that
+// would be so with a file of now in its place. A file of now that is there already has to be a
+// good one: then it is enough to take the old one away.
 pub(crate) fn completed_before(path: &Path) -> bool {
-    let plain = |it: fs::Metadata| it.is_file();
-    fs::symlink_metadata(path.join(COMPLETED_BEFORE)).is_ok_and(plain)
+    let (old, new) = (path.join(COMPLETED_BEFORE), path.join(COMPLETED));
+    old.is_file()
         && logs(path, &[COMPLETED, COMPLETED_BEFORE]).is_some_and(|logs| logs > 0)
+        && match new.exists() {
+            true => says_complete(&new, completion),
+            false => says_complete(&old, completion_before),
+        }
 }
 // How many logs there are in a folder that has a lock and nothing else besides these markers.
 fn logs(path: &Path, markers: &[&str]) -> Option<usize> {
