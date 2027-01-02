@@ -1,6 +1,10 @@
-use std::path::{Path, PathBuf};
+use std::{
+    path::{Path, PathBuf},
+    time::Instant,
+};
 
 use anyhow::{Context, Result, ensure};
+use shelllist_daemon_core::watch::WatchBackoff;
 use shelllist_update_status::{FILE_NAME, MAX_BYTES, Readiness};
 
 use crate::{
@@ -90,6 +94,7 @@ async fn monitor_path(
     let mut watch = watch::Watch::new();
     let mut manual_watch = watch::Watch::new_rebuilds();
     let mut pending = PendingMonitor::default();
+    let mut again = WatchBackoff::new(Instant::now());
     loop {
         watch.refresh(&directory);
         if let Some(path) = &manual_directory {
@@ -100,6 +105,7 @@ async fn monitor_path(
             snapshot::invalidate(&directory, manual_directory.as_deref());
         }
         let mut active = refresh_path(&store, directory.clone()).await;
+        let mut undelivered = false;
         if let Some(history) = &mut history {
             match history
                 .refresh(&store, directory.clone(), manual_directory.clone())
@@ -110,11 +116,21 @@ async fn monitor_path(
                     tracing::warn!(error = %format_args!("{error:#}"), "Update history refresh unavailable")
                 }
             }
-            pending
-                .refresh(&directory, history.publisher.as_mut(), tray.as_ref())
-                .await;
+            let publisher = history.publisher.as_mut();
+            let announced = pending.refresh(&directory, publisher, tray.as_ref());
+            undelivered = !announced.await || history.is_undelivered();
         }
-        tokio::select! { _ = watch.wait(active) => {}, _ = manual_watch.wait(active), if manual_directory.is_some() => {} }
+        // Nothing in the folder changes when whoever shows the notices comes back.
+        if undelivered {
+            again.failed(Instant::now());
+        } else {
+            again = WatchBackoff::new(Instant::now());
+        }
+        tokio::select! {
+            _ = watch.wait(active) => {},
+            _ = manual_watch.wait(active), if manual_directory.is_some() => {},
+            _ = tokio::time::sleep_until(again.deadline().into()), if undelivered => {},
+        }
     }
 }
 
@@ -125,12 +141,13 @@ struct PendingMonitor {
     announced: Option<String>,
 }
 impl PendingMonitor {
+    /// Gives whether nothing waits to be announced.
     async fn refresh(
         &mut self,
         directory: &Path,
         publisher: Option<&mut desktop::Publisher>,
         tray: Option<&tray::Guard>,
-    ) {
+    ) -> bool {
         let set = match pending::read(directory) {
             Ok(set) => set,
             Err(error) => {
@@ -150,15 +167,19 @@ impl PendingMonitor {
             self.shown = Some(summary);
         }
         let (Some(set), Some(publisher)) = (set, publisher) else {
-            return;
+            return true;
         };
         if self.announced.as_ref() == Some(&set.id) {
-            return;
+            return true;
         }
         match publisher.announce(&set).await {
-            Ok(()) => self.announced = Some(set.id),
+            Ok(()) => {
+                self.announced = Some(set.id);
+                true
+            }
             Err(error) => {
-                tracing::warn!(error = %format_args!("{error:#}"), "Pending update notification unavailable")
+                tracing::warn!(error = %format_args!("{error:#}"), "Pending update notification unavailable");
+                false
             }
         }
     }
@@ -170,6 +191,11 @@ struct HistoryMonitor {
     publisher: Option<desktop::Publisher>,
 }
 impl HistoryMonitor {
+    /// Whether what was read last has an outcome of which the person was not told.
+    fn is_undelivered(&self) -> bool {
+        self.publisher.is_some() && self.delivered_revision != self.last_revision
+    }
+
     async fn refresh(
         &mut self,
         store: &StateStore,

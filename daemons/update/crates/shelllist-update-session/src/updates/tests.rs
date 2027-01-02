@@ -189,3 +189,53 @@ async fn monitor_follows_creation_replacement_removal_and_later_writes() {
     task.abort();
     assert!(task.await.unwrap_err().is_cancelled());
 }
+
+/// `notification-daemon` is not there yet when this daemon starts. Nothing changes in the folder
+/// afterwards, so only the monitor itself can try again.
+#[test]
+fn a_notice_that_did_not_arrive_is_sent_again_within_seconds() {
+    let root = tempdir().unwrap();
+    crate::test_bus::run_child(
+        "updates::tests::undelivered_notice_child",
+        &[
+            ("UPDATES_RETRY_CHILD", root.path().as_ref()),
+            ("XDG_STATE_HOME", root.path().join("state").as_ref()),
+            ("BAR_DAEMON_UPDATE_DESKTOP", "1".as_ref()),
+        ],
+    );
+}
+
+#[tokio::test]
+async fn undelivered_notice_child() {
+    let Some(root) = std::env::var_os("UPDATES_RETRY_CHILD") else {
+        return;
+    };
+    let directory = Path::new(&root).join("updates");
+    fs::create_dir_all(&directory).unwrap();
+    let set = super::pending::tests::set(&[("NixOS", 112)]);
+    fs::write(directory.join("pending.json"), set.encode().unwrap()).unwrap();
+    let (tries, mut tried) = tokio::sync::mpsc::unbounded_channel();
+    let count = std::sync::atomic::AtomicUsize::new(0);
+    let service = crate::notification::NotificationService::new(true, move |notice| {
+        let arrives = count.fetch_add(1, std::sync::atomic::Ordering::SeqCst) >= 2;
+        tries.send((notice.key, arrives)).unwrap();
+        Box::pin(async move {
+            anyhow::ensure!(arrives, "nobody is there");
+            Ok(())
+        })
+    });
+    let task = tokio::spawn(monitor_path(
+        StateStore::default(),
+        directory,
+        Some(service),
+    ));
+    let key = format!("updates:pending:{}", set.id);
+    for arrives in [false, false, true] {
+        let next = timeout(Duration::from_secs(20), tried.recv()).await;
+        let next = next.expect("it was not sent again").unwrap();
+        assert_eq!(next, (key.clone(), arrives));
+    }
+    // What has arrived is not sent again.
+    assert!(timeout(Duration::from_secs(5), tried.recv()).await.is_err());
+    task.abort();
+}

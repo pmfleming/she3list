@@ -72,7 +72,11 @@ in
       description = "Update history, observations and desktop delivery";
       wantedBy = [ "graphical-session.target" ];
       partOf = [ "graphical-session.target" ];
-      after = [ "graphical-session-pre.target" ];
+      # Whoever shows the notices of this daemon is there first, and goes away after it.
+      after = [
+        "graphical-session-pre.target"
+        "notification-daemon.service"
+      ];
       path = [ pkgs.systemd ];
       # The unit never gives up, and waits longer each time: 2, 4, 8, 15, then 30 seconds.
       unitConfig.StartLimitIntervalSec = 0;

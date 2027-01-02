@@ -81,6 +81,10 @@ The worker's jobs end by themselves and are not started again. The session servi
 `update-daemon.service` is: after an error it is started again for as long as it takes, with
 waits that grow from 2 to 30 seconds ([how](../README.md#when-a-daemon-ends-with-an-error)).
 
+It gives its notices to `notification-daemon` and starts after it. A notice that did not
+arrive is given again after 1, 2, 4 … and then every 30 seconds, until it arrives. What was
+told is written down only after it arrived, and its key keeps it from being shown twice.
+
 ## Safety and compatibility
 
 ### System sources and approval
