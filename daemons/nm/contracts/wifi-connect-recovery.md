@@ -15,9 +15,13 @@ cross-stream ordering clock. A new connection/owner must forget the old cursor.
   A connect that runs always has `last`, and `last` and `outcome` carry the same
   revision. An `outcome` is `Connected`, `Failed`, `Cancelled` or `Lost`, never progress.
   `Lost` is a connect whose NetworkManager went away or began anew: nobody cancelled it, and
-  what became of it is not known. Who ends a connect first gives it its end.
+  what became of it is not known. A cancellation, the time limit and the loss of
+  NetworkManager each ask a connect to end, and the first of them that the daemon notices
+  gives it its end.
 - Cancellation-requested/timed-out flags are control observations, not completion
-  evidence or new lifecycle events. Cancellation intent is monotone. A read
+  evidence or new lifecycle events. The first says that a cancellation or the time limit
+  was first, the second that it was the time limit; a lost NetworkManager sets neither.
+  Cancellation intent is monotone. A read
   captured before Cancel cannot revoke it. Accepted task/admission lifetime still
   belongs to the worker until acknowledgement/unwind.
 - Outcomes are owner-filtered, limited to 256 terminal records retained for five

@@ -28,7 +28,7 @@ use shelllist_daemon_core::socket::{
     Outgoing, Refused, Unknown,
 };
 
-use super::{Line, running_daemon};
+use super::{LOST, Line, running_daemon};
 use crate::Config;
 use crate::cli::Cli;
 use crate::test_support::workflows::{ACTIVE, FakeNm, Outcome, PROFILE, isolated_on_bus};
@@ -461,6 +461,7 @@ fn the_end_of_a_connect_that_was_not_heard_is_asked_for_once() -> Result<()> {
                 finished(ConnectStep::Cancelled { timed_out: false }),
                 Some(Problem::Cancelled.why()),
             ),
+            (finished(ConnectStep::Lost), Some(LOST.to_owned())),
             // None of these is an end.
             (finished(ConnectStep::Accepted), not_known()),
             (running(None), not_known()),
