@@ -119,6 +119,8 @@ pub(super) async fn begin(backend: &BluezBackend) -> Result<Watches> {
     for name in backend.session.adapter_names().await? {
         watches.adapter(backend, &name).await?;
     }
+    // Nobody has watched until now.
+    backend.device_gone.notify_one();
     Ok(watches)
 }
 
@@ -327,6 +329,7 @@ async fn reconcile_device(
         watches.remove(&key);
     }
     if follow_up.forget_history {
+        backend.device_gone.notify_one();
         backend
             .disconnects
             .lock()

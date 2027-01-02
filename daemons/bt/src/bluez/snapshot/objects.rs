@@ -3,7 +3,7 @@
 //! The reply is a single consistent view, so a device that disappears while a
 //! snapshot is assembled can no longer fail the whole snapshot. Values keep the
 //! normalization the former per-property `bluer` getters applied.
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use anyhow::{Context, Result, anyhow};
 use bluer::{Address, AddressType, Modalias, Uuid};
@@ -138,6 +138,30 @@ pub(in crate::bluez) fn device_connection(
         .get(DEVICE_INTERFACE)?;
     let connected = Properties(properties).optional::<bool>("Connected");
     Some(connected.ok().flatten().unwrap_or(false))
+}
+
+/// For the address of each adapter, the devices that BlueZ has there.
+pub(in crate::bluez) fn all_devices(
+    objects: &ManagedObjects,
+) -> Result<HashMap<String, HashSet<Address>>> {
+    let (mut names, mut all) = (HashMap::new(), HashMap::new());
+    for (path, interfaces) in objects {
+        if let (Some(name), Some(values)) = (adapter_name(path), interfaces.get(ADAPTER_INTERFACE))
+        {
+            let address: String = Properties(values).required("Address")?;
+            names.insert(name, address.clone());
+            all.insert(address, HashSet::new());
+        }
+    }
+    for (path, interfaces) in objects {
+        if let Some((name, device)) = device_path(path)
+            && interfaces.contains_key(DEVICE_INTERFACE)
+            && let Some(devices) = names.get(name).and_then(|it| all.get_mut(it))
+        {
+            devices.insert(device);
+        }
+    }
+    Ok(all)
 }
 
 fn adapter_name(path: &str) -> Option<&str> {

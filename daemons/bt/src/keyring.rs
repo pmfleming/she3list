@@ -392,7 +392,7 @@ impl Keyring {
             tokio::select! {
                 () = tokio::time::sleep_until(next) => {}
                 // There may be less time left than until the next look.
-                () = self.is_open() => {}
+                () = self.becomes(true) => {}
             }
         }
     }
@@ -461,7 +461,7 @@ impl Keyring {
                 biased;
                 () = stopping.begun() => End::Stops,
                 ended = session.shows(&prompt) => ended.map_or_else(End::Failed, |()| End::Closed),
-                () = self.is_open() => End::NotNeeded,
+                () = self.becomes(true) => End::NotNeeded,
                 () = tokio::time::sleep(self.window_limit) => End::Late,
             };
             if !matches!(ended, End::Closed) {
@@ -496,10 +496,10 @@ impl Keyring {
         Err(Refused::Said(why))
     }
 
-    /// Returns when it is open, as the daemon learns it by itself.
-    async fn is_open(&self) {
+    /// Returns when it is open, or is not, as the daemon learns it by itself.
+    pub(crate) async fn becomes(&self, open: bool) {
         let mut changes = self.changes.subscribe();
-        while self.seen() != Seen::Open {
+        while (self.seen() == Seen::Open) != open {
             if let Err(broadcast::error::RecvError::Closed) = changes.recv().await {
                 return std::future::pending().await;
             }

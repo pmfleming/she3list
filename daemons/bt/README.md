@@ -100,6 +100,14 @@ not in the database. In memory there is a copy for as long as the keyring is ope
   the device. If the key cannot be deleted, that is refused as `KeyringLocked`, `KeyringAway` or
   `KeyLocked`. Nothing is changed then and nothing is remembered for later: the person opens the
   keyring (`OpenKeyring`) and tries again.
+* **Also when somebody else removes the device,** with another program or while this daemon does
+  not run. A device that has a key, and that BlueZ does not have although it has its adapter, was
+  removed, and its key is deleted: at once if the keyring is open, and otherwise when it is open
+  again. Nothing is remembered for that but the notes below. The daemon looks when a device goes,
+  when it begins to watch BlueZ, and when the keyring opens (`src/bluez/gone.rs`). An adapter
+  that is pulled out takes no key along. What else the daemon has of such a device goes with
+  `Remove`, which BlueZ is not asked for then; it is refused in the same way while the key cannot
+  be deleted.
 * **Only a device that is known to have no key can go without the keyring.** In
   `device-identities.json` the daemon notes beside the opaque key of a device *that* it has an
   account key, or that it has none, and never the key itself. That it has none is known when the

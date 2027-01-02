@@ -35,6 +35,7 @@ use crate::{
 };
 
 mod disconnect;
+mod gone;
 mod link_signal;
 mod monitor;
 mod observations;
@@ -109,6 +110,8 @@ pub struct BluezBackend {
     management: Arc<ManagementStore>,
     keyring: Arc<Keyring>,
     pairings: pairings::Pairings,
+    /// Somebody may have had BlueZ remove a device.
+    device_gone: tokio::sync::Notify,
     /// Held by every snapshot, from its question to BlueZ to what it remembers. Whoever removes
     /// a device waits for them: one from before would remember the device again.
     snapshots: tokio::sync::RwLock<()>,
@@ -199,6 +202,7 @@ impl BluezBackend {
             management,
             keyring,
             pairings: pairings::Pairings::default(),
+            device_gone: Default::default(),
             snapshots: tokio::sync::RwLock::default(),
             radio_switch: config.radio_switch.clone(),
             tasks: crate::task::TaskGroup::default(),
@@ -318,6 +322,21 @@ impl BluezBackend {
         let snapshot = self.snapshot().await?;
         self.management.remember_snapshot(since, &snapshot);
         Ok(snapshot)
+    }
+
+    /// Of a device that was removed. Gives the state after that.
+    async fn nothing_is_left_of(&self, device_key: &str) -> Result<Snapshot> {
+        {
+            let _nobody_asks = self.snapshots.write().await;
+            self.device_cache.lock().await.remove(device_key);
+            self.management.forget_device_policy(device_key);
+            self.identities.forget_device(device_key);
+            // That the device is gone is true also if the disk does not take it.
+            if let Err(error) = self.identities.flush().await {
+                tracing::warn!(error = %format!("{error:#}"), "a device is removed, and still known on the disk");
+            }
+        }
+        self.remembered_snapshot().await
     }
 
     /// After a refusal, because what was expected did not come. If BlueZ does not say, it is
@@ -513,6 +532,10 @@ impl BluezBackend {
         let backend = Arc::clone(self);
         self.tasks.spawn("bluez-link-rssi", async move {
             link_signal::run(&backend).await;
+        });
+        let backend = Arc::clone(self);
+        self.tasks.spawn("bluez-gone-devices", async move {
+            gone::run(&backend).await;
         });
         let backend = Arc::clone(self);
         self.tasks.spawn("bluez-monitor", async move {
@@ -799,6 +822,13 @@ impl BluetoothBackend for BluezBackend {
         let gate = crate::task::device_gate(device_key);
         let _exclusive = gate.lock().await;
         self.pairings.settled(device_key).await;
+        if matches!(operation, DeviceOperation::Remove)
+            && gone::devices(self).await?.contains(device_key)
+        {
+            // Somebody else has removed it. What the daemon has of it goes in the same way.
+            self.keyring.forget(device_key).await?;
+            return Ok(after(self.nothing_is_left_of(device_key).await));
+        }
         let (adapter, device) = self.find_device(device_key).await?;
         let policy = self.management.device_policy(device_key);
         // Sony noise control is a separate vendor channel, not a Fast Pair control.
@@ -844,14 +874,7 @@ impl BluetoothBackend for BluezBackend {
             let _ = self.changes.send(());
         }
         if matches!(operation, DeviceOperation::Remove) {
-            let _nobody_asks = self.snapshots.write().await;
-            self.device_cache.lock().await.remove(device_key);
-            self.management.forget_device_policy(device_key);
-            self.identities.forget_device(device_key);
-            // That the device is gone is true also if the disk does not take it.
-            if let Err(error) = self.identities.flush().await {
-                tracing::warn!(error = %format!("{error:#}"), "a device is removed, and still known on the disk");
-            }
+            return Ok(after(self.nothing_is_left_of(device_key).await));
         }
         Ok(after(self.remembered_snapshot().await))
     }
