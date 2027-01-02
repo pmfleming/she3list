@@ -419,9 +419,10 @@ async fn starting_empty_forgets_the_preferences_and_keeps_the_old_file() {
 #[tokio::test]
 async fn trying_again_replaces_nothing_and_takes_a_database_that_was_put_back() {
     let directory = used(true).await;
-    // The last writes may still be in the file beside the database.
+    // The last writes may still be in the file beside the database. That goes first: the store
+    // looks as soon as the database is another one.
     let beside = directory.path().join("she3list.app.db-wal");
-    let sound = [database(directory.path()), beside]
+    let sound = [beside, database(directory.path())]
         .map(|file| (std::fs::read(&file).unwrap_or_default(), file));
     break_file(directory.path(), Problem::Damaged);
     let daemon = Daemon::start_on(directory, Faults::default()).await;
@@ -431,12 +432,17 @@ async fn trying_again_replaces_nothing_and_takes_a_database_that_was_put_back() 
     let still = daemon.until(State::Broken).await.question.unwrap();
     let file = std::fs::read(database(daemon.directory.path())).unwrap();
     assert!(file.starts_with(b"not a database"), "nothing was replaced");
-    // The person puts a copy of their own back and says so.
+    // The person puts a copy of their own back and says so. Each file is whole when it gets its
+    // name, so nobody can see half of one.
     for (data, file) in sound {
-        std::fs::write(file, data).unwrap();
+        let draft = daemon.directory.path().join("draft");
+        std::fs::write(&draft, data).unwrap();
+        std::fs::rename(draft, file).unwrap();
     }
     let reply = daemon.choose(still.id, Choice::TryAgain).await;
-    assert!(reply.is_ok(), "{reply:?}");
+    // The store may have seen that before it heard of it.
+    let seen = reply == Err(Refused::Said(NotChosen::NotBroken));
+    assert!(reply.is_ok() || seen, "{reply:?}");
     daemon.until(State::Ready).await;
     daemon.until_category("browser").await;
     assert_eq!(daemon.points().await, Ok(1));
@@ -492,7 +498,12 @@ async fn a_second_service_is_told_who_owns_the_file_and_takes_it_over() {
     let second = Daemon::start_on(Arc::clone(&first.directory), Faults::default()).await;
     let told = within(async {
         let mut changes = second.service.subscribe_persistence();
-        let owned = |now: &Persistence| now.detail.contains(&std::process::id().to_string());
+        // The history is in a file of its own, which another store opens.
+        let owner = std::process::id().to_string();
+        let owned = |now: &Persistence| {
+            let history = now.parts.first();
+            now.detail.contains(&owner) && history.is_some_and(|it| it.detail.contains(&owner))
+        };
         changes.wait_for(owned).await.unwrap().clone()
     })
     .await;
@@ -1155,11 +1166,11 @@ async fn with_its_log_away() -> Arc<TempDir> {
     daemon.record_ago(5).await;
     assert_eq!(daemon.points().await, Ok(2), "and it is stored now");
     let directory = daemon.directory.path().to_owned();
-    let killed = ["db", "engine", "db-wal"].map(|end| {
+    let killed = ["db", "engine", "written", "db-wal"].map(|end| {
         let file = directory.join(format!("she3list.apphistory.{end}"));
         (std::fs::read(&file).unwrap(), file)
     });
-    assert!(!killed[2].0.is_empty(), "nothing would be missing");
+    assert!(!killed[3].0.is_empty(), "nothing would be missing");
     let directory = daemon.stop().await;
     for (contents, file) in killed {
         // The same files, as they were before the end put the log into them.
