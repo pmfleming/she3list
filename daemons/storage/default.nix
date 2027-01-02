@@ -15,8 +15,14 @@
       "daemons/storage"
       "api/storage"
     ];
+    # The second one has what only the check in a virtual machine needs.
+    outputs = [
+      "out"
+      "testSupport"
+    ];
     files = pkgs.lib.fileset.unions [
       ./Cargo.toml
+      ./examples
       ./src
       ./tests
       ../../api/storage
@@ -26,11 +32,16 @@
       pkgs.dbus
       pkgs.git
     ];
+    postInstall = ''
+      client=$(find target -type f -path '*/release/examples/clean' -print -quit)
+      install -D "$client" "$testSupport/bin/storage-clean"
+    '';
     postFixup = ''
       wrapProgram $out/bin/storage-daemon --prefix PATH : ${pkgs.lib.makeBinPath [ pkgs.git ]}
     '';
     meta = {
       mainProgram = "storage-daemon";
+      outputsToInstall = [ "out" ];
       platforms = [ system ];
     };
   };

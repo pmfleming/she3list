@@ -1,9 +1,13 @@
-# What the daemon takes for the end of a session, said by the real systemd: it cleans when the
-# person logs out or the machine is turned off, and not when somebody stops or restarts it.
+# The daemon in its real unit: what it removes when a person asks for it, and what it takes for
+# the end of a session, said by the real systemd. It cleans when the person logs out or the
+# machine is turned off, and not when somebody stops, restarts or kills it.
 { self, pkgs }:
+let
+  package = self.packages.${pkgs.stdenv.hostPlatform.system}.default;
+in
 pkgs.testers.runNixOSTest {
   name = "storage-session-end";
-  globalTimeout = 300;
+  globalTimeout = 420;
   nodes.machine = {
     imports = [ self.nixosModules.default ];
     users.users.owner = {
@@ -14,7 +18,7 @@ pkgs.testers.runNixOSTest {
     services.getty.autologinUser = "owner";
     services.storage-daemon = {
       enable = true;
-      package = self.packages.${pkgs.stdenv.hostPlatform.system}.default;
+      inherit package;
       user = "owner";
       workspaceRoots = [ "/home/owner/Projects" ];
     };
@@ -30,6 +34,8 @@ pkgs.testers.runNixOSTest {
   };
   testScript = ''
     import json, shlex
+
+    client = "${package.testSupport}/bin/storage-clean"
 
     state = "/home/owner/.local/state/she3list-storage"
     as_owner = "systemctl --user --machine=owner@ "
@@ -48,14 +54,51 @@ pkgs.testers.runNixOSTest {
     def stopped():
         machine.wait_until_fails("pgrep -x .storage-daemon", timeout=60)
 
-    def cleaned(before):
-        now = runs()
-        assert now and now[0][1] == "Shutdown" and now != before, f"{before} {now}"
+    def owner(command):
+        return machine.succeed(f"su owner -c {shlex.quote('XDG_RUNTIME_DIR=/run/user/1000 ' + command)}")
+
+    # A project with a cache that nobody has used for 40 days, as this machine counts them.
+    def cold_cache(name):
+        project = f"/home/owner/Projects/{name}"
+        owner(f"true; mkdir -p {project}/node_modules/pkg/lib {project}/node_modules/other")
+        for file in ["package.json", "package-lock.json"]:
+            owner(f"true; echo '{{}}' > {project}/{file}")
+        for file in ["pkg/a.js", "pkg/lib/b.js", "other/c.js"]:
+            owner(f"true; echo text > {project}/node_modules/{file}")
+        machine.succeed("date --set='+40 days'")
+        return project + "/node_modules"
+
+    def files(cache):
+        return int(machine.succeed(f"find {cache} -type f | wc -l"))
+
+    # Nothing that it should have done went wrong, and nothing of it is left on its way.
+    def no_error():
+        log = machine.succeed("journalctl --no-pager _UID=1000 | grep storage-daemon || true")
+        assert "ERROR" not in log and "not implemented" not in log, log
+        assert machine.succeed(f"ls {state}/removals") == ""
+
+    def cleaned(before, cache):
+        now = kept("history")
+        last = now[0]
+        assert last["trigger"] == "Shutdown" and last["id"] not in str(before), f"{before} {now}"
+        assert last["error"] is None and last["details"] == [], f"{last}"
+        assert (last["removed"], last["skipped"], files(cache)) == (3, 0, 0), f"{last}"
+        no_error()
         return now
 
-    # Something is known, and a person has switched the last cleanup on.
+    # A person asks for a cleanup, and all of it happens in the limits of the unit.
     started()
-    machine.succeed("su owner -c 'XDG_RUNTIME_DIR=/run/user/1000 storage-daemon scan'")
+    cache = cold_cache("by-hand")
+    print(owner(client))
+    run = kept("history")[0]
+    assert (run["trigger"], run["error"], run["details"]) == ("Manual", None, []), f"{run}"
+    assert (run["removed"], run["skipped"], files(cache)) == (3, 0, 0), f"{run}"
+    no_error()
+    by_hand_only = runs()
+
+    # Something is known, and a person has switched the last cleanup on.
+    cache = cold_cache("end-of-the-desktop")
+    owner("storage-daemon scan")
     machine.succeed(as_owner + "stop storage-daemon.service")
     policy = kept("snapshot")["policy"] | {"shutdown_enabled": True}
     armed = {"format": 3, "is": {"generation": 1, "policy": policy}}
@@ -64,34 +107,42 @@ pkgs.testers.runNixOSTest {
     machine.succeed(f"printf %s {shlex.quote(armed)} > {state}/policy.json")
     machine.succeed(f"chmod 600 {state}/policy.json; chown owner {state}/policy.json")
 
-    for by_hand in ["stop", "restart", "kill --signal=TERM"]:
+    for by_hand in ["stop", "restart", "kill --signal=TERM", "kill --signal=KILL"]:
         machine.succeed(as_owner + "start storage-daemon.service")
         started()
         machine.succeed(as_owner + by_hand + " storage-daemon.service")
-        if by_hand == "restart":
+        if by_hand == "restart" or "KILL" in by_hand:
+            # After a kill the unit brings it back.
+            machine.sleep(3)
             started()
             machine.succeed(as_owner + "stop storage-daemon.service")
         stopped()
-        assert runs() == [], f"{by_hand}: {runs()}"
+        assert runs() == by_hand_only, f"{by_hand}: {runs()}"
+        assert files(cache) == 3, by_hand
         assert not kept("policy") is None and kept("policy")["policy"] == policy
+        no_error()
 
     # The compositor goes, the person's whole systemd goes, the machine is turned off.
     machine.succeed(as_owner + "start storage-daemon.service")
     started()
     machine.succeed(as_owner + "stop desktop.target")
     stopped()
-    last = cleaned([])
+    last = cleaned([], cache)
     machine.succeed(as_owner + "start desktop.target")
     started()
+    cache = cold_cache("end-of-the-person")
+    owner("storage-daemon scan")
     machine.succeed("systemctl stop user@1000.service")
     stopped()
-    last = cleaned(last)
+    last = cleaned(last, cache)
     machine.shutdown()
     machine.start()
     started()
+    cache = cold_cache("end-of-the-machine")
+    owner("storage-daemon scan")
     machine.shutdown()
     machine.start()
     machine.wait_for_unit("multi-user.target")
-    cleaned(last)
+    cleaned(last, cache)
   '';
 }
