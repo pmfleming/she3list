@@ -90,8 +90,9 @@ then deleted. What is not the same goes back. A name there says how far it has c
 | Name | What it is | After a crash |
 |---|---|---|
 | `<run>-<n>.held` | moved, not compared yet | goes back to its place at the next start |
-| `<run>-<n>.gone` | compared, and nobody's any more | deleted by the next cleanup that may run |
-| `<run>-<n>.from` | a link to the place that it had | goes with the other |
+| `<run>-<n>.gone` | compared, and in no cache any more | deleted by the next cleanup that could have taken it itself |
+| `<run>-<n>.of`, `.in`, `.from` | links that say what it is and whose, in which cache it was, and where | go with the other |
+| `<run>-<n>.upto` | a link to the folder in it where its deletion was stopped | goes with the other |
 | `at-…` | a link to a folder like this one on another mount, beside the cache | goes when that is empty |
 
 It is in the state folder and not in the cache: no tool meets half a cache or a folder that it does
@@ -100,6 +101,45 @@ on another mount, where no rename leads to, gets a folder beside it, and that go
 
 What a stopped removal has left in its place is an ordinary folder. Nothing remembers it, and the
 next inventory measures it like any other.
+
+What it had taken out is still of its owner, and `leftovers` of the state says what it waits for:
+
+| It waits for | How a person gets rid of it |
+|---|---|
+| `Cleanup` | any cleanup that reaches its owner; nothing else has to be done |
+| `Request` | a cleanup that names its `owner`, the agent session; no other one touches it |
+| `Unpinning` | take the pin away, then as above |
+| `Place` | look at it where it is (`at`), and move it back or delete it there; the daemon never does |
+| `Disk` | mount the disk where it was; if that never comes back, delete its `at-…` link in `removals` |
+
+A later cleanup has no measurements of it, only the time when it was taken out. What has a ctime
+before that is what was compared. Anything else goes back, because every write, new name or move
+changes the ctime and nobody can set it. Our own deletions change it too: of the folders that
+they are in, which is what `.upto` is for, and of the other names of a file. Those are not written
+down, so when a removal stops between two names of one file, the other one goes back.
+
+Nothing is removed without `openat2`, `renameat2` and the mount id of `statx`. A unit that filters
+system calls can take them away (`RestrictSUIDSGID` does). The daemon looks at its start, and
+`cannot_clean` of the state says so.
+
+### What is not promised
+
+- A single file that is moved by itself, and that somebody writes at the same size and gives its
+  old time between the last look at it and the move, goes as if nothing had happened.
+- What a program writes through a shared mapping into a file that is already taken out can go with
+  it. Only for an agent session is the memory of the processes looked at, as their open files are.
+- A process that hangs in the kernel because a disk does not answer ends when the kernel lets go of
+  it, whatever the time limit of the daemon is.
+- On a disk that is full at the very first start the daemon does not start: it cannot write down
+  whose folder the state is.
+- On a disk without room for three links nothing is removed, because nobody could say afterwards
+  what it was.
+- What somebody puts into something that waits here, while the clock is set back to before it was
+  taken out, looks as old as the rest and goes with it.
+- When even the mark that a policy is in doubt cannot be written (the disk can only be read, or has
+  no inode left), while a policy that switches something on is being switched off, only this session
+  is switched off. `policy.json` still says what it said, and the next daemon follows it. The person
+  is told that the policy was not saved.
 
 ## The state
 
@@ -131,5 +171,6 @@ that is going on; what it mounts is in a mount namespace of its own, and where t
 allowed, as in the sandbox of Nix, it says so and leaves that part out. `tests/session.rs` runs
 the real daemon over its socket, with a made-up systemd on a bus of its own (`dbus-daemon`).
 `nix/module-check.nix` holds the units to what is said here. `nix/session-end-check.nix` boots a
-virtual machine, and shows with the real systemd what is the end of a session and what is not:
-`nix build .#checks.x86_64-linux.storage-sessionEnd`.
+virtual machine with the real unit: a person's cleanup of a cold cache goes through whole and
+without an error, and the real systemd says what is the end of a session and what is not. The
+client in it is `examples/clean.rs`: `nix build .#checks.x86_64-linux.storage-sessionEnd`.

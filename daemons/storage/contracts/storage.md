@@ -16,7 +16,7 @@ that the daemon is busy.
 
 | Method | Takes | Effect |
 | --- | --- | --- |
-| storage.state | nothing | What goes on, the last error, policy, live free space, which inventory and history there are, what the end of the session would take, whether the daemon has switched unattended cleanup off and why, what cleanups have taken out and not deleted to the end, advisories |
+| storage.state | nothing | What goes on, the last error, policy, live free space, which inventory and history there are, what the end of the session would take, whether the daemon has switched unattended cleanup off and why, why nothing can be removed here if that is so, what cleanups have taken out and not deleted to the end, advisories |
 | storage.inventory | nothing | The inventory measured last, or none |
 | storage.history | nothing | The last 50 cleanups, the newest first |
 | storage.scan | nothing | Accept a bounded background inventory |
@@ -36,7 +36,7 @@ the one and the `id` of the newest entry of the other. Another one means: ask ag
 | Parameter | Meaning |
 | --- | --- |
 | `revision` | The `revision` of the inventory that was reviewed |
-| `owners` | Candidate `project` values. Only these owners' selected candidates, and their agent sessions (see below), are removed. What an earlier cleanup has already taken out is deleted too, whoever it was of. `None` means every owner except agent sessions |
+| `owners` | Candidate `project` values. Only these owners' selected candidates, and their agent sessions (see below), are removed, and only what earlier cleanups have left of theirs is finished; what is left of every other owner's is kept exactly as it was. An owner of whom only such a leftover is there can be named too. `None` means every owner except agent sessions |
 
 The request is checked before it is accepted, against the saved preview and policy and not
 against what the panel or the daemon has last seen of them. A preview is saved with the whole
@@ -46,7 +46,8 @@ another one in between. Refusals: `PreviewChanged` (the
 revision is not that of the saved inventory, there is none any more, or it was planned under
 another policy; the state then names the one that there is), `owners` breaks the rule `Empty` (an empty list)
 or `Length` (more than 8,192), `UnknownOwner` with its path (no candidate in that
-inventory has this `project`), and `Running`.
+inventory has this `project`, and no leftover has this `owner`), `CannotClean` (see below) and
+`Running`.
 
 One operation runs at a time. `storage.scan`, `storage.clean` and `storage.setPolicy` are
 refused with `Running` while one does, whoever began it. Closing the panel does not abandon
@@ -102,6 +103,12 @@ before it arms anything.
 The hour without work of the schedule is as careful: before the daemon begins anything by
 itself it writes down that it does, and begins nothing when it cannot. A daemon that finds that
 at its start, or cannot read since when it was to be quiet, waits an hour.
+
+A removal needs `openat2`, `renameat2` and the mount id of `statx`. There is no other way that
+would keep it beneath its folder, so the daemon looks at its start whether the system does them.
+When it does not, nothing is removed by any trigger: the journal says so once,
+`cannot_clean` of the state says why, `storage.clean` is refused with `CannotClean`, and
+measuring goes on as ever.
 
 Every cleanup has one trigger, recorded as its history row's `trigger`: `Manual`,
 `Shutdown`, `Pressure` or `Housekeeping`. Manual cleanup removes only what is
@@ -254,13 +261,17 @@ soon as it is empty. Only there, where nobody reaches it by the path they know, 
 with what was measured: every entry with its identity, length and times, nothing besides them,
 all on one mount, and the folder it came from still the measured one in its measured place. If
 anything differs, all of it goes back to where it was and the candidate is skipped. Only what
-is the same is deleted, entry by entry, relative to open directory handles, with no symlink
-followed and no mount crossed; an entry that somebody still changes there, through a file that
-they had open, stays, and what is left goes back. When something else is in the old place by
-then, both stay: `leftovers` of the state names it, as `kept`, and where it is. So new or
-changed files remain, what is moved out of a cache while it is being removed stays, wherever it
-is then, and so does what is put in its place. What is mounted inside a cache, also from the
-same file system, is never part of it. Directory and lock inodes survive when required:
+is the same is deleted, entry by entry, each looked at once more, directories too, relative to
+open directory handles, with no symlink followed and no mount crossed; an entry that somebody
+still changes there, or puts there, through a file or folder that they had open, stays, and
+what is left goes back, also when the cleanup is stopped in that moment. When something else is
+in the old place by then, both stay: `leftovers` of the state names it, waiting for its
+`Place`, and where it is. So new or changed files remain, what is moved out of a cache while it
+is being removed stays, wherever it is then, and so does what is put in its place. What is
+mounted inside a cache, a folder or a single file, also from the same file system, is never
+part of it: nothing of such a cache is taken. Before anything is moved, what it is, whose, and
+where it was is written down beside it; when there is no room for that, it is not moved.
+Directory and lock inodes survive when required:
 Cargo build outputs keep only the lock files at their root (Cargo's three, or
 rustdoc's `.lock` at a doc root) and lock manifests such as `Cargo.lock`; rustc's
 `incremental/*/s-*.lock` session locks are removed with their sessions. Other
@@ -286,12 +297,29 @@ already emptied, and rustdoc's `doc/.lock`. A lock set alone is never a candidat
 No removal is resumed. What a stopped one has left in its place is an ordinary folder, which
 the next inventory measures afresh and the policy judges afresh, by its own last use. What it
 had already taken out and compared is in no cache any more: it is deleted at the beginning of
-the next cleanup that the policy permits or a person asks for, before anything else, and until
-then it is in `leftovers` of the state. What somebody has still written into it since it was
-taken out, through a file or folder that they had open, goes back instead. What was moved and
+the next cleanup that could have taken it out itself, before anything else, and until
+then it is in `leftovers` of the state, with its kind, its owner, where it was, and what it
+waits for:
+
+- `Cleanup`: the next cleanup of everybody or of this owner, which the policy permits or a
+  person asks for;
+- `Request`: it is of an agent session, and waits for a person who names its `owner`;
+- `Unpinning`: the place where it was is pinned, or something in it or around it is, and no
+  cleanup touches it until the pin is gone;
+- `Place`: it is not what was measured, or nobody had compared it yet, and its old place is
+  taken or not known. The daemon never deletes it. It goes back when it can, which is tried at
+  every start and after every piece of work; a person can move or delete it where it is;
+- `Disk`: a folder of the daemon's own beside a cache on another mount, whose disk is not there
+  now. It is known again when the disk is mounted where it was.
+
+What somebody has changed, made or moved in there since it was taken out, through a file or
+folder that they had open, goes back instead, however old its times are: what was compared has
+not changed since before it was taken out, and anything with a later ctime is taken for
+somebody's. That holds also for what is left of a file with several names, one of which an
+earlier cleanup had deleted. What was moved and
 not yet compared when the daemon or
-the machine died is not deleted: it goes back to where it was at the next start, or stays and is
-named as `kept` when that is not known or something else is there. A pressure
+the machine died is not deleted: it goes back to where it was at the next start, or waits for its
+`Place`. So does what nobody can say any more what it was. A pressure
 run that has reached its target finishes nothing. Cargo registry
 archives/extracted crates require both package-cache locks, which guard every
 crate alike: an inventory probes them once for all its crates, and a cleanup
@@ -336,14 +364,14 @@ and only held back for now (unattended triggers recheck it at removal), so what
 a budget selects does not depend on what happened to be building.
 Completed log batches count against neither budget; only their own retention
 selects them.
-Pinned paths are never selected, and neither is what holds one: a candidate or a band with
-something pinned in it is left out whole. A pin means the place, not the words: when it is
-accepted, symlinks in it are followed and what they lead to is what is kept and answered. One
-that leads nowhere, or cannot be followed, is refused (`excluded_projects` breaks the rule
-`Form`). A part that does not exist yet is kept as it is written. What a pin leads to is looked
-at again at every cleanup. Nix store/GC, system temporary files (agent
-sessions aside, below), journals, browser profiles, SDKs and updater rollback
-generations keep their existing owners.
+Pinned paths are never selected, and neither is what holds one: a candidate, a band or an
+interrupted removal with something pinned in it is left out whole. A pin means the place, not
+the words: when it is accepted, symlinks in it are followed and what they lead to is what is
+kept and answered. One that leads nowhere, or cannot be followed, is refused
+(`excluded_projects` breaks the rule `Form`). A part that does not exist yet is kept as it is
+written. What a pin leads to is looked at again for every plan, its budgets included, and at
+every removal. Nix store/GC, system temporary files (agent sessions aside, below), journals,
+browser profiles, SDKs and updater rollback generations keep their existing owners.
 
 Cold units inside Cargo profiles. One build makes a whole profile new, while
 units no build reads any more pile up inside it, so every recognized profile
@@ -434,11 +462,11 @@ age or free space selects it, it counts against no budget and towards no
 pressure projection, and it never adds to the "reclaimable now" figures
 computed from `eligible`. Its `reason` is `OnRequest`, or, with
 `activity_blocked` true, `Held(SessionInUse)`: a process of this user
-names the session id on its command line, or has its working directory or an
-open file inside the session directory (read from `/proc/<pid>/cmdline`,
-`cwd` and `fd/*`; a missing proc directory, or anything else unreadable of
+names the session id on its command line, or has its working directory, an
+open file or a file in its memory inside the session directory (read from `/proc/<pid>/cmdline`,
+`cwd`, `fd/*` and `maps`; a missing proc directory, or anything else unreadable of
 this user's own processes, counts as in use, for every session, with one
-exception: a process whose working directory and descriptors the kernel denies
+exception: a process whose working directory, descriptors and memory the kernel denies
 to the daemon, because it holds capabilities the daemon lacks or made itself
 non-dumpable (the user manager, sd-pam, a compositor), is checked by its
 command line alone, as agent sessions run unprivileged; root-owned processes
@@ -452,8 +480,8 @@ repositories are all unlinked, never followed or traversed through a link,
 under the usual owned, same-mount, no-follow directory-handle and per-file
 identity rules; tracked-source protection does not apply (no workspace
 encloses it). The session directory goes in one move with everything in it, when a last look
-finds no process that uses it where it was or where it is now. What a stopped
-removal has left of it is finished like any other.
+finds no process that uses it where it was or where it is now. An interrupted session removal is
+finished only by a request naming it again, and then only when no process uses it.
 
 Completed log batches require a producer-owned directory containing only `.log`,
 `.jsonl`, `.storage.lock` and `.storage-completed`. The producer must hold the
@@ -500,7 +528,7 @@ When housekeeping last ran and until when pressure waits is kept in the state
 directory, also for the next session; a time further ahead than its interval (the clock went
 back) has expired, and an unreadable or unsaved file means the work runs again.
 When the run is cancelled or the daemon ends (SIGTERM),
-it stops at the next file, leaves what it has taken out for the next cleanup,
+it stops at the next file, leaves what it has taken out for the next cleanup that may have it,
 saves no partial inventory and leaves those times as they were: a stopped run
 neither makes pressure wait nor counts as housekeeping.
 
@@ -528,6 +556,7 @@ or in the agent scratch root, is recognized for what it is, is not reached throu
 and is the measured file at its measured place; and no unattended trigger reaches an agent
 session.
 
+The unit has `NoNewPrivileges` and not `RestrictSUIDSGID`: that filter takes `openat2` away.
 The daemon has a 1 GiB memory limit and a
 65,536/524,288 open-file limit: cleanup holds every lock file of a cache open
 during its removal, and a Gradle cache has thousands.
@@ -551,8 +580,10 @@ reason where that is not allowed, as in the sandbox of Nix). Every state file is
 unwritable, unconfirmed, empty and garbled in turn. The
 schedule is tested with a clock and a pace of the tests.
 `cargo clippy --all-targets -- -D warnings`. The Nix check `storage-module` holds the unit
-to what is said above, and `storage-sessionEnd` shows with the real systemd of a virtual machine
-when the cleanup at the end runs. Tests never clean the user's real artifacts.
+to what is said above, and `storage-sessionEnd` shows with the real unit and the real systemd of
+a virtual machine that a person's cleanup removes a cold cache whole and without an error, when
+the cleanup at the end does the same, and when it does not run. Tests never clean the user's
+real artifacts.
 Activity fixtures exercise the same proc-directory reader with controlled
 command lines, working directories and open files, plus a real same-user
 process. Agent session fixtures live under a temporary `claude-<uid>`
