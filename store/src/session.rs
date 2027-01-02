@@ -19,7 +19,6 @@ use crate::{
     written::{self, Found, LogNote},
 };
 use std::{
-    cell::Cell,
     collections::BTreeMap,
     fs, io,
     path::{Path, PathBuf},
@@ -459,9 +458,9 @@ pub(crate) struct Wish<'a> {
     pub(crate) answers: Option<Diagnosis>,
     /// The question is open.
     pub(crate) asked: bool,
-    /// Set if the log of another database was deleted because nothing of that may be kept,
-    /// whatever comes of the rest.
-    pub(crate) deleted_log: &'a Cell<bool>,
+    /// Called as soon as the log of another database was deleted because nothing of that may
+    /// be kept, whatever comes of the rest.
+    pub(crate) deleted_log: &'a dyn Fn(),
     /// Its owner keeps finding damage in this file that no check confirms.
     pub(crate) distrusted: bool,
 }
@@ -994,7 +993,7 @@ pub(crate) fn open(
         // Nobody has looked at this database without that log yet. It may be sound, and then
         // it stays, whatever was chosen. Its own log may be missing as well.
         if take_log_away(layout, gone, choice, &config.faults)? {
-            wish.deleted_log.set(true);
+            (wish.deleted_log)();
         }
         config
             .faults

@@ -333,8 +333,9 @@ it checks the file, or while it replaces it. This is what the store does about i
   one that lay beside the new file, it says so in the journal and in `FileHealth::deleted_log`. The store knows
   whose log it is by the log that it has written beside each database (`before` in `.engine`); one that it has
   never seen counts as one of the present database, and goes after seven days at the latest.
-  `deleted_log` is told with the next opening that succeeds, not at the deletion. If the new file turns out to
-  be damaged and that is asked about first, only the journal knows of the deleted log until the answer.
+  `deleted_log` is told as soon as the log is gone, also if the new file turns out to be damaged and that is
+  asked about first. It is kept in memory only: if the process ends before anybody has looked, the journal alone
+  knows of it.
 - **A log without which the store has gone on is never read again.** `.engine` keeps which one it was
   (`given_up`). If it comes back, the database has been written since, and the log would put old pages
   over new ones, so it is foreign, also if the database looks as if the two had been put back together.

@@ -2446,6 +2446,42 @@ async fn known_left_over_the_same_bytes_as_a_new_file_cost_the_log_where_nothing
     assert!(health.foreign_logs.is_empty(), "{health:?}");
 }
 
+/// The log of the database that is gone is deleted, and only then the store finds that the one
+/// in its place is damaged, and asks about that. Whoever looks at that question is told of the
+/// deleted log as well, and not only after the answer.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_deleted_log_is_told_with_the_next_question() {
+    let copies = Copies::Never;
+    for wrong in ["a bad page", "no bytes"] {
+        let root = tempfile::tempdir().unwrap();
+        let main = main_file(root.path());
+        let mut theirs = a_backup(copies).await;
+        killed(root.path(), copies).await;
+        if wrong == "no bytes" {
+            theirs.clear();
+        }
+        put(None, &theirs, &main);
+        if wrong == "a bad page" {
+            damage_file(&main).unwrap();
+        }
+        let store = start(root.path(), alpha(copies));
+        let found = broken(&store, "alpha").await;
+        assert_eq!(found.problem, Problem::ForeignLog, "{wrong}");
+        assert!(!store.health().files[0].deleted_log, "{wrong}: too early");
+        let namespace = store.namespace("alpha");
+        let gone_on = namespace.go_on_without_log(found.found_ms).await;
+        let Err(NotDone::StillBroken(next)) = gone_on else {
+            panic!("{wrong}: {gone_on:?}");
+        };
+        assert_eq!(next.problem, Problem::Damaged, "{wrong}");
+        assert_eq!(holding(root.path(), SECRET), NOTHING, "{wrong}");
+        assert!(store.health().files[0].deleted_log, "{wrong}: untold");
+        // It is still told when the question is answered: for the database that is there then.
+        choose(&store, "alpha", Request::StartEmpty).await;
+        assert!(store.health().files[0].deleted_log, "{wrong}: forgotten");
+    }
+}
+
 /// A log was set aside earlier, and lies beside a database that is damaged today. Who chooses
 /// to delete that one deletes the log with it, and who keeps the one keeps the other.
 #[tokio::test(flavor = "multi_thread")]

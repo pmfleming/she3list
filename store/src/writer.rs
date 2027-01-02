@@ -492,6 +492,11 @@ impl Writer {
         // has seen nothing of it. To look again is still what he wants.
         let asked = self.question.is_some();
         let (request, without_log) = shared.take_up().unzip();
+        let deleted_log = || {
+            self.deleted_log.set(true);
+            shared.inner().deleted_log = true;
+            shared.changed();
+        };
         let wish = Wish {
             request: request.filter(|request| asked || *request == Request::TryAgain),
             without_log: without_log == Some(true),
@@ -499,7 +504,7 @@ impl Writer {
             answers: self.question.as_ref().map(|question| question.diagnosis),
             asked,
             distrusted,
-            deleted_log: &self.deleted_log,
+            deleted_log: &deleted_log,
         };
         let opened = session::open(config, &shared.layout, wish, || shared.stopping());
         if opened.as_ref().is_err_and(|refused| refused.alarmed) {
