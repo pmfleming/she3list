@@ -374,6 +374,17 @@ fn only_explicitly_completed_log_batches_are_eligible() {
             "{completed_at}"
         );
     }
+    // Not without the lock as a plain file, and not beside a marker that was being written.
+    let (lock, away) = (logs.join(".storage.lock"), c.home.join("away"));
+    let new = logs.join(".storage-completed.new");
+    fs::rename(&lock, &away).unwrap();
+    assert!(preview(&c).candidates.is_empty());
+    symlink(&away, &lock).unwrap();
+    assert!(preview(&c).candidates.is_empty());
+    fs::rename(&away, &lock).unwrap();
+    fs::write(&new, "1\n").unwrap();
+    assert!(preview(&c).candidates.is_empty());
+    fs::remove_file(new).unwrap();
     let s = preview(&c);
     assert_eq!(s.candidates[0].kind, Kind::Logs);
     assert!(s.candidates[0].eligible);
@@ -382,6 +393,67 @@ fn only_explicitly_completed_log_batches_are_eligible() {
     assert!(logs.join(".storage.lock").exists());
     fs::write(logs.join("report.md"), "evidence").unwrap();
     assert!(preview(&c).candidates.is_empty());
+}
+
+// The daemon before this one asked for another file. Logs that have only that one, or both, stay,
+// and the inventory says which they are.
+#[test]
+fn logs_that_are_complete_in_the_old_form_stay_and_are_named() {
+    let (_temp, c) = fixture();
+    let batch = |number: usize| c.workspace_roots[0].join(format!("run/{number:02}"));
+    let old = |number| batch(number).join(".storage-completed.json");
+    for number in 0..10 {
+        fs::create_dir_all(batch(number)).unwrap();
+        for file in ["build.log", ".storage.lock"] {
+            fs::write(batch(number).join(file), "").unwrap();
+        }
+        let marker = format!("{{\"schema_version\":1,\"completed_at\":{}}}", now());
+        fs::write(old(number), marker).unwrap();
+    }
+    let complete = |number| {
+        let marker = format!("1\n{}\n", now());
+        fs::write(batch(number).join(".storage-completed"), marker).unwrap();
+    };
+    // Nothing of this one would go with the new file either.
+    fs::write(batch(9).join("report.md"), "evidence").unwrap();
+    complete(0);
+    // Nor is there anything left in one that the daemon before has cleaned, and what is in no
+    // workspace is not for the daemon to clean.
+    let cleaned = c.workspace_roots[0].join("run/cleaned");
+    let outside = c.home.join(crate::caches::RQLENS_HELPERS).join("logs");
+    for folder in [&cleaned, &outside] {
+        fs::create_dir_all(folder).unwrap();
+        fs::write(folder.join(".storage.lock"), "").unwrap();
+        fs::copy(old(0), folder.join(".storage-completed.json")).unwrap();
+    }
+    fs::write(outside.join("build.log"), "log data").unwrap();
+    let note = |s: &Snapshot| match s.observation_notes.as_slice() {
+        [] => None,
+        [note] => Some(note.clone()),
+        more => panic!("{more:?}"),
+    };
+    let s = preview(&c);
+    assert!(s.complete && s.errors.is_empty() && s.candidates.is_empty());
+    let said = note(&s).unwrap();
+    let begins = "Completed logs that stay until .storage-completed takes the place of \
+                  .storage-completed.json: ";
+    let named = said.strip_prefix(begins).expect(&said);
+    let first: Vec<_> = (0..8).map(|it| batch(it).display().to_string()).collect();
+    assert_eq!(named, format!("{} and 1 more", first.join(", ")));
+    // Whoever asks by hand reads it too.
+    let state = storage_api::examples::state();
+    let text = crate::report::text(&state, &s.inventory());
+    assert!(text.contains(&said), "{text}");
+    for number in 1..9 {
+        complete(number);
+        fs::remove_file(old(number)).unwrap();
+    }
+    let s = preview(&c);
+    assert_eq!(s.candidates.len(), 8);
+    assert_eq!(note(&s), Some(format!("{begins}{}", batch(0).display())));
+    fs::remove_file(old(0)).unwrap();
+    let s = preview(&c);
+    assert_eq!((s.candidates.len(), note(&s)), (9, None));
 }
 
 #[test]
