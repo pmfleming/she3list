@@ -6,9 +6,9 @@ use std::{
 };
 
 use bt_api::{
-    bluetooth::{CancelOperation, OperateDevice},
-    model::Keyring,
-    params::{DeviceOperation, DeviceOperationParams, RequestParams},
+    bluetooth::{CancelOperation, OperateDevice, Power},
+    model::{Keyring, Snapshot},
+    params::{DeviceOperation, DeviceOperationParams, RequestParams, SetPowered},
     refusals::{Fault, NotBegun, Trouble},
     requests::{Operation, Stage},
 };
@@ -16,7 +16,7 @@ use shelllist_daemon_core::socket::Refused;
 use zbus::{Connection, ObjectPath, Variant};
 
 use super::{
-    LANTERN, Story, address, answer, ask, bluez,
+    LANTERN, Story, adapter, address, answer, ask, bluez,
     fast_pair::{LONG, SCHEMA, ends, is_left_over, is_there},
     keyring::Store,
     until,
@@ -346,4 +346,44 @@ async fn a_key_of_a_device_that_was_never_known_is_not_written_down() {
     assert!(story.knows_on_the_disk(&lantern));
     assert!(!story.knows_on_the_disk("device-old-lantern"));
     assert_eq!(store.secrets("device", "device-old-lantern").len(), 1);
+}
+
+/// Nor is it believed of anybody else that BlueZ has stopped, or that the machine wakes up. The
+/// first would take everything away from the callers, and the second turns Bluetooth on again.
+#[tokio::test]
+async fn only_the_bus_says_who_is_gone_and_only_logind_who_wakes_up() {
+    let mut story = Story::begins().await;
+    let logind = story.bus.builder().name("org.freedesktop.login1");
+    let logind = logind.build().await.unwrap();
+    story.begins_again().await;
+    let study = story.adapter(super::STUDY).await;
+    let on = SetPowered {
+        adapter_key: Some(study),
+        powered: true,
+    };
+    ask::<Power>(&mut story.caller, &on).await;
+    let powered = |it: &Snapshot| adapter(it, super::STUDY).powered;
+    // With another program, so the daemon does not want it.
+    let forger = Forger::comes(&story).await;
+    let hand = zbus::Proxy::new(&forger.bus, "org.bluez", bluez::STUDY, "org.bluez.Adapter1");
+    let off = hand.await.unwrap();
+    off.set_property("Powered", false).await.unwrap();
+    story.until_state(|it| !powered(it)).await;
+
+    let bus = "org.freedesktop.DBus";
+    let owner = story.bluez.unique_name().unwrap().to_string();
+    let gone = ("org.bluez", owner.as_str(), "");
+    forger
+        .says("/org/freedesktop/DBus", bus, "NameOwnerChanged", &gone)
+        .await;
+    let (path, manager) = ("/org/freedesktop/login1", "org.freedesktop.login1.Manager");
+    for asleep in [true, false] {
+        let member = "PrepareForSleep";
+        forger.says(path, manager, member, &(asleep,)).await;
+        // Without BlueZ there would be no state.
+        assert!(!powered(&*story.state().await), "{asleep}");
+    }
+    let wakes = logind.emit_signal(None::<&str>, path, manager, "PrepareForSleep", &(false,));
+    wakes.await.unwrap();
+    story.until_state(powered).await;
 }
