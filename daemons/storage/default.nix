@@ -45,4 +45,6 @@
       system
       ;
   };
+  # Boots a virtual machine.
+  checks.sessionEnd = import ./nix/session-end-check.nix { inherit self pkgs; };
 }
