@@ -18,7 +18,7 @@ use tokio::{
 use crate::{
     Config,
     api::ApiService,
-    backend::{BackendError, BackendErrorKind, BackendResult, ClipboardBackend},
+    backend::{BackendError, BackendErrorKind, ClipboardBackend},
     capture::{CaptureControl, Controller},
     history::HistoryBackend,
     settings::SettingsManager,
@@ -32,8 +32,9 @@ mod tests;
 // The end of the daemon, each from the moment that it is told. Whatever hangs, the last of
 // them comes before systemd kills the daemon, which is after 30 seconds.
 
-/// What was copied last is recorded by then. A compositor that hangs holds the capture too.
-const CAPTURE_HAS: Duration = Duration::from_secs(3);
+/// The callers wait for the capture until then. What was copied last may still be recorded
+/// while they are answered: a compositor or a disk that is slow holds the capture too.
+const CAPTURE_IS_FIRST: Duration = Duration::from_secs(3);
 /// Whoever only asks is refused then.
 const QUESTIONS_HAVE: Duration = Duration::from_secs(3);
 /// Whoever waits for a change is told then that nobody knows how it ends.
@@ -259,6 +260,7 @@ async fn serve(
     tracing::info!(socket = %listener.path().display(), "clip-daemon started");
     let mut failed = Ok(());
     let mut stopped = None;
+    let mut capture = std::pin::pin!(api.stop_capture());
     let daemon = Arc::new(ClipDaemon::new(api.clone(), ending.clone()));
     let limits = FrameLimits {
         closing: WORK_HAS + ANSWERS_HAVE,
@@ -276,26 +278,21 @@ async fn serve(
             ending.begin();
             // Before the callers are waited for. This barrier also settles what capture has
             // accepted already.
-            stopped = Some(stop_capture(&api, &ending).await);
+            let first = ending.after(CAPTURE_IS_FIRST);
+            stopped = timeout_at(first, &mut capture).await.ok();
         })
         .await;
+    let last = ending.after(WORK_HAS + ANSWERS_HAVE);
     let stopped = match stopped {
         Some(stopped) => stopped,
-        None => stop_capture(&api, &ending).await,
+        None => timeout_at(last, capture).await.unwrap_or_else(|_| {
+            Err(BackendError::unavailable(
+                "The capture does not stop, so what was copied last may not be recorded",
+            ))
+        }),
     };
     // Who asked for it may be gone. The history is closed after this.
-    daemon
-        .finish_calls(ending.after(WORK_HAS + ANSWERS_HAVE))
-        .await;
+    daemon.finish_calls(last).await;
     tasks.shutdown().await;
     failed.and(stopped.map_err(Into::into)).and(served)
-}
-
-async fn stop_capture(api: &ApiService, ending: &Ending) -> BackendResult<()> {
-    let stopped = timeout_at(ending.after(CAPTURE_HAS), api.stop_capture()).await;
-    stopped.unwrap_or_else(|_| {
-        Err(BackendError::unavailable(
-            "The capture does not stop, so what was copied last may not be recorded",
-        ))
-    })
 }

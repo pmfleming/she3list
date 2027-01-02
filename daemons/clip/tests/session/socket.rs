@@ -359,6 +359,15 @@ async fn no_answer_is_lost_when_the_daemon_goes() -> Result<()> {
 /// Also when that takes longer than a question has at the end.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_edit_is_finished_and_answered_when_the_daemon_goes() -> Result<()> {
+    is_finished_and_answered(true).await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_edit_is_finished_and_answered_also_while_the_daemon_records() -> Result<()> {
+    is_finished_and_answered(false).await
+}
+
+async fn is_finished_and_answered(paused: bool) -> Result<()> {
     let (mut session, mut peer) = Session::recording().await?;
     let entry = copied(&session, &mut peer, "text/plain", b"made-up text").await?;
     let target = EntryParams {
@@ -366,12 +375,11 @@ async fn an_edit_is_finished_and_answered_when_the_daemon_goes() -> Result<()> {
         revision: None,
     };
     let edit = peer.call::<EditBegin>(&target).await?.map_err(no)?;
-    // The capture would wait for the slow compositor too, and everybody for the capture.
-    let pause = PauseParams {
-        paused: true,
+    let recording = PauseParams {
+        paused,
         private_mode: false,
     };
-    peer.call::<SetPaused>(&pause).await?.map_err(no)?;
+    peer.call::<SetPaused>(&recording).await?.map_err(no)?;
     session.screen.takes(Duration::from_secs(5));
     let commit = EditCommitParams {
         edit_id: edit.id,

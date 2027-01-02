@@ -1,6 +1,9 @@
 //! The daemon on its socket, with a history that waits where the test tells it to. What needs
 //! no such thing is in `tests/session.rs`, with a process of its own.
-use std::sync::Arc;
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering::SeqCst},
+};
 
 use clip_api::{
     clipboard::{
@@ -21,6 +24,7 @@ use super::{bind, serve};
 use crate::{
     api::ApiService,
     backend::ClipboardBackend,
+    capture::CaptureControl,
     fake::{DetailsGate, FakeBackend, text_entry, until_inactive},
     history::HistoryBackend,
 };
@@ -241,10 +245,49 @@ fn the_daemon_leaves_before_systemd_kills_it() {
         .find_map(|it| it.strip_prefix("TimeoutStopSec="));
     let killed = killed.and_then(|it| it.strip_suffix('s')).unwrap();
     let killed = Duration::from_secs(killed.parse().unwrap());
-    assert!(super::CAPTURE_HAS < super::WORK_HAS);
+    assert!(super::CAPTURE_IS_FIRST < super::WORK_HAS);
     assert!(super::WORK_HAS + super::ANSWERS_HAVE < super::HISTORY_IS_HELD);
     assert!(super::HISTORY_IS_HELD < super::LEAVES);
     assert!(super::LEAVES + Duration::from_secs(4) <= killed);
+}
+
+/// What was copied last is still being written, on a disk that is slow.
+#[derive(Default)]
+struct SlowToStop {
+    told: AtomicBool,
+    stopped: AtomicBool,
+}
+
+#[async_trait::async_trait]
+impl CaptureControl for SlowToStop {
+    async fn set_paused(&self, _: bool, _: u64) -> Result<(), String> {
+        if self.told.load(SeqCst) {
+            tokio::time::sleep(super::CAPTURE_IS_FIRST + Duration::from_secs(2)).await;
+            self.stopped.store(true, SeqCst);
+        }
+        Ok(())
+    }
+
+    async fn is_paused(&self) -> Result<bool, String> {
+        Ok(true)
+    }
+}
+
+/// Nobody waits for it as long, and it is finished all the same: then nothing is lost, and
+/// the daemon ends without an error.
+#[tokio::test]
+async fn what_was_copied_last_is_recorded_although_it_takes_its_time() {
+    let folder = tempfile::tempdir().unwrap();
+    let mine = std::os::unix::fs::PermissionsExt::from_mode(0o700);
+    std::fs::set_permissions(folder.path(), mine).unwrap();
+    let listener = bind(Some(folder.path().into())).await.unwrap();
+    let capture = Arc::new(SlowToStop::default());
+    let backend = Arc::new(FakeBackend::default());
+    let api = Arc::new(ApiService::with_capture(backend, None, capture.clone()));
+    let stop = async { capture.told.store(true, SeqCst) };
+    let ended = serve(api, listener, Arc::default(), stop, std::future::pending());
+    ended.await.unwrap();
+    assert!(capture.stopped.load(SeqCst));
 }
 
 #[tokio::test]

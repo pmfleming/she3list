@@ -23,7 +23,7 @@ use shelllist_daemon_core::{
     api::{Call as _, WatchOf},
     socket::{Event, Refused, Secret},
 };
-use tokio::time::{Duration, sleep, timeout};
+use tokio::time::{Duration, Instant, sleep, timeout};
 
 use crate::support::{
     Peer, Session, Slow, copied, history, no,
@@ -223,10 +223,14 @@ where
     for _ in 0..8 {
         asked.push(slow.ask::<Details>(&params).await?);
     }
-    for count in 0..25 {
-        // An answer now and then, or the daemon would take them for somebody who hangs.
-        if count % 4 == 3 {
+    // More than may wait for somebody.
+    let mut read = Instant::now();
+    for count in 0..20 {
+        // An answer now and then, or the daemon would take them for somebody who hangs: it
+        // gives each of them 5 seconds.
+        if read.elapsed() > Duration::from_secs(2) {
             reader.reads_only(MAX_TEXT_BYTES as u64);
+            read = Instant::now();
         }
         now = change(&mut healthy, &mut ours, &entry, count).await?;
     }
