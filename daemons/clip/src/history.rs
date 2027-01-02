@@ -8,22 +8,28 @@ use crate::{
     },
     history_store::{HistoryStore, Search, StoredEntry, searched_text},
     model::{
-        BackendStatus, EntryDetails, EntryThumbnail, HistoryPage, OperationResult,
+        BackendStatus, EntryDetails, EntryThumbnail, HistoryPage, OperationKind, OperationResult,
         ReplacementResult, SearchPage, SearchRequest,
     },
-    selection::SelectionService,
+    selection::{SelectionService, secret},
 };
 use async_trait::async_trait;
+use clip_api::params::{Content, FilePath};
+use shelllist_daemon_core::socket::Secret;
 use std::{
     collections::{HashMap, HashSet},
     path::PathBuf,
     sync::{
-        Arc, Mutex,
+        Arc, Mutex, MutexGuard, TryLockError,
         atomic::{AtomicBool, Ordering},
     },
     time::Duration,
 };
-use tokio::{sync::broadcast, task::spawn_blocking};
+use tokio::{
+    sync::broadcast,
+    task::spawn_blocking,
+    time::{Instant, timeout_at},
+};
 use url::Url;
 mod artifacts;
 mod capture;
@@ -155,27 +161,47 @@ impl HistoryBackend {
 
     fn ensure_running(&self) -> BackendResult<()> {
         if self.closed.load(Ordering::SeqCst) {
-            return Err(BackendError::unavailable("Clipboard backend is shut down"));
+            return Err(BackendError::stopping("Clipboard backend is shut down"));
         }
         Ok(())
     }
 
     pub async fn shutdown(&self) -> BackendResult<()> {
-        let _gate = self.operation_gate.lock().await;
+        let now = Instant::now();
+        let (held, closed) = (Duration::from_secs(20), Duration::from_secs(26));
+        self.shutdown_by(now + held, now + closed).await
+    }
+
+    /// Waits until `held` for whoever works with the history, and closes it then all the same:
+    /// what is not written by then is refused. It is back at `closed`, with an error if
+    /// something was still going on. What was written is safe in any case.
+    pub async fn shutdown_by(&self, held: Instant, closed: Instant) -> BackendResult<()> {
+        let quiet = async {
+            let gate = self.operation_gate.lock().await;
+            self.closed.store(true, Ordering::SeqCst);
+            self.operations.stop().await.map(|()| gate)
+        };
+        // Nothing new begins while this is held.
+        let quiet = timeout_at(held, quiet)
+            .await
+            .unwrap_or_else(|_| Err(BackendError::unavailable("An operation does not end")));
         self.closed.store(true, Ordering::SeqCst);
         self.searches().last.clear();
-        self.operations.stop().await?;
         let backend = self.clone();
-        run_blocking(move || {
-            let _transaction = backend.transaction.lock().map_err(|_| lock_error())?;
+        let closing = run_blocking(move || {
+            let transaction = lock_by(&backend.transaction, held);
             // Worker shutdown closes submissions, drains accepted requests,
             // persists closed admission and checkpoints. It is idempotent.
-            match &backend.storage {
-                Some(store) => store.shutdown(),
-                None => Ok(()),
-            }
-        })
-        .await
+            let closed = backend.storage.as_ref().map_or(Ok(()), |it| it.shutdown());
+            let held = || BackendError::unavailable("Work on the history does not end");
+            closed.and(transaction.map(drop).ok_or_else(held))
+        });
+        let closed = timeout_at(closed, closing).await.unwrap_or_else(|_| {
+            Err(BackendError::unavailable(
+                "The history could not be closed in time",
+            ))
+        });
+        closed.and(quiet.map(drop))
     }
 
     /// Without any folder for files: thumbnails, edits and files of images are refused.
@@ -259,7 +285,7 @@ impl HistoryBackend {
         self.searches().of(owner)
     }
 
-    fn searches(&self) -> std::sync::MutexGuard<'_, Searches> {
+    fn searches(&self) -> MutexGuard<'_, Searches> {
         let searches = self.searches.lock();
         searches.unwrap_or_else(std::sync::PoisonError::into_inner)
     }
@@ -307,7 +333,8 @@ impl HistoryBackend {
     fn details_sync(&self, id: &str, max_text_bytes: usize) -> BackendResult<EntryDetails> {
         // One byte past the window is enough for entry_details to detect truncation.
         let window = max_text_bytes.min(MAX_DETAILS_BYTES).saturating_add(1);
-        content::entry_details(self.store()?.get_prefix(id, window)?, max_text_bytes)
+        let stored = self.store()?.get_prefix(id, window)?;
+        Ok(content::entry_details(stored, max_text_bytes))
     }
 
     fn revision_sync(&self, id: &str) -> BackendResult<u64> {
@@ -342,18 +369,18 @@ impl HistoryBackend {
         id: &str,
         expected: u64,
         mime: &str,
-        bytes: &[u8],
+        value: &[u8],
     ) -> BackendResult<ReplacementResult> {
-        let summary = self.store()?.replace(id, expected, mime, bytes)?;
+        let summary = self.store()?.replace(id, expected, mime, value)?;
         let left = self.remove_former();
         let details = content::entry_details(
             StoredEntry {
                 summary: summary.clone(),
                 mime: mime.to_owned(),
-                bytes: bytes.to_vec(),
+                bytes: secret(value),
             },
             MAX_DETAILS_BYTES,
-        )?;
+        );
         let publication = self.restore_entry(
             &summary.id,
             Some(summary.revision),
@@ -380,10 +407,10 @@ impl HistoryBackend {
     fn publish_sync(
         &self,
         mime: &str,
-        bytes: Vec<u8>,
+        bytes: Secret<Content>,
         max_bytes: u64,
     ) -> BackendResult<OperationResult> {
-        if bytes.is_empty() {
+        if bytes.reveal_secret().as_ref().is_empty() {
             return Err(invalid_data(
                 "Published clipboard content must not be empty",
             ));
@@ -391,21 +418,24 @@ impl HistoryBackend {
         self.selection.publish(mime, bytes, max_bytes)?;
         self.selection_changed()?;
         Ok(crate::model::completed(
-            "publish",
+            OperationKind::Publish,
             "Content published to the Wayland clipboard",
         ))
     }
 
-    fn publish_sensitive_sync(&self, text: String, seconds: u16) -> BackendResult<OperationResult> {
+    fn publish_sensitive_sync(
+        &self,
+        text: Secret<String>,
+        seconds: u16,
+    ) -> BackendResult<OperationResult> {
         // Never insert, stage to disk, or fall back to an ordinary publisher.
-        self.selection
-            .publish_sensitive(text.into_bytes(), seconds)?;
+        self.selection.publish_sensitive(text, seconds)?;
         // The clipboard no longer holds any history entry.
         if let Err(error) = self.store().and_then(|store| store.clear_current()) {
             tracing::warn!(%error, "Current entry could not be cleared");
         }
         Ok(crate::model::completed(
-            "publish-sensitive",
+            OperationKind::PublishSensitive,
             "Sensitive content copied without history",
         ))
     }
@@ -415,16 +445,15 @@ impl HistoryBackend {
         selection: FileSelection,
         max_bytes: u64,
     ) -> BackendResult<OperationResult> {
-        crate::backend::validate_files(&selection).map_err(invalid_data)?;
         let count = selection.paths.len();
         self.selection.publish_files(
-            selection.operation.as_str(),
+            selection.operation,
             encode_file_uris(&selection.paths)?,
             max_bytes,
         )?;
         self.selection_changed()?;
         Ok(crate::model::completed(
-            "publish-files",
+            OperationKind::PublishFiles,
             &format!(
                 "Mirrored {count} {} to the clipboard",
                 if count == 1 { "file" } else { "files" }
@@ -538,7 +567,7 @@ impl ClipboardBackend for HistoryBackend {
     async fn publish(
         &self,
         mime: &str,
-        bytes: Vec<u8>,
+        bytes: Secret<Content>,
         max_bytes: u64,
     ) -> BackendResult<OperationResult> {
         let mime = mime.to_owned();
@@ -546,7 +575,7 @@ impl ClipboardBackend for HistoryBackend {
     }
     async fn publish_sensitive(
         &self,
-        text: String,
+        text: Secret<String>,
         seconds: u16,
     ) -> BackendResult<OperationResult> {
         run_backend!(self, publish_sensitive_sync(text, seconds))
@@ -585,12 +614,19 @@ impl ClipboardBackend for HistoryBackend {
         opaque_id: &str,
         expected_revision: u64,
         mime: &str,
-        bytes: &[u8],
+        value: Secret<String>,
     ) -> BackendResult<ReplacementResult> {
         let id = opaque_id.to_owned();
         let mime = mime.to_owned();
-        let bytes = bytes.to_vec();
-        run_backend!(self, replace_sync(&id, expected_revision, &mime, &bytes))
+        run_backend!(
+            self,
+            replace_sync(
+                &id,
+                expected_revision,
+                &mime,
+                value.reveal_secret().as_bytes()
+            )
+        )
     }
     async fn cancel_operation(&self, operation_id: &str) -> BackendResult<bool> {
         self.operations.cancel(operation_id).await
@@ -604,14 +640,31 @@ async fn run_blocking<T: Send + 'static>(
         .await
         .map_err(|_| operation_failed("Clipboard backend task failed"))?
 }
-fn encode_file_uris(paths: &[PathBuf]) -> BackendResult<Vec<u8>> {
-    paths.iter().try_fold(Vec::new(), |mut bytes, path| {
-        let uri = Url::from_file_path(path)
-            .map_err(|_| invalid_data("File selection path is invalid"))?;
-        bytes.extend_from_slice(uri.as_str().as_bytes());
-        bytes.extend_from_slice(b"\r\n");
-        Ok(bytes)
-    })
+/// The addresses of the files, a line for each.
+fn encode_file_uris(paths: &[FilePath]) -> BackendResult<Secret<Content>> {
+    // A text that grows leaves what it was behind, so there is room for all: three letters for
+    // each byte.
+    let bytes = |path: &FilePath| "file://\r\n".len() + 3 * path.reveal_secret().as_os_str().len();
+    let mut lines = Vec::with_capacity(paths.iter().map(bytes).sum());
+    for path in paths {
+        let uri = Url::from_file_path(path.reveal_secret())
+            .map_err(|()| invalid_data("File selection path is invalid"))?;
+        let uri = Secret::new(String::from(uri));
+        lines.extend_from_slice(uri.reveal_secret().as_bytes());
+        lines.extend_from_slice(b"\r\n");
+    }
+    Ok(secret(lines))
+}
+/// `None` if somebody else has it until then.
+fn lock_by(lock: &Mutex<()>, until: Instant) -> Option<MutexGuard<'_, ()>> {
+    loop {
+        match lock.try_lock() {
+            Ok(guard) => return Some(guard),
+            Err(TryLockError::Poisoned(guard)) => return Some(guard.into_inner()),
+            Err(TryLockError::WouldBlock) if Instant::now() >= until => return None,
+            Err(TryLockError::WouldBlock) => std::thread::sleep(Duration::from_millis(5)),
+        }
+    }
 }
 fn lock_error() -> BackendError {
     operation_failed("Clipboard backend state is unavailable")
@@ -620,6 +673,8 @@ fn lock_error() -> BackendError {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::model::EntryAction;
+    use crate::selection::plain;
     fn fixture() -> (tempfile::TempDir, HistoryBackend) {
         let directory = tempfile::tempdir().unwrap();
         let store = HistoryStore::open(&directory.path().join("history.db")).unwrap();
@@ -641,9 +696,14 @@ mod tests {
         let entry = store.insert("text/plain", b"before").unwrap();
         // This commits within storage policy but exceeds the publication limit;
         // no Wayland compositor or external process is needed to inject failure.
-        let bytes = vec![b'x'; MAX_DETAILS_BYTES + 1];
+        let value = "x".repeat(MAX_DETAILS_BYTES + 1);
         let result = backend
-            .replace(&entry.id, entry.revision, "text/plain", &bytes)
+            .replace(
+                &entry.id,
+                entry.revision,
+                "text/plain",
+                Secret::new(value.clone()),
+            )
             .await
             .unwrap();
         assert!(!result.selection_published);
@@ -653,10 +713,18 @@ mod tests {
         assert!(result.publication_message.ends_with(left));
         assert_eq!(result.entry.entry.id, entry.id);
         assert!(result.entry.preview_truncated);
-        assert_eq!(store.get(&entry.id, None).unwrap().bytes, bytes);
+        assert_eq!(
+            store.get(&entry.id, None).unwrap().bytes(),
+            value.as_bytes()
+        );
         assert!(
             backend
-                .replace(&entry.id, entry.revision, "text/plain", b"stale")
+                .replace(
+                    &entry.id,
+                    entry.revision,
+                    "text/plain",
+                    Secret::new("stale".into())
+                )
                 .await
                 .is_err()
         );
@@ -691,8 +759,9 @@ mod tests {
                 .await
                 .unwrap()
                 .text
-                .as_deref(),
-            Some("hello")
+                .unwrap()
+                .reveal_secret(),
+            "hello"
         );
         backend
             .mutate(
@@ -719,8 +788,11 @@ mod tests {
     #[derive(Default)]
     struct Recorder(std::sync::Mutex<Vec<(String, Vec<u8>)>>);
     impl crate::selection::SelectionPublisher for Recorder {
-        fn publish(&self, mime: &str, bytes: Vec<u8>) -> BackendResult<()> {
-            self.0.lock().unwrap().push((mime.to_owned(), bytes));
+        fn publish(&self, mime: &str, bytes: Secret<Content>) -> BackendResult<()> {
+            self.0
+                .lock()
+                .unwrap()
+                .push((mime.to_owned(), plain(&bytes).to_vec()));
             Ok(())
         }
     }
@@ -745,7 +817,10 @@ mod tests {
         };
         // Copying an older entry publishes its bytes and makes it current and newest.
         let copied = mutate(&old.id, BackendMutation::Restore { max_bytes: 1024 }).await;
-        assert_eq!(copied.unwrap().action, "copy");
+        assert_eq!(
+            copied.unwrap().kind,
+            OperationKind::Entry(EntryAction::Copy)
+        );
         assert_eq!(
             *recorder.0.lock().unwrap(),
             [("text/plain".to_owned(), b"old".to_vec())]
@@ -760,9 +835,12 @@ mod tests {
         let page = page.await.unwrap();
         assert_eq!(page.current.unwrap().id, old.id);
         assert_eq!(page.entries[0].id, old.id);
-        for (favorite, action) in [(true, "favorite"), (false, "unfavorite")] {
+        for (favorite, action) in [
+            (true, EntryAction::Favorite),
+            (false, EntryAction::Unfavorite),
+        ] {
             let result = mutate(&new.id, BackendMutation::SetFavorite(favorite)).await;
-            assert_eq!(result.unwrap().action, action);
+            assert_eq!(result.unwrap().kind, OperationKind::Entry(action));
             assert_eq!(store.get(&new.id, None).unwrap().summary.favorite, favorite);
         }
         let targets: Vec<_> = [&old, &new]
@@ -793,8 +871,8 @@ mod tests {
         let mut backend = HistoryBackend::without_history(&Config::default(), &damage);
         let recorder = Arc::new(Recorder::default());
         backend.selection = SelectionService::with_publisher(recorder.clone());
-        let published = backend.publish("text/plain", b"made-up".to_vec(), 1024);
-        assert_eq!(published.await.unwrap().action, "publish");
+        let published = backend.publish("text/plain", secret(b"made-up"), 1024);
+        assert_eq!(published.await.unwrap().kind, OperationKind::Publish);
         assert_eq!(recorder.0.lock().unwrap().len(), 1);
         for refused in [
             backend.change_token().await.map(drop),
@@ -825,9 +903,18 @@ mod tests {
                 limit: 10,
                 collapse_self_echoes: false,
             };
-            let owner = owner.map(str::to_owned);
-            let page = backend.search(SearchRequest { owner, query }).await;
-            assert_eq!(page.unwrap().entries.len(), 1);
+            let request = SearchRequest {
+                owner: owner.map(str::to_owned),
+                query,
+            };
+            // What is found in time comes first, and the rest to whoever asks again.
+            let page = loop {
+                let page = backend.search(request.clone()).await.unwrap();
+                if page.complete {
+                    break page;
+                }
+            };
+            assert_eq!(page.entries.len(), 1);
         };
         let kept = |owner: &str| backend.searches().of(owner);
         for (query, generation) in [("orchard", 10), ("meadow", 1), ("and", 1), ("orchard", 0)] {

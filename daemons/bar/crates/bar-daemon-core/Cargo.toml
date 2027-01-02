@@ -18,6 +18,7 @@ native-workspace-handoff = []
 [dependencies]
 app-api = { path = "../../../../api/app" }
 bar-api = { path = "../../../../api/bar" }
+clip-api = { path = "../../../../api/clip" }
 bar-native-api = { path = "../bar-native-api" }
 bar-battery-helper-api = { path = "../bar-battery-helper-api" }
 bar-location-api = { path = "../bar-location-api" }
@@ -40,8 +41,7 @@ shelllist-daemon-core = { version = "0.1.0", path = "../../../../framework/crate
 shelllist-daemon-tokio = { version = "0.1.0", path = "../../../../framework/crates/shelllist-daemon-tokio" }
 shelllist-search = { version = "0.1.0", path = "../../../../framework/crates/shelllist-search" }
 shelllist-hyprland = { version = "0.1.0", path = "../../../../framework/crates/shelllist-hyprland" }
-shelllist-update-session = { path = "../../../update/crates/shelllist-update-session" }
-shelllist-update-status = { path = "../../../update/crates/shelllist-update-status" }
+update-api = { path = "../../../../api/update" }
 tokio = { version = "1", features = ["fs", "io-std", "io-util", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "time"] }
 tempfile = "3"
 tzf-rs = { version = "2.1.3", default-features = false, features = ["bundled"] }
@@ -57,8 +57,6 @@ wayland-scanner = "0.31"
 bar-battery-helper = { path = "../bar-battery-helper" }
 # Foreign-SQLite fixtures for agenda maintenance refusal tests only.
 rusqlite = { version = "0.32", features = ["bundled"] }
-# Producer-to-reader tests link the actual worker, never its privileged entrypoint.
-update-worker = { path = "../../../update" }
 tokio = { version = "1", features = ["test-util"] }
 wayland-server = "0.31"
 zbus = { version = "6.5", default-features = false, features = ["p2p"] }

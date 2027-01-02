@@ -114,7 +114,6 @@ impl Session {
             .env("HOME", root)
             .env("PATH", root.join("bin"))
             .env("XDG_DATA_DIRS", root.join("empty"))
-            .env("APP_DAEMON_UPDATE_WORKER", "/nonexistent/update-worker")
             .env("HYPRLAND_INSTANCE_SIGNATURE", "fixture")
             .env("SHELLLIST_TEMPORARY_WORKSPACES", "0")
             .env("RUST_LOG", "error")

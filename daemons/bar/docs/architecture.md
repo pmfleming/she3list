@@ -46,7 +46,6 @@ legacy import. See [notification storage](notifications-storage.md).
 | Power profile | Standard Power Profiles system D-Bus (`power-profiles-daemon`, `tuned-ppd`, or `tlp-pd`) | Available-profile validation, optional battery-aware/actions capability discovery, active holds and degradation state |
 | OSD hardware | Linux LED class: hardware-change priority notifications plus a 50 ms cached-file fallback; hotplug rediscovery every 5 s | Normalized state only; no raw input access; Shelllist owns presentation |
 | Notifications | Native `org.freedesktop.Notifications` server with embedded Turso 0.8.4 WAL history; optional SwayNC adapter | Bounded ingress, replacement IDs, expiry, DND, actions/replies, compact summary and recoverable active state |
-| Updates | Delayed updater state-directory watcher | Complete-lane readiness validation |
 | Timezone | systemd-timedated system D-Bus | IANA city, abbreviation, and current offset |
 
 ### Hyprland monitor ownership

@@ -208,6 +208,10 @@ pub fn advance(
 }
 
 #[cfg(test)]
+#[expect(
+    clippy::disallowed_macros,
+    reason = "flake.lock is JSON, as Nix writes it"
+)]
 mod tests {
     use super::validate;
     use serde_json::json;

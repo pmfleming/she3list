@@ -2,53 +2,21 @@ use anyhow::{Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::{collections::BTreeMap, path::PathBuf, str::FromStr};
+pub use update_api::software::{Comparison, Hold, Tool, ToolPhase};
+use update_api::software::{ToolRelease, ToolReport};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Ord, PartialOrd, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Tool {
-    Claude,
-    Codex,
-    Antigravity,
-    Pi,
-    T3,
-}
-impl Tool {
-    pub const ALL: [Self; 5] = [
-        Self::Claude,
-        Self::Codex,
-        Self::Antigravity,
-        Self::Pi,
-        Self::T3,
-    ];
-    pub fn name(self) -> &'static str {
-        match self {
-            Self::Claude => "claude",
-            Self::Codex => "codex",
-            Self::Antigravity => "antigravity",
-            Self::Pi => "pi",
-            Self::T3 => "t3",
-        }
-    }
-    pub fn command(self) -> &'static str {
-        match self {
-            Self::Antigravity => "agy",
-            _ => self.name(),
-        }
+/// What it is started with.
+pub fn command(tool: Tool) -> &'static str {
+    match tool {
+        Tool::Antigravity => "agy",
+        _ => tool.name(),
     }
 }
-impl std::fmt::Display for Tool {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(self.name())
-    }
-}
-impl FromStr for Tool {
-    type Err = anyhow::Error;
-    fn from_str(s: &str) -> Result<Self> {
-        Self::ALL
-            .into_iter()
-            .find(|tool| tool.name() == s)
-            .ok_or_else(|| anyhow::anyhow!("unknown tool: {s}"))
-    }
+pub fn parse_tool(name: &str) -> Result<Tool> {
+    let mut tools = Tool::ALL.into_iter();
+    tools
+        .find(|tool| tool.name() == name)
+        .ok_or_else(|| anyhow::anyhow!("unknown tool: {name}"))
 }
 #[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Version([u64; 3]);
@@ -105,38 +73,6 @@ pub struct VendorConfig {
     pub ca_bundle: PathBuf,
     pub bootstrap: BTreeMap<Tool, PathBuf>,
 }
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum ToolPhase {
-    #[default]
-    NeverChecked,
-    Checking,
-    Building,
-    Available,
-    Current,
-    Activated,
-    Held,
-    Failed,
-}
-impl ToolPhase {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::NeverChecked => "never-checked",
-            Self::Checking => "checking",
-            Self::Building => "building",
-            Self::Available => "available",
-            Self::Current => "current",
-            Self::Activated => "activated",
-            Self::Held => "held",
-            Self::Failed => "failed",
-        }
-    }
-}
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct Hold {
-    pub since: u64,
-    pub reason: String,
-}
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ToolState {
     pub tool: Tool,
@@ -147,8 +83,8 @@ pub struct ToolState {
     #[serde(default)]
     pub latest_first_seen: Option<u64>,
     // Recomputed from receipts on each read; never trust a saved comparison.
-    #[serde(default, skip_deserializing, skip_serializing_if = "Option::is_none")]
-    pub comparison: Option<String>,
+    #[serde(skip)]
+    pub comparison: Option<Comparison>,
     pub latest_release: Option<Release>,
     #[serde(default)]
     pub origin: String,
@@ -184,6 +120,30 @@ impl ToolState {
             stale: true,
             error: None,
             build_failure: None,
+        }
+    }
+    /// What the others need to know of it.
+    pub fn report(self) -> ToolReport {
+        ToolReport {
+            tool: self.tool,
+            phase: self.phase,
+            installed_version: self.installed_version,
+            latest_version: self.latest_version,
+            latest_first_seen: self.latest_first_seen,
+            latest_release: self.latest_release.map(|it| ToolRelease {
+                version: it.version,
+                source: it.source,
+                published_at: it.published_at,
+            }),
+            comparison: self.comparison,
+            origin: self.origin,
+            last_activation: self.last_activation,
+            last_successful_check: self.last_successful_check,
+            last_attempt: self.last_attempt,
+            hold: self.hold,
+            stale: self.stale,
+            error: self.error,
+            build_failure: self.build_failure.map(super::failure::BuildFailure::report),
         }
     }
     pub(super) fn fail(&mut self, error: impl std::fmt::Display) {
@@ -237,7 +197,7 @@ pub enum Operation {
     Rollback(Tool),
     Resume(Tool),
     Retry(Tool),
-    Status(bool),
+    Status,
 }
 impl Operation {
     pub fn parse(args: &[String]) -> Result<Self> {
@@ -250,16 +210,15 @@ impl Operation {
                 if tool == "all" {
                     Tool::ALL.to_vec()
                 } else {
-                    vec![tool.parse()?]
+                    vec![parse_tool(tool)?]
                 },
                 command == "check",
             )),
             ("stale", []) => Ok(Self::Stale),
-            ("rollback", [tool]) => Ok(Self::Rollback(tool.parse()?)),
-            ("resume", [tool]) => Ok(Self::Resume(tool.parse()?)),
-            ("retry", [tool]) => Ok(Self::Retry(tool.parse()?)),
-            ("status", []) => Ok(Self::Status(false)),
-            ("status", [flag]) if flag == "--json" => Ok(Self::Status(true)),
+            ("rollback", [tool]) => Ok(Self::Rollback(parse_tool(tool)?)),
+            ("resume", [tool]) => Ok(Self::Resume(parse_tool(tool)?)),
+            ("retry", [tool]) => Ok(Self::Retry(parse_tool(tool)?)),
+            ("status", []) => Ok(Self::Status),
             _ => bail!("unexpected ai-tools command or arguments"),
         }
     }

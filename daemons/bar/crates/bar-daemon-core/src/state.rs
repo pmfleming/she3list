@@ -18,7 +18,7 @@ use crate::activity::notifications::model::{NotificationActiveState, Notificatio
 use crate::model::{
     ActivityState, AudioState, BarSnapshot, BatteryState, BrightnessState, CompositorState,
     MediaState, OsdHardwareState, PowerProfileState, PowerSleepState, SleepOperation,
-    TimezoneState, UpdateState, WorkAreaState, WorkspaceState,
+    TimezoneState, WorkAreaState, WorkspaceState,
 };
 
 #[derive(Debug, Clone, PartialEq)]
@@ -289,7 +289,6 @@ impl StateStore {
         update_activity(ActivityState) => activity, crate::protocol::stream::ACTIVITY;
         update_workspaces(WorkspaceState) => workspaces, crate::protocol::stream::WORKSPACES;
         update_timezone(TimezoneState) => timezone, crate::protocol::stream::TIMEZONE;
-        update_updates(UpdateState) => updates, crate::protocol::stream::UPDATES;
         update_notification_active(NotificationActiveState) => notification_active, crate::protocol::stream::NOTIFICATION_ACTIVE;
         update_notifications(NotificationState) => notifications, crate::protocol::stream::NOTIFICATIONS;
         update_power_profile(PowerProfileState) => power_profile, crate::protocol::stream::POWER_PROFILE;
@@ -299,15 +298,6 @@ impl StateStore {
         update_brightness(BrightnessState) => brightness, crate::protocol::stream::BRIGHTNESS;
         update_audio(AudioState) => audio, crate::protocol::stream::AUDIO;
         update_media(MediaState) => media, crate::protocol::stream::MEDIA;
-    }
-
-    /// The Updates catalog changed without changing the worker's current state.
-    /// A `Changed` signal from the update owner may also change history that
-    /// this snapshot does not carry, so it always publishes, but exactly once.
-    pub(crate) async fn replace_updates(&self, value: UpdateState) {
-        let mut snapshot = self.snapshot.write().await;
-        snapshot.updates = value;
-        self.publish(&mut snapshot, crate::protocol::stream::UPDATES);
     }
 
     /// Lid ownership is independently observed; policy I/O must not overwrite it.

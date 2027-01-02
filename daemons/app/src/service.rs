@@ -170,7 +170,7 @@ pub struct ApplicationService {
     /// database that they were read from, see [`crate::persistence::Storage::opening`].
     settings_updates: Arc<Mutex<u64>>,
     software: Arc<Mutex<Option<crate::software::Cache>>>,
-    // Serializes update-worker runs without blocking readers of the cache.
+    // Serializes the questions to the update daemon without blocking readers of the cache.
     software_refresh: Mutex<()>,
     software_revision: Arc<AtomicU64>,
     state_changes: watch::Sender<StateRevision>,
@@ -198,7 +198,7 @@ impl ApplicationService {
         let databases = Databases::start(config.store);
         let catalog = tokio::task::spawn_blocking(Catalog::load).await?;
         databases.preferences.opened(OPENING_WAIT).await;
-        let software = crate::software::Cache::new(config.update_worker);
+        let software = crate::software::Cache::new(config.runtime_dir.as_deref());
         let service =
             Self::build_with_catalog(config.runtime_dir, databases, Some(software), catalog);
         service.settle_persistence().await;

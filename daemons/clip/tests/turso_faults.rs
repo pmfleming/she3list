@@ -84,14 +84,14 @@ impl Fixture {
             store
                 .get(&self.entry.id, Some(self.entry.revision))
                 .unwrap()
-                .bytes,
+                .bytes(),
             OLD
         );
         assert_eq!(
             store
                 .get(&self.sibling.id, Some(self.sibling.revision))
                 .unwrap()
-                .bytes,
+                .bytes(),
             OTHER
         );
         let page = store.query(query("")).unwrap();
@@ -239,7 +239,7 @@ fn acknowledged_commit_survives_process_exit_without_destructors() {
     let revision = number(dir.path(), "committed-revision");
     let store = HistoryStore::open(&dir.path().join("history.db")).unwrap();
     assert_eq!(store.revision().unwrap(), revision);
-    assert_eq!(store.get(&id, Some(revision)).unwrap().bytes, OLD);
+    assert_eq!(store.get(&id, Some(revision)).unwrap().bytes(), OLD);
     assert_eq!(
         store.query(query("searchablemarker")).unwrap().entries[0].id,
         id
@@ -275,12 +275,12 @@ fn sigkill_during_a_large_write_leaves_the_whole_content_or_the_old_one() {
     let acknowledged = root.join("large-ack").exists();
     let store = HistoryStore::open(&fixture.path()).unwrap();
     let recovered = store.get(&fixture.entry.id, None).unwrap();
-    if recovered.bytes == OLD {
+    if recovered.bytes() == OLD {
         assert!(!acknowledged, "an acknowledged commit must never be lost");
         fixture.assert_old(&store, before);
     } else {
         assert_eq!(
-            recovered.bytes,
+            recovered.bytes(),
             large_payload(),
             "no torn or partial BLOB is acceptable"
         );
@@ -299,14 +299,14 @@ fn sigkill_during_a_large_write_leaves_the_whole_content_or_the_old_one() {
             store
                 .get(&fixture.sibling.id, Some(fixture.sibling.revision))
                 .unwrap()
-                .bytes,
+                .bytes(),
             OTHER
         );
         if acknowledged {
             assert_eq!(number(root, "large-ack"), before + 1);
         }
     }
-    let kept = u64::from(recovered.bytes != OLD) * LARGE_BYTES as u64;
+    let kept = u64::from(recovered.bytes() != OLD) * LARGE_BYTES as u64;
     assert_eq!(contents(root).iter().sum::<u64>(), kept, "no file is left");
     store.shutdown().unwrap();
 }

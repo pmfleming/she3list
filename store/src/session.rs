@@ -19,7 +19,6 @@ use crate::{
     written::{self, Found, LogNote},
 };
 use std::{
-    cell::Cell,
     collections::BTreeMap,
     fs, io,
     path::{Path, PathBuf},
@@ -459,9 +458,9 @@ pub(crate) struct Wish<'a> {
     pub(crate) answers: Option<Diagnosis>,
     /// The question is open.
     pub(crate) asked: bool,
-    /// Set if the log of another database was deleted because nothing of that may be kept,
-    /// whatever comes of the rest.
-    pub(crate) deleted_log: &'a Cell<bool>,
+    /// Called as soon as the log of another database was deleted because nothing of that may
+    /// be kept, whatever comes of the rest.
+    pub(crate) deleted_log: &'a dyn Fn(),
     /// Its owner keeps finding damage in this file that no check confirms.
     pub(crate) distrusted: bool,
 }
@@ -572,6 +571,7 @@ enum LogBeside {
     /// there. The engine would read it into this one, and put old pages over new ones.
     Strange {
         why: &'static str,
+        log: Mark,
         /// The database that it belonged to is known to be gone.
         gone: bool,
     },
@@ -616,6 +616,7 @@ fn log_of(layout: &Layout, main: Mark) -> io::Result<LogBeside> {
     };
     let foreign = |log: Mark| LogBeside::Strange {
         why: FOREIGN_LOG,
+        log,
         gone: before.contains(&log.identity),
     };
     Ok(match log {
@@ -627,6 +628,7 @@ fn log_of(layout: &Layout, main: Mark) -> io::Result<LogBeside> {
         {
             LogBeside::Strange {
                 why: STRANGE_LOG,
+                log,
                 gone: !unsure,
             }
         }
@@ -670,38 +672,64 @@ fn noted_logs(layout: &Layout, name: &str) -> io::Result<Vec<Identity>> {
 ///
 /// It is set aside. It is deleted if somebody has heard of this very log and has chosen to
 /// delete, and then the earlier ones go too, or if it belonged to a database that is gone and
-/// of which nothing may be kept. Whether it was deleted for that.
+/// of which nothing may be kept. `told` is called as soon as it is deleted for that, whatever
+/// goes wrong afterwards: it is away.
+///
+/// `judged` are the database and the log that do not fit. They are looked at again just before
+/// the log is moved, and once more when it has its new name: somebody may have put things right
+/// meanwhile, and the log that is there by then may be the own one of the database, and have
+/// changes that are nowhere else. Then it stays or gets its name back, and both are judged anew.
 ///
 /// It gets another name in any case, and what is deleted has that name and is the log that was
-/// looked at. So if somebody puts another one there meanwhile, that stays.
+/// judged. So if somebody puts another one there meanwhile, that stays.
 fn take_log_away(
     layout: &Layout,
+    judged: (Option<Sight>, Mark),
     gone: bool,
     choice: Option<Chose>,
+    told: &dyn Fn(),
     faults: &Faults,
-) -> io::Result<bool> {
-    let log = log_beside(layout);
+) -> Result<(), NotOpened> {
+    let (database, log) = judged;
     let asked_about = files::read_line::<Mark>(&layout.asked(), "log")?;
-    let chosen = asked_about.is_some()
-        && asked_about == log
+    let chosen = asked_about == Some(log)
         && choice
             .is_some_and(|choice| choice.deletes && choice.answers == Some(Diagnosis::ForeignLog));
     let not_kept = gone && layout.copies == Copies::Never;
-    let aside = files::part(&layout.main(), faults)?;
-    let (was, now) = (layout.log(), aside.display());
-    let was = was.display();
-    if !(chosen || not_kept) || Mark::of(&aside) != log {
+    let (main, place) = (layout.main(), layout.log());
+    let are_judged = |place: &Path| {
+        Ok::<_, io::Error>(Sight::of(&main)? == database && Mark::of(place) == Some(log))
+    };
+    let both = [place.as_path(), main.as_path()];
+    faults.replace_one_of(Fault::LogBeforeParting, &both)?;
+    let still = are_judged(&place)?;
+    faults.replace_one_of(Fault::LogAtParting, &both)?;
+    let aside = if still {
+        files::part(&main, faults, are_judged)?
+    } else {
+        None
+    };
+    let Some(aside) = aside else {
+        return Err(NotOpened::new(Waiting::Opening, REPLACED));
+    };
+    let (was, now) = (place.display(), aside.display());
+    if !(chosen || not_kept) {
         tracing::warn!(%was, %now, "a log that is not the one of the database is set aside");
-        return Ok(false);
+        return Ok(());
     }
+    let deleted = || {
+        tracing::warn!(%was, chosen, "a log that is not the one of the database is deleted");
+    };
     if chosen {
         files::delete_foreign_logs(layout)?;
-    } else {
-        files::remove(&aside)?;
-        files::sync_directory(&layout.directory)?;
+        deleted();
+        return Ok(());
     }
-    tracing::warn!(%was, chosen, "a log that is not the one of the database is deleted");
-    Ok(!chosen)
+    files::remove(&aside)?;
+    deleted();
+    told();
+    faults.fail(Fault::DeletedLogNotSynced)?;
+    Ok(files::sync_directory(&layout.directory)?)
 }
 
 /// The database has everything, nothing is missing if its log is not there at the next
@@ -935,6 +963,7 @@ pub(crate) fn open(
     let main = layout.main();
     files::no_directory_beside(&main)?;
     let begun = if alone {
+        files::return_log(&main)?;
         Report::unfinished(layout)?
     } else {
         None
@@ -988,17 +1017,16 @@ pub(crate) fn open(
     };
     let mut log = look_beside()?;
     let goes_on = wish.without_log && same && wish.answers == Some(Diagnosis::ForeignLog);
-    if let LogBeside::Strange { gone, .. } = log
+    if let LogBeside::Strange {
+        gone, log: strange, ..
+    } = log
         && (goes_on || !matches!(chosen, Chosen::Nothing | Chosen::Keep))
     {
         // Nobody has looked at this database without that log yet. It may be sound, and then
         // it stays, whatever was chosen. Its own log may be missing as well.
-        if take_log_away(layout, gone, choice, &config.faults)? {
-            wish.deleted_log.set(true);
-        }
-        config
-            .faults
-            .replace(Fault::LogAfterParting, &layout.log())?;
+        let (judged, faults) = ((judged, strange), &config.faults);
+        take_log_away(layout, judged, gone, choice, wish.deleted_log, faults)?;
+        faults.replace(Fault::LogAfterParting, &layout.log())?;
         log = look_beside()?;
         if matches!(log, LogBeside::Strange { .. }) {
             // Somebody has put another one there meanwhile, and nobody has answered

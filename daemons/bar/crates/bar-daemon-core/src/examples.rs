@@ -8,7 +8,7 @@ use serde_json::Value;
 
 use crate::{
     display_policy::DisplayPolicyState,
-    model::{BarSnapshot, CompositorState, UpdateState, WorkAreaState, WorkspaceState},
+    model::{BarSnapshot, CompositorState, WorkAreaState, WorkspaceState},
     state::StateStore,
 };
 
@@ -56,10 +56,6 @@ pub(crate) fn snapshot() -> BarSnapshot {
         osd_hardware: examples::osd_hardware(),
         notifications: examples::notifications(),
         notification_active: examples::notification_active(),
-        updates: UpdateState {
-            available: true,
-            ..Default::default()
-        },
         timezone: examples::timezone(),
     }
 }
@@ -83,7 +79,6 @@ pub(crate) async fn publish(state: &StateStore, snapshot: BarSnapshot) {
     state
         .update_notification_active(snapshot.notification_active)
         .await;
-    state.update_updates(snapshot.updates).await;
     state.update_timezone(snapshot.timezone).await;
 }
 

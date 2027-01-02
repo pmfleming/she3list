@@ -15,7 +15,7 @@ the compiler named in `rust-toolchain.toml` from rust-overlay, not from nixpkgs.
 | `clip` | `clip-daemon` | `clip-daemon` |
 | `nm` | `nm-daemon` | `nm-daemon`, `nm-cast-policy`, `nm-portal-launch`, `nm-credential-migrate` |
 | `storage` | `storage-daemon` | `storage-daemon` |
-| `update` | `update-daemon` | `update-worker`, `ai-tools`, `shelllist-update-session` |
+| `update` | `update-daemon` | `update-daemon`, `update-worker`, `ai-tools`, `update-observation-reader`, `update-ledger` |
 
 Review notes and older documents inside these directories describe the separate
 repositories. Where they mention `../daemon-framework`, sibling checkouts or
@@ -86,6 +86,7 @@ develop .#clip` adds the desktop programs for clip's live acceptance runs.
 ## Moving a daemon to the binary socket
 
 `app` was moved first, and then `storage`, which had no socket before and is smaller.
+`update` shows a daemon that also talks to programs of root.
 [The steps and the traps](../framework/docs/move-to-the-socket.md) are
 with the framework.
 
@@ -108,8 +109,8 @@ RestartMaxDelaySec=30
 
 The last two need systemd 254. A service that is stopped, or that ends without an error, stays
 down until it is started, or called over D-Bus if it has a file for that. `app-daemon`,
-`nm-daemon` and `storage-daemon` have none: only the session starts them. Somebody who calls or
-starts a service while it waits does not wait with it: systemd starts it at once.
+`nm-daemon`, `storage-daemon` and `update-daemon` have none: only the session starts them. Somebody
+who calls or starts a service while it waits does not wait with it: systemd starts it at once.
 
 systemd counts the restarts until the service is stopped, started by hand after a stop, or
 `systemctl --user reset-failed` is used. A long healthy run does not set the count back: after

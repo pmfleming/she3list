@@ -1,5 +1,4 @@
 //! Serialized, bounded relational history storage. No history projection is cached.
-mod archive;
 mod contents;
 mod database;
 mod engine;
@@ -10,7 +9,6 @@ mod replacement;
 mod schema;
 mod search;
 mod upgrade;
-pub use archive::ImportReport;
 pub use search::Search;
 pub(crate) use search::searched_text;
 #[cfg(test)]
@@ -21,9 +19,11 @@ use crate::{
     backend::{BackendError, BackendResult, EntryTarget},
     model::{EntrySummary, HistoryPage, HistoryQuery},
 };
+use clip_api::params;
 use contents::{Contents, same};
-use database::Content;
+use database::{Content, path_text};
 use prepared::{Body, Prepared};
+use shelllist_daemon_core::socket::Secret;
 use std::{
     collections::HashSet,
     io::Read,
@@ -88,13 +88,20 @@ impl Default for StorePolicy {
         }
     }
 }
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub struct StoredEntry {
     pub summary: EntrySummary,
     /// Captured MIME, distinct from the UI's resolved semantic image/file MIME.
     pub mime: String,
-    pub bytes: Vec<u8>,
+    pub bytes: Secret<params::Content>,
 }
+
+impl StoredEntry {
+    pub fn bytes(&self) -> &[u8] {
+        self.bytes.reveal_secret().as_ref()
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ArtifactRecord {
     pub path: PathBuf,
@@ -268,7 +275,7 @@ impl HistoryStore {
             .lock()
             .map_err(|_| BackendError::unavailable("History submission lock failed"))?;
         if state.sender.is_none() {
-            return Err(BackendError::unavailable("History storage is closed"));
+            return Err(BackendError::stopping("History storage is closed"));
         }
         if bytes > QUEUE_BYTE_BUDGET.saturating_sub(state.bytes) {
             return Err(BackendError::unavailable(
@@ -330,7 +337,7 @@ impl HistoryStore {
         // Only shutdown clears the sender, so a disconnected receiver behind a
         // live sender means the worker died, possibly inside a transaction.
         match send {
-            None => return Err(BackendError::unavailable("History storage is closed")),
+            None => return Err(BackendError::stopping("History storage is closed")),
             Some(Err(mpsc::TrySendError::Full(_))) => {
                 return Err(BackendError::unavailable("History queue is full"));
             }
@@ -419,7 +426,7 @@ impl HistoryStore {
         Ok(StoredEntry {
             summary,
             mime,
-            bytes,
+            bytes: Secret::new(bytes.into()),
         })
     }
     /// What lists show of an entry. Its content is not read.
@@ -562,11 +569,7 @@ impl HistoryStore {
     }
     pub fn artifact_get(&self, path: impl AsRef<Path>) -> BackendResult<Option<ArtifactRecord>> {
         validate_path(path.as_ref())?;
-        let path = path
-            .as_ref()
-            .to_str()
-            .ok_or_else(|| crate::backend::invalid_data("Artifact path must be UTF-8"))?
-            .to_owned();
+        let path = path_text(path.as_ref())?.into_owned();
         self.call(move |db| db.artifact_get(&path))
     }
     pub fn artifact_candidates(
@@ -608,8 +611,11 @@ impl HistoryStore {
         self.call_mut(|db| db.clear_inline_echoes())
     }
 }
+/// The longest name of an entry. The daemon gives shorter ones.
+pub(crate) const MAX_ID_BYTES: usize = 128;
+
 fn validate_id(id: &str) -> BackendResult<()> {
-    if id.len() > 128 {
+    if id.len() > MAX_ID_BYTES {
         return Err(crate::backend::invalid_data(
             "Clipboard entry ID is too long",
         ));

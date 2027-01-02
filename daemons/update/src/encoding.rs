@@ -63,6 +63,11 @@ pub fn fingerprint(value: &Value) -> Result<String> {
 }
 
 #[cfg(test)]
+#[expect(
+    clippy::disallowed_macros,
+    clippy::disallowed_methods,
+    reason = "the encoding under test is JSON"
+)]
 mod tests {
     use super::*;
     use serde_json::json;
