@@ -490,6 +490,33 @@ async fn more_is_left_than_is_shown_and_all_of_it_can_be_named() {
 }
 
 #[test]
+fn one_look_at_the_processes_is_enough_before_all_the_sessions_of_a_request() {
+    const MANY: usize = 6;
+    let scratch = Scratch::new();
+    let sessions = more_sessions(&scratch, 2 * MANY);
+    let snapshot = scratch.measured(now());
+    let (left, whole) = sessions.split_at(MANY);
+    for session in left {
+        stop_in(&scratch, &snapshot, session);
+    }
+    let names = |sessions: &[PathBuf]| -> Vec<String> {
+        let name = |it: &PathBuf| it.file_name().unwrap().to_str().unwrap().to_owned();
+        sessions.iter().map(name).collect()
+    };
+    let looks = |sessions: &[PathBuf]| {
+        let names = names(sessions);
+        let names: Vec<_> = names.iter().map(String::as_str).collect();
+        caches::LOOKS.set(0);
+        let run = scratch.run(&snapshot, Trigger::Manual, &names);
+        (run.removed, caches::LOOKS.get())
+    };
+    // What is left is where nobody new gets at it.
+    assert_eq!(looks(left), (MANY, 1));
+    // And once more for each, when it has been taken out.
+    assert_eq!(looks(whole), (2 * MANY, 1 + MANY));
+}
+
+#[test]
 fn what_a_stopped_pressure_run_has_left_goes_though_the_space_came_back() {
     use crate::model::GIB;
     let triggers = [Trigger::Manual, Trigger::Shutdown, Trigger::Housekeeping];

@@ -10,6 +10,7 @@ use crate::{
 };
 use anyhow::Result;
 use std::{
+    cell::OnceCell,
     collections::HashSet,
     path::{Path, PathBuf},
     sync::atomic::{AtomicBool, Ordering},
@@ -363,6 +364,8 @@ struct Pass<'a> {
     proc: &'a Path,
     slice: Duration,
     pause: &'a dyn Fn(),
+    // This user's processes, as they were when this cleanup first needed to know.
+    processes: OnceCell<caches::Processes>,
     cancel: &'a AtomicBool,
     deadline: Instant,
     // The free space a pressure run works towards; None for other triggers.
@@ -404,6 +407,7 @@ impl<'a> Pass<'a> {
             proc: cleanup.proc,
             slice: cleanup.slice,
             pause: cleanup.pause,
+            processes: OnceCell::new(),
             cancel,
             deadline,
             target,

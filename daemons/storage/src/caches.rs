@@ -331,6 +331,9 @@ fn uuid(name: &[u8]) -> bool {
             _ => b.is_ascii_digit() || (b'a'..=b'f').contains(b),
         })
 }
+// How often this thread has looked at all processes.
+#[cfg(test)]
+thread_local!(pub(crate) static LOOKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) });
 // What this user's processes refer to: their command lines, working
 // directories, open files and the files in their memory, read once from a proc directory.
 #[derive(Debug, Default)]
@@ -343,6 +346,8 @@ pub(crate) struct Processes {
 }
 impl Processes {
     pub(crate) fn read(proc: &Path) -> Self {
+        #[cfg(test)]
+        LOOKS.set(LOOKS.get() + 1);
         let mut processes = Self::default();
         let Ok(entries) = fs::read_dir(proc) else {
             processes.unknown = true;

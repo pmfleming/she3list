@@ -436,8 +436,10 @@ impl Pass<'_> {
         still_in_place(locks.iter().chain(batch.unwrap_or_default()))?;
         let held = hold_locks(kind, &tree)?;
         ensure!(!(self.activity)(kind), "Cache became active");
+        // One look for all the sessions of a cleanup: this is before anything is moved, and
+        // the one that decides is after that.
         ensure!(
-            kind != Kind::AgentScratch || !caches::Processes::read(self.proc).using(path),
+            kind != Kind::AgentScratch || !self.processes().using(path),
             "In use by an agent session"
         );
         Ok(Verified {
@@ -446,6 +448,9 @@ impl Pass<'_> {
             locks,
             _held: held,
         })
+    }
+    fn processes(&self) -> &caches::Processes {
+        (self.processes).get_or_init(|| caches::Processes::read(self.proc))
     }
     // The freshly measured tree is the one the plan was made from.
     fn expected(&self, candidate: &Candidate, tree: &tree::Tree) -> Result<()> {
@@ -508,12 +513,13 @@ impl Pass<'_> {
     // anybody since.
     pub(super) fn finish_leftovers(&mut self) -> Result<bool> {
         let (policy, owners, proc) = (self.policy, self.owners, self.proc);
-        let pins = Pins::of(policy);
-        let unattended = self.run.trigger.unattended();
+        let (pins, unattended) = (Pins::of(policy), self.run.trigger.unattended());
+        // Nobody who is not in it by now can still get at it.
+        let processes = std::mem::take(&mut self.processes);
         let may = |record: &Record, at: &Path| {
             let asked = on_request(record.kind);
             let in_use = || {
-                let processes = caches::Processes::read(proc);
+                let processes = processes.get_or_init(|| caches::Processes::read(proc));
                 processes.using(&record.path) || processes.inside(at)
             };
             owners.include(record.kind, &record.owner)
@@ -522,7 +528,10 @@ impl Pass<'_> {
                 && !(asked && (unattended || in_use()))
         };
         let (vault, run, stop) = self.removing();
-        vault.finish(&may, &mut Count { run, stop: &stop })
+        let finished = vault.finish(&may, &mut Count { run, stop: &stop });
+        drop(stop);
+        self.processes = processes;
+        finished
     }
     fn removing(&mut self) -> (&Vault, &mut Run, impl Fn() -> bool + use<'_>) {
         let (cancel, expired, deadline) = (self.cancel, self.expired, self.deadline);
