@@ -26,7 +26,18 @@ connection's operations.
 Cancellation requests that the owned worker stop. An independent reaper retains
 the active entry/admission until its future drops and terminal state is recorded,
 even if the caller of the cancellation disappears. `CancelOperation` answers with that
-terminal state, and a repeated cancellation waits for the same one; it is not rollback.
+terminal state; it is not rollback. A second cancellation **during** the first waits for the
+same terminal state. One **after** the end is refused as `NoRequest::NotKnown`, whatever the
+end was: `OperationStatus` still tells it for as long as it is retained.
+
+The reaper has a limit. A worker that has not stopped ten seconds after it was told to ends as
+`Failed(Said(Late))`, not as `Cancelled`: it may still do something, and the backend begins
+nothing else with the device while it does. A pairing that is given up, by a cancellation or by
+the loss of its owner, keeps its device taken until BlueZ has answered `Pair`, and for five
+seconds at most; BlueZ is told `CancelPairing` until then. After these five seconds the log
+says that BlueZ did not end it, and BlueZ itself refuses the next pairing for as long as it is
+busy with that one.
+
 Owner loss uses cancellation, preserving another owner's work and device gates.
 Callers must retain their connection through completion; losing it cancels owned work, not
 already-dispatched effects.

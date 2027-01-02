@@ -109,16 +109,18 @@ pub(super) fn decode(objects: &ManagedObjects) -> Result<Vec<AdapterObjects>> {
     Ok(adapters.into_values().collect())
 }
 
+pub(in crate::bluez) fn path_of_device(adapter: &str, address: Address) -> String {
+    let address = address.to_string().replace(':', "_");
+    format!("{PATH_PREFIX}{adapter}/dev_{address}")
+}
+
 /// `Some(connected)` while BlueZ still exports the device, `None` once it is gone.
 pub(in crate::bluez) fn device_connection(
     objects: &ManagedObjects,
     adapter: &str,
     address: Address,
 ) -> Option<bool> {
-    let path = format!(
-        "{PATH_PREFIX}{adapter}/dev_{}",
-        address.to_string().replace(':', "_")
-    );
+    let path = path_of_device(adapter, address);
     let properties = objects
         .iter()
         .find(|(candidate, _)| candidate.as_str() == path)?

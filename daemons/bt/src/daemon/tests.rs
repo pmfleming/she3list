@@ -35,6 +35,8 @@ pub(crate) type ScanningCalls = Arc<StdMutex<Vec<(Option<String>, bool)>>>;
 struct TestBackend {
     /// What is done with a device comes to an end.
     complete: bool,
+    /// It holds its thread for so long, and cannot be stopped before that.
+    works: std::time::Duration,
     fail_scan_stop: Arc<AtomicBool>,
     scanning: ScanningCalls,
     adapter: Arc<adapter::Effects>,
@@ -113,6 +115,7 @@ impl BluetoothBackend for TestBackend {
         progress: OperationProgress,
     ) -> Result<After> {
         progress(Stage::Connecting);
+        std::thread::sleep(self.works);
         if self.complete {
             self.snapshot().await.map(Some)
         } else {
@@ -143,6 +146,14 @@ pub(crate) fn test_backend(
         complete,
         fail_scan_stop: Arc::new(fail_scan_stop.into()),
         scanning,
+        ..Default::default()
+    })
+}
+
+/// What is done with a device holds its thread for so long.
+pub(super) fn stubborn_backend(works: std::time::Duration) -> Arc<dyn BluetoothBackend> {
+    Arc::new(TestBackend {
+        works,
         ..Default::default()
     })
 }

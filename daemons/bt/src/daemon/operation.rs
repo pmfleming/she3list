@@ -9,14 +9,14 @@ use bt_api::{
     MAX_ENDED_OPERATIONS, OPERATION_RETENTION_SECONDS,
     bluetooth::After,
     params::{DeviceOperation, DeviceOperationParams},
-    refusals::{NoRequest, NotBegun},
+    refusals::{Fault, NoRequest, NotBegun, Trouble},
     requests::{Operation, Operations, Stage},
 };
 use shelllist_daemon_core::{
     OperationLimits, OwnedOperation, OwnedOperations, RecentResults,
     socket::{Answer, NotDone, Refused, Unknown},
 };
-use tokio::{sync::watch, task::JoinHandle};
+use tokio::{sync::watch, task::JoinHandle, time::timeout};
 
 use crate::{
     backend::{BluetoothBackend, OperationProgress, fault},
@@ -27,6 +27,9 @@ use crate::{
 mod tests;
 
 const TERMINAL_RETENTION: Duration = Duration::from_secs(OPERATION_RETENTION_SECONDS);
+/// How long a worker may take to stop after it was told to. It stops at its next wait, and no
+/// step of an operation holds its thread for long: what would do that has a thread of its own.
+const WORKER_LIMIT: Duration = Duration::from_secs(10);
 /// How long the end of the daemon waits for operations that are being cancelled. They are
 /// told to end, and need no answer for it.
 const STOP_LIMIT: Duration = Duration::from_secs(1);
@@ -90,6 +93,7 @@ pub(super) struct OperationCoordinator {
     // Active -> retained terminal and publication are one critical section.
     state: Mutex<State>,
     cancellations: Finishing,
+    worker_limit: Duration,
     stopping: Stopping,
 }
 
@@ -102,6 +106,7 @@ impl OperationCoordinator {
                 recent: RecentResults::new(MAX_ENDED_OPERATIONS, Some(TERMINAL_RETENTION)),
             }),
             cancellations: Finishing::default(),
+            worker_limit: WORKER_LIMIT,
             stopping,
         })
     }
@@ -217,12 +222,22 @@ impl OperationCoordinator {
             if let Some(worker) = running.worker.take() {
                 worker.abort();
                 // The operation stays where it is, and its device taken, until the worker has
-                // stopped.
+                // stopped and BlueZ has ended what it was doing for it.
                 let (coordinator, id) = (Arc::clone(self), request_id.to_owned());
+                let device_key = running.steps.borrow().device_key.clone();
                 self.cancellations.spawn(async move {
-                    let _ = worker.await;
-                    tracing::info!(request_id = %id, "operation on a device cancelled; what it did stays");
-                    coordinator.state().end(&id, Stage::Cancelled, None);
+                    let stopped = timeout(coordinator.worker_limit, worker).await;
+                    let stage = if stopped.is_ok() {
+                        coordinator.backend.settled(&device_key).await;
+                        tracing::info!(request_id = %id, "operation on a device cancelled; what it did stays");
+                        Stage::Cancelled
+                    } else {
+                        // It may still do something. The backend begins nothing else with the
+                        // device as long as it does.
+                        tracing::error!(request_id = %id, "an operation on a device does not stop");
+                        Stage::Failed(Fault::Said(Trouble::Late))
+                    };
+                    coordinator.state().end(&id, stage, None);
                 });
             }
             running.steps.subscribe()
@@ -242,9 +257,8 @@ impl OperationCoordinator {
             let owned = owned.filter(|(_, it)| it.owner.as_deref() == Some(owner));
             owned.map(|(id, _)| id.clone()).collect()
         };
-        for id in ids {
-            let _ = self.cancel(&id, owner).await;
-        }
+        // All at once: each may have to wait for BlueZ.
+        futures::future::join_all(ids.iter().map(|id| self.cancel(id, owner))).await;
     }
 
     /// Ends the operations that still run, without a word to their callers.

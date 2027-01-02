@@ -18,6 +18,7 @@ pub const ATTIC: &str = "/org/bluez/hci1";
 pub enum Error {
     #[zbus(error)]
     ZBus(zbus::Error),
+    AuthenticationCanceled(String),
     AuthenticationFailed(String),
     AuthenticationTimeout(String),
     DoesNotExist(String),
@@ -249,6 +250,8 @@ impl Adapter {
 struct Link {
     paired: bool,
     connected: bool,
+    /// A pairing is under way, and this ends it.
+    pairing: Option<Arc<tokio::sync::Notify>>,
 }
 
 pub struct Device {
@@ -272,6 +275,7 @@ impl Device {
             link: Mutex::new(Link {
                 paired,
                 connected: false,
+                pairing: None,
             }),
             alias: name.into(),
             trusted: false,
@@ -303,8 +307,25 @@ impl Device {
 #[zbus::interface(name = "org.bluez.Device1")]
 impl Device {
     async fn pair(&self, #[zbus(signal_emitter)] emitter: SignalEmitter<'_>) -> Result<(), Error> {
+        let cancelled = Arc::new(tokio::sync::Notify::new());
+        lock(&self.link).pairing = Some(Arc::clone(&cancelled));
+        let goes_on = tokio::select! {
+            () = self.radio.held.pass("Pair") => true,
+            () = cancelled.notified() => false,
+        };
+        lock(&self.link).pairing = None;
+        if !goes_on {
+            return Err(Error::AuthenticationCanceled("made up".into()));
+        }
         lock(&self.link).paired = true;
         Ok(self.paired_changed(&emitter).await?)
+    }
+    async fn cancel_pairing(&self) -> Result<(), Error> {
+        self.radio.held.pass("CancelPairing").await;
+        let pairing = lock(&self.link).pairing.clone();
+        let pairing = pairing.ok_or_else(|| Error::DoesNotExist("made up".into()))?;
+        pairing.notify_one();
+        Ok(())
     }
     async fn connect(
         &self,

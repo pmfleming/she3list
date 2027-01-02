@@ -347,6 +347,12 @@ macro_rules! impl_recovering_backend {
                 self.current()?.remember_audio_profile(device_key, profile_key)
             }
 
+            async fn settled(&self, device_key: &str) {
+                if let Ok(current) = self.current() {
+                    current.settled(device_key).await;
+                }
+            }
+
             $(async fn $name(&self, $($argument: $type),*) -> Result<$output> {
                 self.current()?.$name($($argument),*).await
             })+

@@ -89,6 +89,9 @@ pub trait BluetoothBackend: Send + Sync {
         device_key: &str,
         change: &DevicePolicyChange,
     ) -> Result<After>;
+    /// Returns when nothing is under way any more with the device of an operation that was broken
+    /// off. It has a limit of its own.
+    async fn settled(&self, _device_key: &str) {}
     /// Persist only, without reacquiring the caller-held device gate.
     fn remember_audio_profile(&self, _device_key: &str, _profile_key: &str) -> Result<()> {
         anyhow::bail!("audio profile persistence is unavailable")

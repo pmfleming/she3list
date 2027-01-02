@@ -1,5 +1,5 @@
 use super::*;
-use crate::daemon::tests::test_backend;
+use crate::daemon::tests::{stubborn_backend, test_backend};
 
 fn coordinator(complete: bool) -> Arc<OperationCoordinator> {
     let backend = test_backend(complete, false, Default::default());
@@ -163,6 +163,23 @@ async fn a_list_of_operations_has_no_state_of_the_devices() {
     let recent = c.of("owner").recent;
     assert_eq!(recent.len(), 3);
     assert!(recent.iter().all(|it| it.snapshot.is_none()));
+}
+
+/// It holds its thread and cannot be stopped. Whoever cancels it is not kept waiting, and is
+/// not told that it has stopped.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_worker_that_does_not_stop_keeps_nobody_waiting() {
+    let backend = stubborn_backend(Duration::from_secs(2));
+    let mut c = OperationCoordinator::new(backend, Default::default());
+    Arc::get_mut(&mut c).unwrap().worker_limit = Duration::from_millis(50);
+    let id = start(&c, "device", "owner").unwrap().request_id;
+    let mut steps = c.follow(&id, "owner").unwrap();
+    until(&mut steps, Stage::Connecting).await;
+    let ended = soon(async { tokio::join!(c.cancel(&id, "owner"), c.cancel(&id, "owner")) });
+    let (first, second) = ended.await;
+    let first = first.unwrap();
+    assert_eq!(first.stage, Stage::Failed(Fault::Said(Trouble::Late)));
+    assert_eq!(second, Ok(first));
 }
 
 /// One caller cannot take all the room there is.

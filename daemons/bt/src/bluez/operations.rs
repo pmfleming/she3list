@@ -234,12 +234,16 @@ impl DeviceEffects<'_> {
             bail!("Fast Pair provider is unavailable");
         }
         (self.progress)(Stage::Pairing);
-        operation_timeout(
-            Duration::from_secs(75),
-            "pair Bluetooth device",
-            self.device.pair(),
-        )
-        .await?;
+        let backend = self.backend;
+        backend
+            .pairings
+            .pair(
+                &backend.tasks,
+                &backend.system_bus,
+                self.key,
+                self.device.clone(),
+            )
+            .await?;
         if let Some(provider) = self.fast_pair() {
             provider
                 .note_pairing(self.device.adapter_name(), self.device.address(), true)

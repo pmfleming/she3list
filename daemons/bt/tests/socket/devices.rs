@@ -17,7 +17,7 @@ use shelllist_daemon_core::socket::{Ended, Event, Refused};
 use super::{
     ATTIC, BELL, Caller, KEYBOARD, LANTERN, NOBODY, Story, answer, ask,
     bluez::{Connects, Error},
-    device, until,
+    device, peer, until,
 };
 
 const NOT_KNOWN: Refused<NoRequest> = Refused::Said(NoRequest::NotKnown);
@@ -356,4 +356,89 @@ async fn that_an_adapter_is_switched_on_and_that_sound_is_waited_for_is_told() {
     story
         .until_state(|it| device(it, LANTERN).state.connected)
         .await;
+}
+
+/// Both wait until BlueZ has ended the pairing, and hear the same. Later it is over, and there
+/// is nothing to cancel.
+#[tokio::test]
+async fn two_cancellations_at_once_have_one_end() {
+    let mut story = Story::begins().await;
+    let keyboard = story.finds(KEYBOARD).await;
+    let pair = with(&keyboard, DeviceOperation::PAIR);
+    let held = story.radio.held.clone();
+    held.hold("Pair");
+    held.hold("CancelPairing");
+    let mut asked = story.caller.ask::<OperateDevice>(&pair).await.unwrap();
+    let request_id = asked.answer().await.unwrap().unwrap().request_id;
+    story.is_held("Pair").await;
+    let which = RequestParams { request_id };
+    let mut first = story.caller.ask::<CancelOperation>(&which).await.unwrap();
+    let mut second = story.caller.ask::<CancelOperation>(&which).await.unwrap();
+    story.is_held("CancelPairing").await;
+    let now = ask::<OperationStatus>(&mut story.caller, &which).await;
+    assert_eq!(now.stage, Stage::Pairing);
+    let busy = answer::<OperateDevice>(&mut story.caller, &pair).await;
+    assert_eq!(busy, Err(Refused::Said(NotBegun::DeviceBusy)));
+
+    held.answer("CancelPairing");
+    let first = first.answer().await.unwrap().unwrap();
+    assert_eq!(first.stage, Stage::Cancelled);
+    assert_eq!(second.answer().await.unwrap(), Ok(first));
+    let third = answer::<CancelOperation>(&mut story.caller, &which).await;
+    assert_eq!(third, Err(NOT_KNOWN));
+
+    // The next pairing is not the one that was cancelled.
+    held.answer("Pair");
+    let mut asked = story.caller.ask::<OperateDevice>(&pair).await.unwrap();
+    asked.answer().await.unwrap().unwrap();
+    let over = |it: &Operation| it.stage.is_over();
+    let last = asked.then().until(over).await.unwrap();
+    assert_eq!(last.stage, Stage::Completed);
+}
+
+/// The caller goes in the middle of a pairing. The device is free when BlueZ has ended that, or
+/// has had enough time for it.
+#[tokio::test]
+async fn a_pairing_ends_with_its_connection_before_another_one_begins() {
+    let mut story = Story::begins().await;
+    let keyboard = story.finds(KEYBOARD).await;
+    let pair = with(&keyboard, DeviceOperation::PAIR);
+    let held = story.radio.held.clone();
+    for answers in [true, false] {
+        held.calls.lock().unwrap().clear();
+        held.hold("Pair");
+        held.hold("CancelPairing");
+        let mut other = story.other().await;
+        let mut asked = other.ask::<OperateDevice>(&pair).await.unwrap();
+        asked.answer().await.unwrap().unwrap();
+        story.is_held("Pair").await;
+        drop((asked, other));
+        story.is_held("CancelPairing").await;
+        let busy = answer::<OperateDevice>(&mut story.caller, &pair).await;
+        assert_eq!(busy, Err(Refused::Said(NotBegun::DeviceBusy)));
+        let now = story.state().await;
+        assert!(!device(&now, KEYBOARD).state.paired);
+        if answers {
+            held.answer("CancelPairing");
+        }
+        // Something harmless, which the made-up BlueZ also refuses nobody.
+        let trust = with(&keyboard, DeviceOperation::SetTrusted(false));
+        let since = std::time::Instant::now();
+        let asked = loop {
+            let mut asked = story.caller.ask::<OperateDevice>(&trust).await.unwrap();
+            if asked.answer().await.unwrap().is_ok() {
+                break asked;
+            }
+            assert!(
+                since.elapsed() < peer::PATIENCE,
+                "never: the device is free"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        };
+        // The made-up device does nothing else while it is busy with the cancellation.
+        held.release();
+        let over = |it: &Operation| it.stage.is_over();
+        let last = asked.then().until(over).await.unwrap();
+        assert_eq!(last.stage, Stage::Completed);
+    }
 }

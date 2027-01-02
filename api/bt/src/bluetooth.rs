@@ -166,7 +166,8 @@ shelllist_daemon_core::declare_api! {
             refuses: NoRequest, handler: operation_status, policy: READ,
             example: RequestParams { request_id: "operation-example".into() },
         }
-        /// Answers when the operation has stopped. What it has done is not undone.
+        /// Answers when the operation has stopped. What it has done is not undone. A second one
+        /// while it stops waits for the same end; once it has ended, it is `NotKnown`.
         CancelOperation {
             name: "bluetooth.operation.cancel", params: RequestParams, result: Operation,
             refuses: NoRequest, handler: cancel_operation, policy: EFFECT,

@@ -39,6 +39,7 @@ mod link_signal;
 mod monitor;
 mod observations;
 mod operations;
+mod pairings;
 mod recovery;
 mod snapshot;
 
@@ -107,6 +108,7 @@ pub struct BluezBackend {
     providers: Providers,
     management: Arc<ManagementStore>,
     keyring: Arc<Keyring>,
+    pairings: pairings::Pairings,
     radio_switch: Option<RadioSwitch>,
     tasks: crate::task::TaskGroup,
     sleeping: tokio::sync::watch::Sender<bool>,
@@ -191,6 +193,7 @@ impl BluezBackend {
             providers,
             management,
             keyring,
+            pairings: pairings::Pairings::default(),
             radio_switch: config.radio_switch.clone(),
             tasks: crate::task::TaskGroup::default(),
             sleeping: tokio::sync::watch::channel(false).0,
@@ -691,6 +694,10 @@ impl BluetoothBackend for BluezBackend {
         Ok(after(self.snapshot().await))
     }
 
+    async fn settled(&self, device_key: &str) {
+        self.pairings.settled(device_key).await;
+    }
+
     fn remember_audio_profile(&self, device_key: &str, profile_key: &str) -> Result<()> {
         self.management.update_device_policy(
             device_key,
@@ -739,6 +746,7 @@ impl BluetoothBackend for BluezBackend {
         tracing::info!(%device_key, operation = ?operation.kind(), "Bluetooth device operation started");
         let gate = crate::task::device_gate(device_key);
         let _exclusive = gate.lock().await;
+        self.pairings.settled(device_key).await;
         let (adapter, device) = self.find_device(device_key).await?;
         let policy = self.management.device_policy(device_key);
         // Sony noise control is a separate vendor channel, not a Fast Pair control.
