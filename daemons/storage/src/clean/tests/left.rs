@@ -86,44 +86,163 @@ fn what_is_moved_later_into_what_was_taken_out_goes_back_however_old_it_is() {
     }
 }
 
+// As `chown -R` over a whole home does it, also where nothing changes.
+fn owned_once_more(links: &Path, state: &str) {
+    for link in tree_files(links) {
+        if link.extension().is_some_and(|it| it == state) {
+            let (here, uid) = (rustix::fs::CWD, Some(rustix::process::getuid()));
+            rustix::fs::chownat(here, link, uid, None, AtFlags::SYMLINK_NOFOLLOW).unwrap();
+        }
+    }
+}
+
 #[test]
-fn a_single_file_that_somebody_writes_while_it_waits_goes_back_with_its_old_time_too() {
-    for writes in [true, false] {
-        let (_temp, config, modules) = node_modules();
-        // It is moved by itself, since the folder that it is in stays.
-        let path = modules.join("0.js");
-        fs::write(&path, "0.js").unwrap();
-        fs::remove_dir_all(modules.join("pkg")).unwrap();
-        let mut file = File::options().append(true).open(&path).unwrap();
-        let written = file.metadata().unwrap().modified().unwrap();
-        let removals = state::removals(&config);
-        let compared = || {
-            tree_files(&removals)
-                .iter()
-                .any(|it| it.extension().is_some_and(|it| it == "gone"))
-        };
-        let at = now() + 31 * DAY;
-        let snapshot = measured(&config, at, &idle);
-        let stop = |_| compared();
-        let stopped = run(&config, &snapshot, Trigger::Shutdown, at, &idle, &stop);
-        assert!(stopped.timed_out && compared(), "{stopped:?}");
-        assert_eq!((stopped.removed, path.exists()), (0, false));
-        if writes {
-            file.write_all(THEIRS.as_bytes()).unwrap();
+fn a_link_that_somebody_has_touched_says_nothing_about_time_any_more() {
+    // It says when this was taken out. Then something old is put into it.
+    let (_temp, config, modules) = node_modules();
+    let folder = File::open(modules.join("pkg")).unwrap();
+    let old = old_things(&config);
+    interrupt(&config, &modules);
+    let (here, flags) = (rustix::fs::CWD, RenameFlags::NOREPLACE);
+    renameat_with(here, old.join("file"), &folder, "new", flags).unwrap();
+    std::thread::sleep(Duration::from_millis(30));
+    owned_once_more(&state::removals(&config), "from");
+    let before = theirs(&config);
+    let run = manual(&config, &idle);
+    assert_eq!(theirs(&config), (before.0 + before.1, 0), "{run:?}");
+    assert!(modules.join("pkg/new").exists());
+}
+
+#[test]
+fn another_folder_in_the_place_where_a_removal_was_stopped_goes_back() {
+    let removals = |config: &Config| state::removals(config);
+    let (here, flags) = (rustix::fs::CWD, RenameFlags::NOREPLACE);
+    let (_temp, config, modules) = node_modules();
+    fs::write(modules.join("pkg/lib/e.js"), "e.js").unwrap();
+    let folder = File::open(modules.join("pkg")).unwrap();
+    let old = old_things(&config);
+    let lib = |config: &Config| {
+        let files = tree_files(&removals(config));
+        files.iter().any(|it| it.ends_with("lib/e.js"))
+            && !files.iter().any(|it| it.ends_with("lib/d.js"))
+    };
+    let at = now() + 31 * DAY;
+    let snapshot = measured(&config, at, &idle);
+    let stop = |_| lib(&config);
+    let stopped = run(&config, &snapshot, Trigger::Shutdown, at, &idle, &stop);
+    assert_eq!(stopped.removed, 4, "{stopped:?}");
+    renameat_with(&folder, "lib", here, config.home.join("lib"), flags).unwrap();
+    renameat_with(here, old.join("full"), &folder, "lib", flags).unwrap();
+    std::thread::sleep(Duration::from_millis(30));
+    owned_once_more(&removals(&config), "upto");
+    let before = theirs(&config);
+    let run = manual(&config, &idle);
+    assert_eq!(theirs(&config), (before.0 + before.1, 0), "{run:?}");
+}
+
+#[test]
+fn a_single_file_that_is_written_while_the_removal_stops_goes_back() {
+    let (_temp, config, modules) = node_modules();
+    let path = modules.join("0.js");
+    fs::write(&path, "0.js").unwrap();
+    fs::remove_dir_all(modules.join("pkg")).unwrap();
+    let mut file = File::options().append(true).open(&path).unwrap();
+    let written = file.metadata().unwrap().modified().unwrap();
+    let removals = state::removals(&config);
+    let compared =
+        || (tree_files(&removals).iter()).any(|it| it.extension().is_some_and(|it| it == "gone"));
+    let at = now() + 31 * DAY;
+    let snapshot = measured(&config, at, &idle);
+    let wrote = Cell::new(false);
+    let stop = |_| {
+        if compared() && !wrote.replace(true) {
+            (&file).write_all(THEIRS.as_bytes()).unwrap();
             file.set_modified(written).unwrap();
         }
-        // Another cleanup that has to stop at once changes nothing of what is known about it.
-        let snapshot = measured(&config, now(), &idle);
-        let steps = Cell::new(0);
-        let soon = |_| steps.replace(steps.get() + 1) > 1;
-        run(&config, &snapshot, Trigger::Manual, now(), &idle, &soon);
+        wrote.get()
+    };
+    let stopped = run(&config, &snapshot, Trigger::Shutdown, at, &idle, &stop);
+    assert!(stopped.timed_out && wrote.get(), "{stopped:?}");
+    // It is back at once, and nothing of this cache was removed.
+    assert!(path.exists() && stopped.partial.is_empty(), "{stopped:?}");
+    file.flush().unwrap();
+    manual(&config, &idle);
+    assert!(path.exists(), "it was deleted");
+    assert_eq!(fs::read_to_string(&path).unwrap(), "0.jstheirs");
+    assert_eq!(on_its_way(&config), 0);
+}
+
+// What the one link says of the time when this was taken out, as if that had been another one.
+fn taken_out(config: &Config, change: &dyn Fn(&mut Vec<String>)) {
+    let links = tree_files(&state::removals(config));
+    let link = links
+        .iter()
+        .find(|it| it.extension().is_some_and(|it| it == "of"));
+    let link = link.unwrap();
+    let text = fs::read_link(link).unwrap();
+    let mut words: Vec<_> = (text.to_str().unwrap().split(' '))
+        .map(str::to_owned)
+        .collect();
+    change(&mut words);
+    fs::remove_file(link).unwrap();
+    std::os::unix::fs::symlink(words.join(" "), link).unwrap();
+}
+
+#[test]
+fn what_was_taken_out_before_the_clock_was_set_goes_back() {
+    let add = |word: &mut String, by: i64| {
+        *word = (word.parse::<i64>().unwrap() + by).to_string();
+    };
+    type Change<'c> = (&'c str, &'c dyn Fn(&mut Vec<String>), bool);
+    let cases: [Change; 5] = [
+        ("as it was", &|_| (), false),
+        (
+            "the clock was set back by a minute since",
+            &|it| add(&mut it[3], -60_000),
+            true,
+        ),
+        (
+            "the clock was set forward by a minute since",
+            &|it| add(&mut it[3], 60_000),
+            true,
+        ),
+        (
+            "nobody has it open from before the machine was started",
+            &|it| {
+                add(&mut it[3], -60_000);
+                it[4] = "another".into();
+            },
+            false,
+        ),
+        (
+            "it says another time than its link has",
+            &|it| add(&mut it[1], -1),
+            true,
+        ),
+    ];
+    for (case, change, back) in cases {
+        let (_temp, config, modules) = node_modules();
+        interrupt(&config, &modules);
+        taken_out(&config, change);
         let run = manual(&config, &idle);
-        assert_eq!(path.exists(), writes, "{run:?}");
-        if writes {
-            assert_eq!(fs::read_to_string(&path).unwrap(), "0.jstheirs");
-        }
-        assert_eq!(on_its_way(&config), 0);
+        assert_eq!(run.removed, if back { 0 } else { 3 }, "{case}: {run:?}");
+        assert_eq!(files(&modules), if back { 3 } else { 0 }, "{case}");
+        assert_eq!(on_its_way(&config), 0, "{case}");
     }
+}
+
+#[test]
+fn a_single_file_that_was_compared_when_the_daemon_died_goes_back_at_the_next_start() {
+    let (_temp, config, modules) = node_modules();
+    interrupt(&config, &modules);
+    let removals = fs::read_dir(state::removals(&config)).unwrap();
+    let mut entries = removals.flatten().map(|it| it.path());
+    let gone = entries.find(|it| it.extension().is_some_and(|it| it == "gone"));
+    let gone = gone.unwrap();
+    fs::remove_dir_all(&gone).unwrap();
+    fs::write(&gone, "a file").unwrap();
+    assert!(left_over(&config).is_empty());
+    assert_eq!(fs::read_to_string(modules.join("pkg")).unwrap(), "a file");
 }
 
 #[test]
@@ -196,8 +315,37 @@ fn deep() -> (tempfile::TempDir, Config, PathBuf) {
 
 #[test]
 fn a_removal_that_was_stopped_anywhere_is_finished_whole() {
-    for step in 1.. {
-        let (_temp, config, modules) = deep();
+    stopped_anywhere((1..).map(|step| (step, deep())));
+}
+
+// Nothing goes back only because the times of a file system are coarse.
+#[test]
+fn a_stopped_removal_is_finished_also_where_times_are_whole_seconds() {
+    let steps: Vec<_> = (2..50).step_by(3).map(|step| (step, deep())).collect();
+    // So that the caches are older than their removal.
+    std::thread::sleep(Duration::from_millis(1100));
+    crate::clean::vault::WHOLE_SECONDS.set(true);
+    let mut finished = 0;
+    for it in steps {
+        finished += stopped_anywhere([it].into_iter());
+    }
+    assert!(finished >= 5, "{finished}");
+    // What somebody puts there in the same second is still theirs.
+    let (_temp, config, modules) = deep();
+    std::thread::sleep(Duration::from_millis(1100));
+    let folder = File::open(modules.join("pkg")).unwrap();
+    assert!(interrupt(&config, &modules).removed > 0);
+    mkdirat(&folder, "new", Mode::RWXU).unwrap();
+    manual(&config, &idle);
+    assert!(modules.join("pkg/new").exists());
+}
+
+// How many were stopped after something had been taken out.
+fn stopped_anywhere(
+    steps: impl Iterator<Item = (usize, (tempfile::TempDir, Config, PathBuf))>,
+) -> usize {
+    let mut finished = 0;
+    for (step, (_temp, config, modules)) in steps {
         let at = now() + 31 * DAY;
         let snapshot = measured(&config, at, &idle);
         let stop_after = |steps: usize| {
@@ -217,11 +365,13 @@ fn a_removal_that_was_stopped_anywhere_is_finished_whole() {
             assert_eq!(removed, before, "{step}");
             assert!(!modules.join("pkg").exists(), "{step}: something went back");
             assert_eq!(fs::read_dir(state::removals(&config)).unwrap().count(), 0);
+            finished += usize::from(first.cancelled);
         }
         if !first.cancelled {
             break;
         }
     }
+    finished
 }
 
 #[test]

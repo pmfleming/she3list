@@ -2,7 +2,7 @@
 // it goes, in which order. How it goes is in `vault`.
 use super::{
     Pass,
-    vault::{Measured, Record, Removing, Seen, Vault, directory},
+    vault::{Measured, Record, Removing, Seen, Vault, Went, directory},
 };
 use crate::{
     caches,
@@ -491,10 +491,11 @@ impl Pass<'_> {
                 owner: order.of.project.clone(),
             };
             let taken = self.vault.take(&record, near, &mut measured, still)?;
-            removal.changed = true;
             let (vault, run, stop) = self.removing();
             let mut count = Count { run, stop: &stop };
-            if !vault.destroy(&taken, path, &mut measured, &mut count)? {
+            let went = vault.destroy(&taken, path, &mut measured, &mut count)?;
+            removal.changed |= went != Went::Back;
+            if went != Went::Whole {
                 return Ok(removal);
             }
         }

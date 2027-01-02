@@ -3,24 +3,26 @@
 // any more. There it is compared with what was measured, and only then deleted.
 //
 // A name in such a folder says how far that has come:
-//   <n>.of    a link whose text says what it is and whose
 //   <n>.in    a link to the cache that it was in
-//   <n>.from  a link to where it was. All three are there before anything is moved
+//   <n>.from  a link to where it was
+//   <n>.of    a link whose text says what it is, whose, and when `.from` was made. All three
+//             are there before anything is moved
 //   <n>.held  moved and not compared yet. It is not deleted: after a crash it goes back
 //   <n>.gone  compared. It is deleted, by a later cleanup too, if that one may
-//   <n>.upto  a link to the folder in it where its deletion was stopped. Its ctime says when
+//   <n>.upto  a link whose text says in which folder of it its deletion was stopped
 use super::reserve::{Reserve, no_room};
 use crate::{
-    model::{Kind, Pins, now, on_request},
+    model::{Kind, Pins, on_request},
     state::Owner,
 };
-use anyhow::{Context, Error, Result, anyhow, bail, ensure};
+use anyhow::{Context, Error, Result, bail, ensure};
 use rustix::{
     fs::{
         AtFlags, CWD, Dir, Mode, OFlags, RenameFlags, ResolveFlags, StatxFlags, makedev, mkdirat,
         openat, openat2, readlinkat, renameat_with, statx, symlinkat, unlinkat,
     },
     io::Errno,
+    time::{ClockId, clock_gettime},
 };
 use std::{
     collections::HashMap,
@@ -106,7 +108,7 @@ impl Seen {
             StatxFlags::from_bits_retain(it.stx_mask).contains(needed),
             "The file system does not say what this is"
         );
-        let time = |it: rustix::fs::StatxTimestamp| (it.tv_sec, i64::from(it.tv_nsec));
+        let time = |it: rustix::fs::StatxTimestamp| kept_as(it.tv_sec, it.tv_nsec.into());
         Ok(Self {
             inode: (makedev(it.stx_dev_major, it.stx_dev_minor), it.stx_ino),
             size: it.stx_size,
@@ -123,8 +125,8 @@ impl Seen {
         Self {
             inode: (meta.dev(), meta.ino()),
             size: meta.len(),
-            modified: (meta.mtime(), meta.mtime_nsec()),
-            changed: (meta.ctime(), meta.ctime_nsec()),
+            modified: kept_as(meta.mtime(), meta.mtime_nsec()),
+            changed: kept_as(meta.ctime(), meta.ctime_nsec()),
             links: meta.nlink(),
             mode: meta.mode(),
             blocks: meta.blocks(),
@@ -206,6 +208,17 @@ impl<'t> Measured<'t> {
     }
 }
 
+fn kept_as(seconds: i64, nanos: i64) -> Time {
+    #[cfg(test)]
+    if WHOLE_SECONDS.get() {
+        return (seconds, 0);
+    }
+    (seconds, nanos)
+}
+// As on a file system that keeps no more of a time.
+#[cfg(test)]
+thread_local!(pub(super) static WHOLE_SECONDS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) });
+
 // How it is known that an entry of what was taken out is what was compared.
 enum Known<'k, 't> {
     // It was just measured at this path.
@@ -221,14 +234,93 @@ enum Known<'k, 't> {
 // Our own deletions change the ctime too: that of the folder, and that of the other names of a
 // file. The folders are written down when a removal stops. The files are not, so what is left of
 // a file with several names, one of which has gone by then, counts as somebody's and goes back.
+// The move itself changes the ctime of what is moved, so of a single file nothing is known.
 struct Since {
     // When it was written down, just before the move.
     at: Time,
-    // The folder where the deletion was stopped, and when. Until then it had deleted something
-    // there and in the folders around it, and nowhere else. Of a single file only the time.
-    upto: Option<(PathBuf, Time)>,
+    upto: Option<Upto>,
     // Files with several names, as this removal of one of them left them.
     relinked: HashMap<(u64, u64), Seen>,
+}
+// The folder where the deletion was stopped. It had deleted something there and in the folders
+// around it, and nowhere else.
+#[derive(Debug, PartialEq, Eq)]
+struct Upto {
+    below: PathBuf,
+    // Each folder on the way there, from the first one below the top, as the deletion left it:
+    // its inode and its ctime.
+    left: Vec<(u64, Time)>,
+}
+impl Upto {
+    fn text(&self) -> OsString {
+        let one = |(inode, (seconds, nanos)): &(u64, Time)| format!("{inode}:{seconds}:{nanos}");
+        let left: Vec<_> = self.left.iter().map(one).collect();
+        let mut text = OsString::from(format!("{} ", left.join(",")));
+        text.push(&self.below);
+        text
+    }
+    fn read(text: &OsStr) -> Option<Self> {
+        let text = text.as_bytes();
+        let end = text.iter().position(|byte| *byte == b' ')?;
+        let one = |it: &str| {
+            let mut parts = it.split(':');
+            let inode = parts.next()?.parse().ok()?;
+            let time = (parts.next()?.parse().ok()?, parts.next()?.parse().ok()?);
+            Some((inode, time))
+        };
+        let left = str::from_utf8(&text[..end]).ok()?.split(',');
+        Some(Self {
+            left: left
+                .filter(|it| !it.is_empty())
+                .map(one)
+                .collect::<Option<_>>()?,
+            below: OsStr::from_bytes(&text[end + 1..]).into(),
+        })
+    }
+    // Whether this is a folder on the way there, and as it was left.
+    fn holds(&self, below: &Path, seen: &Seen) -> bool {
+        let depth = below.components().count();
+        self.below.starts_with(below)
+            && (depth.checked_sub(1).and_then(|it| self.left.get(it)))
+                .is_some_and(|it| *it == (seen.inode.1, seen.changed))
+    }
+}
+// When something was written down, by both clocks: one that says what time it is, and can be
+// set, and one that goes on since this machine was started, and cannot.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Moment {
+    wall: Time,
+    // Milliseconds.
+    up: i64,
+    boot: String,
+}
+// By how much the two may have drifted apart, in milliseconds.
+const DRIFT: i128 = 2000;
+impl Moment {
+    fn now() -> Self {
+        let time = |id| clock_gettime(id);
+        let (wall, up) = (time(ClockId::Realtime), time(ClockId::Boottime));
+        let boot = std::fs::read_to_string("/proc/sys/kernel/random/boot_id");
+        Self {
+            wall: (wall.tv_sec, wall.tv_nsec),
+            up: up.tv_sec * 1000 + up.tv_nsec / 1_000_000,
+            boot: boot.unwrap_or_default().trim().into(),
+        }
+    }
+    // Why the time `then` says nothing about what has changed since, if that is so. After the
+    // machine was started anew nobody has anything open from before.
+    fn doubt(&self, then: &Self) -> Option<&'static str> {
+        let millis =
+            |(seconds, nanos): Time| i128::from(seconds) * 1000 + i128::from(nanos) / 1_000_000;
+        let apart = millis(self.wall) - millis(then.wall) - i128::from(self.up - then.up);
+        if self.wall < then.wall {
+            Some("It is from a time that is still to come")
+        } else if self.boot == then.boot && apart.abs() > DRIFT {
+            Some("The clock was set since it was taken out")
+        } else {
+            None
+        }
+    }
 }
 impl Known<'_, '_> {
     // A folder in it, which may be entered and go.
@@ -240,12 +332,10 @@ impl Known<'_, '_> {
             }
             // What it was moved out of itself is not looked at: it has its name from us.
             Self::Since(since) => {
-                let stopped = |(upto, when): &(PathBuf, Time)| {
-                    upto.starts_with(below) && seen.changed < *when
-                };
+                let upto = since.upto.as_ref();
                 nowhere(below)
                     || seen.changed < since.at
-                    || since.upto.as_ref().is_some_and(stopped)
+                    || upto.is_some_and(|it| it.holds(below, seen))
             }
         }
     }
@@ -253,11 +343,7 @@ impl Known<'_, '_> {
         match self {
             Self::Measured(path, measured) if nowhere(below) => measured.same_but_moved(path, seen),
             Self::Measured(path, measured) => measured.same(&joined(path, below), seen),
-            // The move has changed its ctime. What counts is when it was left.
-            Self::Since(since) if nowhere(below) => {
-                let left = since.upto.as_ref().is_some_and(|it| seen.changed < it.1);
-                left && seen.modified < since.at
-            }
+            Self::Since(_) if nowhere(below) => false,
             Self::Since(since) => {
                 let relinked = since.relinked.get(&seen.inode);
                 seen.changed < since.at || relinked.is_some_and(|it| it.same(seen))
@@ -283,6 +369,24 @@ fn joined(path: &Path, below: &Path) -> PathBuf {
     }
 }
 
+#[cfg(test)]
+#[test]
+fn what_is_from_a_time_that_is_still_to_come_says_nothing() {
+    let moment = |seconds, up, boot: &str| Moment {
+        wall: (seconds, 5),
+        up,
+        boot: boot.into(),
+    };
+    let then = moment(1000, 50_000, "a");
+    let doubt = |now: Moment| now.doubt(&then).is_some();
+    // In the same life of the machine, and in the next one.
+    assert!(doubt(moment(999, 49_000, "a")) && doubt(moment(999, 10, "b")));
+    assert!(!doubt(moment(1100, 150_000, "a")) && !doubt(moment(1100, 10, "b")));
+    // Two seconds are what the clocks may differ by themselves.
+    assert!(!doubt(moment(1102, 150_000, "a")) && doubt(moment(1103, 150_000, "a")));
+    assert!(!doubt(moment(1098, 150_000, "a")) && doubt(moment(1097, 150_000, "a")));
+}
+
 // What is taken out: whose it is, and what.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Record {
@@ -293,22 +397,30 @@ pub(super) struct Record {
     pub(super) owner: PathBuf,
 }
 impl Record {
-    fn text(&self) -> OsString {
-        let mut text = OsString::from(format!("{:?} ", self.kind));
+    fn text(&self, at: &Moment) -> OsString {
+        let ((seconds, nanos), up, boot) = (at.wall, at.up, &at.boot);
+        let mut text = OsString::from(format!("{:?} {seconds} {nanos} {up} {boot} ", self.kind));
         text.push(&self.owner);
         text
     }
-    fn read(of: &OsStr, cache: PathBuf, path: PathBuf) -> Option<Self> {
-        let of = of.as_bytes();
-        let end = of.iter().position(|byte| *byte == b' ')?;
-        let (kind, owner) = (&of[..end], OsStr::from_bytes(&of[end + 1..]));
-        let kind = |it: &&Kind| format!("{it:?}").as_bytes() == kind;
-        Some(Self {
+    fn read(of: &OsStr, cache: PathBuf, path: PathBuf) -> Option<(Self, Moment)> {
+        let mut parts = of.as_bytes().splitn(6, |byte| *byte == b' ');
+        let mut word = || str::from_utf8(parts.next()?).ok();
+        let (kind, seconds, nanos) = (word()?, word()?, word()?);
+        let (up, boot) = (word()?, word()?);
+        let kind = |it: &&Kind| format!("{it:?}") == kind;
+        let record = Self {
             path,
             cache,
             kind: *KINDS.iter().find(kind)?,
-            owner: owner.into(),
-        })
+            owner: OsStr::from_bytes(parts.next()?).into(),
+        };
+        let at = Moment {
+            wall: (seconds.parse().ok()?, nanos.parse().ok()?),
+            up: up.parse().ok()?,
+            boot: boot.into(),
+        };
+        Some((record, at))
     }
 }
 const KINDS: [Kind; 13] = [
@@ -372,19 +484,24 @@ impl Place {
     fn origin(&self, stem: &str) -> Option<PathBuf> {
         self.link(stem, FROM).map(Into::into)
     }
-    fn record(&self, stem: &str) -> Option<Record> {
+    fn record(&self, stem: &str) -> Option<(Record, Moment)> {
         let cache = self.link(stem, IN)?;
         Record::read(&self.link(stem, OF)?, cache.into(), self.origin(stem)?)
     }
-    // Before anything is moved. Where it was is written last: that is from when on everything
-    // in it that changes is somebody's.
+    // Before anything is moved. From when on everything in it that changes is somebody's: that
+    // is the ctime of the second link, and is written into the third. Whatever happens to the
+    // links later, its text stays what it is.
     fn write_down(&self, stem: &str, record: &Record) -> Result<()> {
         let write = || -> Result<()> {
-            symlinkat(record.text(), &self.folder, name(stem, OF))?;
             symlinkat(&record.cache, &self.folder, name(stem, IN))?;
             symlinkat(&record.path, &self.folder, name(stem, FROM))?;
+            let at = Moment {
+                wall: Seen::at(&self.folder, name(stem, FROM))?.changed,
+                ..Moment::now()
+            };
+            symlinkat(record.text(&at), &self.folder, name(stem, OF))?;
             ensure!(
-                self.record(stem).as_ref() == Some(record),
+                self.record(stem) == Some((record.clone(), at)),
                 "It was not read back"
             );
             Ok(())
@@ -396,30 +513,47 @@ impl Place {
             let _ = unlinkat(&self.folder, name(stem, state), AtFlags::empty());
         }
     }
-    // What an earlier cleanup has left is known by the time at which it took it. Nothing is
-    // when the clock has not come to that yet.
-    fn since(&self, stem: &str) -> Option<Since> {
-        let at = Seen::at(&self.folder, name(stem, FROM)).ok()?.changed;
-        let upto = || {
-            let path = PathBuf::from(self.link(stem, UPTO)?);
-            let when = Seen::at(&self.folder, name(stem, UPTO)).ok()?.changed;
-            Some((path.strip_prefix(".").ok()?.to_owned(), when))
-        };
-        (at.0 <= i64::try_from(now()).ok()?).then(|| Since {
-            at,
-            upto: upto(),
+    // What an earlier cleanup has left is known by the time at which it took it. An error when
+    // that time says nothing.
+    fn since(&self, stem: &str) -> Result<Since> {
+        let (_, at) = self.record(stem).context("It is not known what it was")?;
+        ensure!(
+            Seen::at(&self.folder, name(stem, FROM))?.changed == at.wall,
+            "Somebody has changed what is written down about it"
+        );
+        if let Some(why) = Moment::now().doubt(&at) {
+            bail!(why);
+        }
+        Ok(Since {
+            at: at.wall,
+            upto: self.link(stem, UPTO).and_then(|it| Upto::read(&it)),
             relinked: HashMap::new(),
         })
     }
     // Where a deletion was stopped. Without it the next one takes the folders in which this one
-    // has deleted something, or the single file that it was, for changed by somebody, and they
-    // go back.
-    fn stopped_in(&self, stem: &str, below: &Path) {
+    // has deleted something for changed by somebody, and they go back. So they do when there are
+    // too many of them for the text of a link.
+    fn stopped_in(&self, stem: &str, open: &[Opened]) {
         let _ = unlinkat(&self.folder, name(stem, UPTO), AtFlags::empty());
-        // Later than the last deletion, also for a clock that goes in steps.
-        std::thread::sleep(std::time::Duration::from_millis(20));
-        let below = Path::new(".").join(below);
-        let _ = symlinkat(below, &self.folder, name(stem, UPTO));
+        let write = || -> Result<()> {
+            let here = open.last().context("It was not in a folder")?;
+            let left = open[1..].iter().map(|it| {
+                let seen = Seen::of(&it.folder)?;
+                Ok((seen.inode.1, seen.changed))
+            });
+            let upto = Upto {
+                below: here.below.clone(),
+                left: left.collect::<Result<_>>()?,
+            };
+            Ok(symlinkat(upto.text(), &self.folder, name(stem, UPTO))?)
+        };
+        if let Err(error) = write() {
+            tracing::info!("{stem}: where its deletion stopped is not written down: {error:#}");
+        }
+    }
+    // Something that is not a folder.
+    fn is_single(&self, stem: &str) -> bool {
+        Seen::at(&self.folder, name(stem, GONE)).is_ok_and(|it| !it.is_dir())
     }
     fn rename(&self, stem: &str, from: &str, to: &str) -> Result<()> {
         let (from, to) = (name(stem, from), name(stem, to));
@@ -493,11 +627,7 @@ impl Place {
         let top = Seen::at(&self.folder, &gone)?;
         if !top.is_dir() {
             if report.stop() {
-                // Only the cleanup that compared it can say from when on it has to stay as it is.
-                if matches!(known, Known::Measured(..)) {
-                    self.stopped_in(stem, &nowhere);
-                }
-                return Ok(Destroyed::Stopped);
+                return Ok(Destroyed::Untouched);
             }
             if let Err(error) = self.unlink((&self.folder, &gone), top, &nowhere, known, report) {
                 return Ok(Destroyed::Left(error));
@@ -508,7 +638,22 @@ impl Place {
                 Err(error) => return Ok(Destroyed::Left(error)),
             }
         }
-        while let Some(here) = open.last_mut() {
+        loop {
+            // Asked before every entry, and not where a folder is only closed.
+            let more = open
+                .last()
+                .is_some_and(|it| !it.names.as_slice().is_empty());
+            if more && report.stop() {
+                // What is somebody's goes back now, and not when somebody cleans again.
+                if let Some(why) = left {
+                    return Ok(Destroyed::Left(why));
+                }
+                if touched {
+                    self.stopped_in(stem, &open);
+                }
+                return Ok(Destroyed::Stopped);
+            }
+            let Some(here) = open.last_mut() else { break };
             let Some(name) = here.names.next() else {
                 // It goes when nothing stays in it, and when it still is the one that was
                 // entered.
@@ -529,16 +674,6 @@ impl Place {
                 }
                 continue;
             };
-            if report.stop() {
-                // What is somebody's goes back now, and not when somebody cleans again.
-                if let Some(why) = left {
-                    return Ok(Destroyed::Left(why));
-                }
-                if touched {
-                    self.stopped_in(stem, &here.below);
-                }
-                return Ok(Destroyed::Stopped);
-            }
             let below = here.below.join(&name);
             let went = match Seen::at(&here.folder, &name) {
                 Ok(seen) if seen.is_dir() => match self.enter(&here.folder, &name, below, known) {
@@ -615,8 +750,19 @@ enum Destroyed {
     Whole,
     // The cleanup had to stop. The next one that may goes on with it.
     Stopped,
+    // It had to stop before a single file, of which a later one would know nothing.
+    Untouched,
     // Something in it is not to be deleted, or cannot be.
     Left(Error),
+}
+// What became of something that was taken out.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Went {
+    Whole,
+    // Not all of it, since the cleanup had to stop.
+    Partly,
+    // It is where it was, for the same reason.
+    Back,
 }
 // Who wants it gone: told of every file, and asked before every one.
 pub(super) trait Removing {
@@ -768,18 +914,25 @@ impl Vault {
             Err(error) => Err(back(place, stem, (&parent, original), error)),
         }
     }
-    // Deletes it. False when the cleanup had to stop.
+    // Deletes it.
     pub(super) fn destroy(
         &self,
         taken: &Taken,
         path: &Path,
         measured: &mut Measured,
         report: &mut dyn Removing,
-    ) -> Result<bool> {
+    ) -> Result<Went> {
         let (place, stem) = (&self.places[taken.place], taken.stem.as_str());
         match place.destroy(stem, &mut Known::Measured(path, measured), report)? {
-            Destroyed::Whole => Ok(true),
-            Destroyed::Stopped => Ok(false),
+            Destroyed::Whole => Ok(Went::Whole),
+            Destroyed::Stopped => Ok(Went::Partly),
+            Destroyed::Untouched => {
+                place.rename(stem, GONE, HELD)?;
+                let (parent, original) = measured.parent(path)?;
+                let back = place.put_back(stem, &parent, original);
+                back.with_context(|| kept(place, stem))?;
+                Ok(Went::Back)
+            }
             // Somebody still had it open, and has changed it here.
             Destroyed::Left(why) => {
                 place.rename(stem, GONE, HELD)?;
@@ -802,7 +955,7 @@ impl Vault {
             (self.places.iter()).flat_map(|place| place.stems(GONE).into_iter().map(of(place)));
         all.filter(|(place, stem)| {
             let at = place.path.join(name(stem, GONE));
-            place.record(stem).is_some_and(|record| may(&record, &at))
+            (place.record(stem)).is_some_and(|(record, _)| may(&record, &at))
         })
         .collect()
     }
@@ -817,16 +970,16 @@ impl Vault {
                 return Ok(false);
             }
             let destroyed = match place.since(&stem) {
-                Some(since) => place.destroy(&stem, &mut Known::Since(since), report)?,
-                None => Destroyed::Left(anyhow!("It is from a time that is still to come")),
+                Ok(since) => place.destroy(&stem, &mut Known::Since(since), report)?,
+                Err(why) => Destroyed::Left(why),
             };
             match destroyed {
                 Destroyed::Whole => {}
-                Destroyed::Stopped => return Ok(false),
+                Destroyed::Stopped | Destroyed::Untouched => return Ok(false),
                 // It goes back, like what was not compared.
                 Destroyed::Left(why) => {
                     place.rename(&stem, GONE, HELD)?;
-                    tracing::info!("{}: {why:#}", kept(place, &stem));
+                    tracing::info!("{stem} is not deleted: {why:#}");
                     return_home(place, &stem);
                 }
             }
@@ -837,7 +990,7 @@ impl Vault {
     fn put_back(&self) {
         for place in &self.places {
             for stem in place.stems(GONE) {
-                if place.record(&stem).is_none()
+                if (place.record(&stem).is_none() || place.is_single(&stem))
                     && let Err(error) = place.rename(&stem, GONE, HELD)
                 {
                     tracing::error!("{}: {error:#}", kept(place, &stem));
@@ -868,7 +1021,7 @@ impl Vault {
         for place in &self.places {
             for state in [HELD, GONE] {
                 found.extend(place.stems(state).into_iter().map(|stem| {
-                    let record = place.record(&stem);
+                    let record = place.record(&stem).map(|(record, _)| record);
                     let waits_for = match &record {
                         Some(record) if state == GONE => waits_for(record, pins),
                         _ => WaitsFor::Place,
