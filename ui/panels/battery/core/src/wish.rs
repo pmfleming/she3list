@@ -446,6 +446,7 @@ impl Model {
         }
         if wish == Wish::Drop {
             self.drop_failure(&mut turn);
+            self.settle_draft();
             return turn;
         }
         if let Some(want) = self.want_of(wish) {

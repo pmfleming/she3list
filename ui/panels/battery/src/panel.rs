@@ -204,6 +204,8 @@ pub struct Battery {
     pub(crate) state: StateId,
     /// The field that is being edited.
     pub(crate) open: Option<FieldId>,
+    /// The hand has changed what is in the open picture, even if it is the old value again.
+    moved: bool,
     /// What it shows is not what holds: the hand has changed it.
     touched: bool,
     /// A field that shows what held when it was opened. It gets what holds now.
@@ -348,6 +350,7 @@ impl Battery {
             high: Cell::new(HIGH),
             state: NEW,
             open: None,
+            moved: false,
             touched: false,
             stale: None,
             says_nothing: false,
@@ -919,16 +922,12 @@ impl Battery {
         it
     }
 
-    /// The value a picture is drawn with, in words: not what the hand has done with it. The
-    /// engine would take that for news of the field, see "News for an open edit" in
-    /// `ENGINE.md`. It is told of it as of what was typed, see `truth`.
-    fn value_of(&self, id: FieldId) -> String {
+    /// The value a picture is drawn with, in words: what the daemon holds, and not what the
+    /// hand has done with it. The engine would take that for news of the field, see "News for
+    /// an open edit" in `ENGINE.md`. It is told of it as of what was typed, see `truth`.
+    pub(crate) fn value_of(&self, id: FieldId) -> String {
         let voice = self.voice();
         let model = &self.model;
-        if self.open == Some(id) {
-            let unmoved = model.draft.and_then(|it| voice.draft_of(it.unmoved()));
-            return unmoved.unwrap_or_default();
-        }
         let charge = |line| {
             model
                 .level_at(line)
@@ -1418,18 +1417,22 @@ impl Battery {
 
     /// The values that the record decides. The engine leaves the marked field as the
     /// hand has set it, and does not know when that was refused.
-    fn truth(&self, fields: &[Field]) -> Vec<Act> {
+    fn truth(&mut self, fields: &[Field]) -> Vec<Act> {
         let mut acts = Vec::new();
+        self.moved |= self.open.is_some_and(is_own) && self.model.is_changed();
         for field in fields {
             let open = self.open == Some(field.id);
             if open && self.touched && !is_own(field.id) {
                 continue;
             }
             let value = match self.voice().draft() {
-                Some(draft) if open && is_own(field.id) => Value::Own(letters(&draft)),
+                Some(draft) if open && self.model.is_changed() => Value::Own(letters(&draft)),
                 _ => field.control.value(),
             };
-            acts.push(Act::Put(field.id, value));
+            // To give an open picture a value is to say that somebody has typed it.
+            if !open || !is_own(field.id) || self.moved {
+                acts.push(Act::Put(field.id, value));
+            }
             if is_own(field.id) {
                 acts.push(Act::Invalid(field.id, open && self.model.rule().is_some()));
             }
@@ -1476,6 +1479,7 @@ impl Battery {
         if self.holds(id) {
             return;
         }
+        self.moved = false;
         let model = &mut self.model;
         match id {
             MOMENT => model.hold_moment(),
@@ -1793,12 +1797,12 @@ impl Battery {
             None
         };
         if let Some(why) = waits.filter(|_| is_own(id) || id == WARN) {
-            // It stays in the hand. A field that waits (`Field::wait`) would do the same,
-            // but the engine keeps that as it was when the field was opened. The value is put
-            // in once the field is open, so that the engine knows it for one that was typed.
+            // It stays in the hand: the engine goes on with the edit if the field is opened
+            // again before the save is answered. A field that waits (`Field::wait`) would do
+            // the same, but the engine keeps that as it was when the field was opened.
             let why = self.words.say(why);
             let said = self.say(why, Tone::Why);
-            return vec![Act::Edit(id, true), Act::Put(id, value.clone()), said];
+            return vec![Act::Edit(id, true), said];
         }
         self.open = None;
         self.held = None;

@@ -639,6 +639,48 @@ impl Model {
         }
     }
 
+    /// What is in the hand hears what holds now. A number that nobody has moved follows it,
+    /// one that was moved stays, and the old value that comes back is the new one.
+    fn follow_draft(&mut self) {
+        let Some(mut draft) = self.draft else {
+            return;
+        };
+        let still = !self.is_changed();
+        match &mut draft {
+            Draft::Limits(it) => {
+                if let Some(limits) = self.limits() {
+                    it.before = (limits.resume, limits.stop);
+                    if still {
+                        (it.resume, it.stop) = (Some(limits.resume), Some(limits.stop));
+                    }
+                }
+            }
+            Draft::Level(it) => {
+                if let Some(at) = self.level_at(it.line) {
+                    it.before = at;
+                    if still {
+                        it.at = Some(at);
+                    }
+                }
+            }
+            Draft::Idle(it) => {
+                if let Some(times) = self.times() {
+                    it.before = pair(if it.plugged {
+                        &times.plugged
+                    } else {
+                        &times.battery
+                    });
+                    if still && it.pair != it.before {
+                        (it.pair, it.from) = (it.before, it.before);
+                        it.digits = None;
+                    }
+                }
+            }
+            Draft::Moment(_) | Draft::App(_) => {}
+        }
+        self.draft = Some(draft);
+    }
+
     /// Drops what is in the hand if it is about something that is gone.
     pub(crate) fn settle_draft(&mut self) {
         let stays = match &self.draft {
@@ -655,6 +697,7 @@ impl Model {
         if !stays {
             self.draft = None;
         }
+        self.follow_draft();
         if let Some(Draft::Moment(place)) = self.draft {
             let last = self.places().saturating_sub(1);
             if place > last {

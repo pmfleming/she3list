@@ -1932,6 +1932,84 @@ fn tab_stays_with_a_number_that_cannot_be_kept() {
     }
 }
 
+/// The last field of the page too, from which Tab goes round to the first: what was typed
+/// stays, and the line says what the field takes.
+#[test]
+fn tab_does_not_go_round_from_a_number_that_cannot_be() {
+    for key in ["enter", "tab", "shift-tab"] {
+        let mut desk = Desk::with("limits=70-80 reserve=4:60:on");
+        desk.keys("f7").mark(WARN).keys("enter 9 9 9").keys(key);
+        assert_eq!((desk.asked(), desk.edits()), (vec![], Some(WARN)), "{key}");
+        assert_eq!(desk.says(), "Takes 30 to 300 seconds", "{key}");
+        let shown = desk.look(|it| {
+            let view = it.engine().view();
+            view.fields[view.any_field(WARN).unwrap()].control.value()
+        });
+        assert_eq!(shown, Value::Number(Some(999)), "{key}");
+        desk.keys("escape").check("giving it up");
+    }
+}
+
+/// `kit.draft.untouched`, `kit.draft.enter`: a field that was only opened is not one in which
+/// something was typed. It hears what the daemon tells, Escape shows that, and Enter asks for
+/// nothing.
+#[test]
+fn a_field_that_was_only_opened_hears_the_news() {
+    type Change = fn(&mut Pretend);
+    let all: [(FieldId, Change, &str); 3] = [
+        (LOW, |it| it.battery().levels.low.at = 25, "25%"),
+        (
+            LIMITS,
+            |it| {
+                let limits = it.battery().packs[0].limits.as_mut().unwrap();
+                (limits.resume, limits.stop) = (60, 90);
+            },
+            "60–90%",
+        ),
+        (
+            RESERVE_AT,
+            |it| it.told.sleep.reserve.as_mut().unwrap().at = 3,
+            "3%",
+        ),
+    ];
+    for (field, news, now) in all {
+        for key in ["escape", "enter", "tab"] {
+            let mut desk = Desk::with("limits=70-80 reserve=4:60:on");
+            desk.keys("f7").mark(field).keys("enter");
+            let edit = |desk: &Desk| desk.look(|it| it.engine().edit().cloned());
+            assert!(edit(&desk).is_some_and(|it| !it.typed), "{field:?}");
+            desk.change(news);
+            let heard = edit(&desk).unwrap();
+            let now = Value::Own(letters(now));
+            assert_eq!((heard.before, heard.typed), (now.clone(), false));
+            desk.keys(key);
+            assert_eq!(desk.asked(), vec![], "{field:?}, {key}");
+            let shown = desk.look(|it| {
+                let view = it.engine().view();
+                view.fields[view.any_field(field).unwrap()].control.value()
+            });
+            assert_eq!(shown, now, "{field:?}, {key}");
+        }
+    }
+}
+
+/// What the hand has done stays over the news, and Escape gives the news.
+#[test]
+fn a_moved_number_stays_over_the_news() {
+    let mut desk = Desk::with("limits=70-80 reserve=4:60:on");
+    desk.keys("f7").mark(LOW).keys("enter up");
+    desk.change(|it| it.battery().levels.low.at = 25);
+    let edit = desk.look(|it| it.engine().edit().cloned()).unwrap();
+    assert_eq!(
+        (edit.before, edit.typed),
+        (Value::Own(letters("25%")), true)
+    );
+    let held = desk.look(|it| it.panel().voice().draft()).unwrap();
+    assert!(held.starts_with("Low at 21%"), "{held}");
+    desk.keys("escape");
+    assert_eq!(desk.look(|it| it.panel().value_of(LOW)), "25%");
+}
+
 /// The engine knows a number that was moved for one that was typed: it is not drawn as if
 /// the service held it.
 #[test]
