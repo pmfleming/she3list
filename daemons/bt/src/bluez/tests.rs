@@ -7,56 +7,18 @@ use bt_api::params::DeviceOperation;
 
 #[allow(dead_code)]
 #[path = "../../tests/made_up/bluez.rs"]
-mod made_up;
+pub(super) mod made_up;
 
 /// A snapshot that has read BlueZ before the removal, and comes to an end after it, would
 /// remember the device again. So the removal waits for it.
-///
-/// In a process of its own, because the address of the system bus is in its environment.
 #[test]
 fn a_device_that_is_removed_during_a_snapshot_is_not_remembered() {
-    const NAME: &str = "bluez::tests::a_device_that_is_removed_during_a_snapshot_is_not_remembered";
-    const BUS: &str = "DBUS_SYSTEM_BUS_ADDRESS";
-    const INSIDE: &str = "BT_DAEMON_TEST_REMOVAL";
-    if std::env::var_os(INSIDE).is_none() {
-        let bus = test_bus::Bus::new();
-        let output = Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", NAME, "--nocapture"])
-            .env(INSIDE, "1")
-            .env(BUS, &bus.address)
-            .env("DBUS_SESSION_BUS_ADDRESS", &bus.address)
-            .output()
-            .unwrap();
-        let text = String::from_utf8_lossy(&output.stdout);
-        assert!(
-            output.status.success() && text.contains("1 passed"),
-            "{text}\n{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        return;
-    }
-    let runtime = tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(2)
-        .enable_all()
-        .build()
-        .unwrap();
-    runtime.block_on(removed_during_a_snapshot(&std::env::var(BUS).unwrap()));
+    let test = "tests::a_device_that_is_removed_during_a_snapshot_is_not_remembered";
+    alone(test, removed_during_a_snapshot);
 }
 
-async fn removed_during_a_snapshot(bus: &str) {
-    let radio = made_up::Radio {
-        connects: Arc::new(std::sync::Mutex::new(made_up::Connects::Well)),
-        agent: Arc::default(),
-        held: Default::default(),
-    };
-    let _bluez = made_up::serve(zbus::connection::Builder::address(bus), &radio).await;
-    let state = tempfile::tempdir().unwrap();
-    let config = Config {
-        state_dir: Some(state.path().into()),
-        fast_pair_models: Some(state.path().join("no-models.json")),
-        ..Config::default()
-    };
-    let backend = Arc::new(BluezBackend::new(&config).await.unwrap());
+async fn removed_during_a_snapshot() {
+    let (_bluez, radio, backend, state) = there().await;
     let now = backend.snapshot().await.unwrap();
     let mut devices = now.devices.iter();
     let lantern = devices.find(|it| it.identity.address == "02:00:00:00:00:01");
@@ -132,6 +94,66 @@ fn only_a_bluez_that_is_not_there_is_away() {
             (told, _) => panic!("{name}: {told:?}"),
         }
     }
+}
+
+const BUS: &str = "DBUS_SYSTEM_BUS_ADDRESS";
+
+/// Runs `story` with a bus of its own, in a process of its own, because the address of the
+/// system bus is in its environment. That process is this one once more with the test of this
+/// name, as it is called in here. Gives what it wrote to the log, and in there nothing.
+pub(super) fn alone(test: &str, story: impl AsyncFnOnce()) -> Option<String> {
+    const INSIDE: &str = "BT_DAEMON_TEST_ALONE";
+    if std::env::var_os(INSIDE).is_some() {
+        tracing_subscriber::fmt()
+            .with_writer(std::io::stderr)
+            .init();
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        runtime.block_on(story());
+        return None;
+    }
+    let bus = test_bus::Bus::new();
+    let output = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", &format!("bluez::{test}"), "--nocapture"])
+        .env(INSIDE, "1")
+        .env(BUS, &bus.address)
+        .env("DBUS_SESSION_BUS_ADDRESS", &bus.address)
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&output.stdout);
+    let log = String::from_utf8_lossy(&output.stderr).into_owned();
+    let passed = output.status.success() && text.contains("1 passed");
+    assert!(passed, "{text}\n{log}");
+    Some(log)
+}
+
+/// The bus of this process, see [`alone`].
+pub(super) fn bus() -> zbus::connection::Builder<'static> {
+    let address: &str = std::env::var(BUS).unwrap().leak();
+    zbus::connection::Builder::address(address)
+}
+
+pub(super) type Rig = (
+    zbus::Connection,
+    made_up::Radio,
+    Arc<BluezBackend>,
+    tempfile::TempDir,
+);
+
+pub(super) async fn there() -> Rig {
+    let radio = made_up::Radio {
+        connects: Arc::new(std::sync::Mutex::new(made_up::Connects::Well)),
+        agent: Arc::default(),
+        held: Default::default(),
+    };
+    let bluez = made_up::serve(bus(), &radio).await;
+    let state = tempfile::tempdir().unwrap();
+    let config = Config {
+        state_dir: Some(state.path().into()),
+        fast_pair_models: Some(state.path().join("no-models.json")),
+        ..Config::default()
+    };
+    let backend = Arc::new(BluezBackend::new(&config).await.unwrap());
+    (bluez, radio, backend, state)
 }
 
 /// That a key may be left is said of one that could not be deleted, and of nothing else. BlueZ
