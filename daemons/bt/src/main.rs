@@ -42,9 +42,14 @@ enum DebugCommand {
     AudioProbe,
 }
 
+fn main() -> ExitCode {
+    shelllist_daemon_tokio::take_notify_socket();
+    start()
+}
+
 // The daemon has threads of its own.
 #[tokio::main(flavor = "current_thread")]
-async fn main() -> ExitCode {
+async fn start() -> ExitCode {
     tracing_subscriber::fmt()
         .with_writer(|| WithoutAddresses(std::io::stderr()))
         .with_target(true)

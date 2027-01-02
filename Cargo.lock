@@ -7369,6 +7369,7 @@ dependencies = [
  "serde",
  "serde_json",
  "shelllist-daemon-core",
+ "shelllist-daemon-tokio",
  "shelllist-update-status",
  "shelllist-update-store",
  "tempfile",

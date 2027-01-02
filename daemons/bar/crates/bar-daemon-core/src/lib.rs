@@ -46,6 +46,8 @@ mod examples;
 mod test_support;
 
 pub use agenda_maintenance::AgendaMaintenance;
+/// The first call in `main` of every daemon here.
+pub use shelllist_daemon_tokio::take_notify_socket;
 pub use workspace::{CommandKind as WorkspaceCommand, run_command as run_workspace_command};
 
 /// Transfers an explicit private Agenda store offline; never controls services.

@@ -5,8 +5,13 @@ use nm_daemon::{
     logging, report_error, run_command,
 };
 
+fn main() {
+    shelllist_daemon_tokio::take_notify_socket();
+    with_threads();
+}
+
 #[tokio::main]
-async fn main() {
+async fn with_threads() {
     if let Err(error) = start(Cli::of_this_process()).await {
         report_error(&error);
         std::process::exit(1);

@@ -112,10 +112,24 @@ not wait with it: systemd starts it at once.
 
 systemd counts the restarts until the service is stopped, started by hand after a stop, or
 `systemctl --user reset-failed` is used. A long healthy run does not set the count back by
-itself, so the daemon asks for it: once it has run for a minute, it sends `RESTART_RESET=1` to
-the notify socket, and the next failure waits 2 seconds again. `Shutdown::wait` of the
-framework does that for every daemon that waits there for its end. It takes a line in
-`[Service]`, without which systemd gives the daemon no notify socket, and systemd 258:
+itself, so the daemon asks for it: once it has answered on its socket for a minute, it sends
+`RESTART_RESET=1` to the notify socket, and the next failure waits 2 seconds again. The
+framework does that for every daemon that listens with `FrameListener` or `JsonlListener`,
+waits for its end with `Shutdown::wait`, and begins like this:
+
+```rust
+fn main() -> Result<()> {
+    shelllist_daemon_tokio::take_notify_socket();
+    start()
+}
+
+#[tokio::main]
+async fn start() -> Result<()> {
+```
+
+The first line takes the address out of the environment, which is safe only while there is one
+thread. So no program that a daemon starts can speak to systemd in its name. It also takes
+systemd 258, and a line in `[Service]`, without which systemd gives the daemon no notify socket:
 
 ```ini
 NotifyAccess=main
@@ -123,10 +137,8 @@ NotifyAccess=main
 
 Two of these services have the line but do not send the message yet: `update-daemon`, which
 waits for its end in code of its own, and the idle service, which is hypridle with a message
-of its own for the start.
-
-A program that a daemon starts inherits `NOTIFY_SOCKET`. `app-daemon` takes it away from the
-applications it starts.
+of its own for the start. `bar-daemon idle` gives hypridle the address when it goes on as
+hypridle, and that takes it out of its own environment when it has used it.
 
 Not like this are the jobs of `storage` and `update`, which end by themselves, and
 `storage-daemon`, which has no `Restart` and runs when it is called. Of the services of

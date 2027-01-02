@@ -18,8 +18,13 @@ enum Command {
     Daemon,
 }
 
+fn main() -> Result<()> {
+    shelllist_daemon_tokio::take_notify_socket();
+    start()
+}
+
 #[tokio::main]
-async fn main() -> Result<()> {
+async fn start() -> Result<()> {
     tracing_subscriber::fmt()
         .with_writer(std::io::stderr)
         .with_ansi(std::io::stderr().is_terminal())

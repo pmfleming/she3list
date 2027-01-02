@@ -1,4 +1,4 @@
-use super::{Command, Duration, checked_handoff_with_timeout, systemd_command};
+use super::{Command, Duration, checked_handoff_with_timeout};
 
 #[test]
 fn descendant_can_log_after_handoff_host_exits() {
@@ -63,33 +63,4 @@ async fn handoff_bounds_diagnostics_and_does_not_wait_for_descendant_stderr() {
         .to_string()
         .contains("start fixture")
     );
-}
-
-/// The variable is set for a whole process, so the daemon here is one of its own.
-#[test]
-fn an_application_does_not_get_the_notify_socket_of_the_daemon() {
-    let status = std::process::Command::new(std::env::current_exe().unwrap())
-        .args(["--exact", "launch::tests::notified_host", "--ignored"])
-        .env("NOTIFY_SOCKET", "/no/such/notify")
-        .env("APP_DAEMON_NOTIFY_FIXTURE", "1")
-        .status()
-        .unwrap();
-    assert!(status.success());
-}
-
-#[tokio::test]
-#[ignore = "subprocess fixture for an_application_does_not_get_the_notify_socket_of_the_daemon"]
-async fn notified_host() {
-    if std::env::var_os("APP_DAEMON_NOTIFY_FIXTURE").is_none() {
-        return;
-    }
-    let command = systemd_command("true", "unit", false);
-    let arguments: Vec<_> = command.as_std().get_args().collect();
-    assert!(arguments.contains(&"--setenv=APP_DAEMON_NOTIFY_FIXTURE".as_ref()));
-    assert!(!arguments.contains(&"--setenv=NOTIFY_SOCKET".as_ref()));
-    let mut command = Command::new("sh");
-    command.args(["-c", "test -z \"${NOTIFY_SOCKET+set}\""]);
-    checked_handoff_with_timeout(command, "fixture", Duration::from_secs(10))
-        .await
-        .unwrap();
 }

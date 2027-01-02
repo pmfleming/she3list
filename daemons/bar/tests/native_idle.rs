@@ -200,7 +200,7 @@ async fn native_control_preserves_cookies_and_base_listeners_and_cancels_activit
     std::fs::write(
         &callback,
         format!(
-            "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\n",
+            "#!/bin/sh\nprintf '%s\\n' \"$* ${{NOTIFY_SOCKET-}}\" >> '{}'\n",
             dir.path().join("calls").display()
         ),
     )
@@ -285,6 +285,17 @@ async fn native_control_preserves_cookies_and_base_listeners_and_cancels_activit
     notification(&listeners, 45 * 60000).idled();
     let idle = state(&control).await;
     assert!(idle.4);
+    let calls = dir.path().join("calls");
+    let told = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            match std::fs::read_to_string(&calls) {
+                Ok(told) if told.ends_with('\n') => break told,
+                _ => tokio::time::sleep(Duration::from_millis(10)).await,
+            }
+        }
+    });
+    let told = told.await.expect("the callback ran");
+    assert!(!told.contains("/notify"), "it can speak to systemd: {told}");
     let _: () = control
         .call("SetTimeout", &(idle.1.clone(), 45u32))
         .await

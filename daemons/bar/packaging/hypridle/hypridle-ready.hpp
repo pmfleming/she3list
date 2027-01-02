@@ -34,5 +34,7 @@ inline bool shelllistNotifyReady() {
         reinterpret_cast<const sockaddr*>(&address),
         offsetof(sockaddr_un, sun_path) + length + (abstract ? 0 : 1));
     close(fd);
+    // What hypridle starts from now on must not speak to systemd in its name.
+    unsetenv("NOTIFY_SOCKET");
     return sent == sizeof(message) - 1;
 }

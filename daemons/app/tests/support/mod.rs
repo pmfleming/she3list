@@ -35,6 +35,10 @@ pub mod private_bus;
 
 pub type Peer = peer::Peer<AppDaemon>;
 
+/// A launcher is started as an application is, and nothing of the daemon may be left to it.
+const NOT_THE_DAEMONS: &str =
+    "test -z \"${NOTIFY_SOCKET+set}\" || { printf 'the notify socket is here' >&2; exit 43; }\n";
+
 pub struct Session {
     pub root: tempfile::TempDir,
     address: String,
@@ -78,7 +82,7 @@ impl Session {
             "gtk-launch",
             &shell,
             &format!(
-                "case \"$1\" in fail) printf 'fixture launch rejected' >&2; exit 42;; esac\n'{}' 60 </dev/null >/dev/null 2>&1 &\nprintf '%s' \"$!\" > \"$XDG_STATE_HOME/direct.pid\"\nexit 0\n",
+                "{NOT_THE_DAEMONS}case \"$1\" in fail) printf 'fixture launch rejected' >&2; exit 42;; esac\n'{}' 60 </dev/null >/dev/null 2>&1 &\nprintf '%s' \"$!\" > \"$XDG_STATE_HOME/direct.pid\"\nexit 0\n",
                 sleeper.display()
             ),
         )?;
@@ -86,7 +90,9 @@ impl Session {
             root.path(),
             "xdg-terminal-exec",
             &shell,
-            "printf '%s\\n' \"$@\" > \"$XDG_STATE_HOME/terminal-arguments\"\npwd > \"$XDG_STATE_HOME/working-directory\"\nexit 0\n",
+            &format!(
+                "{NOT_THE_DAEMONS}printf '%s\\n' \"$@\" > \"$XDG_STATE_HOME/terminal-arguments\"\npwd > \"$XDG_STATE_HOME/working-directory\"\nexit 0\n"
+            ),
         )?;
         if uwsm {
             executable(
@@ -94,7 +100,7 @@ impl Session {
                 "uwsm-app",
                 &shell,
                 &format!(
-                    "printf '%s\\n' \"$@\" > \"$XDG_STATE_HOME/arguments\"\nfor arg do last=\"$arg\"; done\ncase \"$last\" in\nfail.desktop) printf 'fixture launch rejected' >&2; exit 17;;\nslow.desktop) printf '%s' \"$$\" > \"$XDG_STATE_HOME/handoff.pid\"; exec '{}' 60;;\nslow-peer.desktop) printf '%s' \"$$\" > \"$XDG_STATE_HOME/handoff-peer.pid\"; exec '{}' 60;;\nesac\n",
+                    "{NOT_THE_DAEMONS}printf '%s\\n' \"$@\" > \"$XDG_STATE_HOME/arguments\"\nfor arg do last=\"$arg\"; done\ncase \"$last\" in\nfail.desktop) printf 'fixture launch rejected' >&2; exit 17;;\nslow.desktop) printf '%s' \"$$\" > \"$XDG_STATE_HOME/handoff.pid\"; exec '{}' 60;;\nslow-peer.desktop) printf '%s' \"$$\" > \"$XDG_STATE_HOME/handoff-peer.pid\"; exec '{}' 60;;\nesac\n",
                     sleeper.display(),
                     sleeper.display()
                 ),
@@ -333,6 +339,8 @@ pub fn environment(command: &mut Command, root: &Path, address: &str, daemon_wor
         // coverage. workspace_journey exercises the coordinated Rust owner.
         .env("SHELLLIST_TEMPORARY_WORKSPACES", "0")
         .env("RUST_LOG", "error")
+        // As in a unit with `NotifyAccess=`. Every launcher below fails if it gets this.
+        .env("NOTIFY_SOCKET", root.join("notify"))
         .env("TOKIO_WORKER_THREADS", daemon_workers.to_string());
     for (variable, dir) in [
         ("XDG_DATA_HOME", "data"),

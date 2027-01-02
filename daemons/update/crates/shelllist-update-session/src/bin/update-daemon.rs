@@ -1,5 +1,10 @@
+fn main() -> anyhow::Result<()> {
+    shelllist_daemon_tokio::take_notify_socket();
+    start()
+}
+
 #[tokio::main]
-async fn main() -> anyhow::Result<()> {
+async fn start() -> anyhow::Result<()> {
     // systemd captures stderr into the user journal. Without a subscriber every
     // watcher, history and tray warning was silently discarded.
     use std::io::IsTerminal;

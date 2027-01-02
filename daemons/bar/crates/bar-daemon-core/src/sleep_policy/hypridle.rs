@@ -281,6 +281,8 @@ pub(crate) async fn run(config: &Path, executable: &Path) -> Result<()> {
         .env("BAR_DAEMON_IDLE_GENERATION", &generation)
         .env("BAR_DAEMON_IDLE_MINUTES", minutes)
         .env("BAR_DAEMON_IDLE_COMMAND", quoted_executable(&daemon)?)
+        // It goes on in the place of this process, and tells systemd when it is ready.
+        .envs(shelllist_daemon_tokio::notify_socket().map(|socket| ("NOTIFY_SOCKET", socket)))
         .exec();
     Err(error).context("start managed hypridle")
 }
