@@ -200,9 +200,11 @@ fn keep(config: &Config, change: BuildChange) -> Result<(Flock<File>, BuildSetti
         in_background: true,
         ..change.settings
     });
-    let turned_off = before.in_background && !change.settings.in_background;
-    let stops = turned_off && fs::lock(&config.state_directory.join(RUNS), true)?.is_none();
-    if stops && change.warning != StopWarning::Accepted {
+    // Also where it is off already: who wrote that can have been ended before the build was
+    // stopped, and had been warned.
+    let stops = !change.settings.in_background
+        && fs::lock(&config.state_directory.join(RUNS), true)?.is_none();
+    if stops && before.in_background && change.warning != StopWarning::Accepted {
         let text = "a build in the background runs, and would be stopped";
         return Err(say(NotSaved::BuildRuns, text));
     }

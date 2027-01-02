@@ -84,6 +84,7 @@ which a build takes too before it begins, so none begins in between.
 |---|---|
 | The build has ended before Continue | The setting is off, `stops` is false, and the build stays built |
 | systemd does not stop it | `NotSaved::NotStopped`, and the setting stays on |
+| Root's program is ended between the two, or its time is over | The setting is off, and whoever asks again has the build stopped, without another warning |
 | An update that a person began | It is no build in the background: nobody is warned of it, and it is not stopped |
 | A build that waits for mains power | It has not begun, so there is no warning, and it does not begin |
 

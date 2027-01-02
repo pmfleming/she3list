@@ -172,6 +172,20 @@ async fn a_build_that_cannot_be_stopped_goes_on_and_the_setting_stays() {
     assert!(matches!(background(&f), Some((_, BuildState::Built))));
 }
 
+/// Root's program was ended after it had written the setting, or the disk was so slow that its
+/// time was over. Whoever asks again has the build stopped, and was warned before.
+#[tokio::test]
+async fn a_build_that_still_runs_when_it_is_off_already_is_stopped_by_asking_again() {
+    let (f, _upower, build) = building_by_itself().await;
+    let id = plan(&f);
+    choose(&f, false, false);
+    assert_eq!(set(&f, OFF, StopWarning::NotShown), saved(OFF, true));
+    assert_eq!(told(&f, "stop"), 1);
+    build.is_told_to_end();
+    assert_eq!(build.end().await.0.code(), Some(143));
+    assert_eq!(background(&f), Some((id, BuildState::Stopped)));
+}
+
 /// The look and the word are one: whoever comes second finds what the first has decided.
 #[tokio::test]
 async fn a_build_and_who_turns_it_off_do_not_miss_each_other() {

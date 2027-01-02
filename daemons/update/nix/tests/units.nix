@@ -44,6 +44,12 @@ pkgs.testers.runNixOSTest {
         lib.mkForce "${pkgs.coreutils}/bin/touch /run/begun-%i";
       systemd.services.nixos-update-build.serviceConfig.BindReadOnlyPaths = [ "${held}:${runuser}" ];
       systemd.timers.nixos-update-check.enable = false;
+      # Root has less than three seconds for an answer, and writes each word to the disk. How busy
+      # the disk of whoever runs this is, is no part of it.
+      virtualisation.fileSystems."/var/lib/nixos-delayed-updates-v2" = {
+        fsType = "tmpfs";
+        options = [ "mode=0755" ];
+      };
     };
 
   testScript = ''
