@@ -1,4 +1,6 @@
-use super::{applied, default_set, device_snapshot, profile_set, select_default, select_profile};
+use super::{
+    applied, chosen, default_set, device_snapshot, profile_set, select_default, select_profile,
+};
 use crate::{
     audio::{self, AudioDevice, AudioEndpoint, AudioProfile},
     identity::DeviceIdentityRegistry,
@@ -153,4 +155,26 @@ async fn a_default_without_an_effect_says_so() {
         let devices = seen.as_ref().ok().cloned();
         assert_eq!(default_set(done, seen), DefaultSet { route, devices });
     }
+}
+
+/// What the device does not have, and what it has and cannot do now, is not there to choose.
+#[test]
+fn what_cannot_be_chosen_is_not_available() {
+    let identities = DeviceIdentityRegistry::in_memory();
+    let key = identities.device_key("hci0", device().address.parse().unwrap());
+    let pairing = PairingBroker::new(identities);
+    let profile = audio::profile_key(&key, "a2dp-sink");
+    let asked = |device_key: &str, devices: Vec<AudioDevice>| {
+        let chosen = chosen(&pairing, devices, device_key, &profile, select_profile);
+        chosen.map(drop)
+    };
+    assert_eq!(asked(&key, vec![device()]), Ok(()));
+    let not_available = Err(Refused::Said(NoSound::NotAvailable));
+    let mut busy = device();
+    busy.profiles[0].available = false;
+    assert_eq!(asked(&key, vec![busy]), not_available);
+    assert_eq!(asked("device-nobody", vec![device()]), not_available);
+    assert_eq!(asked(&key, vec![]), not_available);
+    let chosen = chosen(&pairing, vec![device()], &key, "nothing", select_default);
+    assert_eq!(chosen.map(drop), not_available);
 }

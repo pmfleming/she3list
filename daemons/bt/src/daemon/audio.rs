@@ -190,12 +190,22 @@ async fn change<T: Send + 'static>(
         tracing::warn!(error = %format!("{error:#}"), "PipeWire cannot be asked");
         refusal(say(NoSound::Away, "PipeWire is not there"))
     })?;
+    let apply = chosen(pairing, devices, device_key, requested_key, select)?;
+    applied(apply, remember, exclusive).await
+}
+
+fn chosen<T>(
+    pairing: &PairingBroker,
+    devices: Vec<audio::AudioDevice>,
+    device_key: &str,
+    requested_key: &str,
+    select: Select<T>,
+) -> Answer<Apply<T>, NoSound> {
     let apply = devices
         .into_iter()
         .filter(|device| resolved_device_key(pairing, device).as_deref() == Some(device_key))
         .find_map(|device| select(device_key, requested_key, device));
-    let apply = apply.ok_or(Refused::Said(NoSound::NotAvailable))?;
-    applied(apply, remember, exclusive).await
+    apply.ok_or(Refused::Said(NoSound::NotAvailable))
 }
 
 async fn applied<T: Send + 'static>(

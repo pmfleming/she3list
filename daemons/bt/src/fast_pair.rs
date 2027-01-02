@@ -1032,6 +1032,13 @@ impl FastPairBatteryProvider {
         Ok(())
     }
 
+    /// As if it had said it over its connection.
+    #[cfg(test)]
+    pub(crate) async fn says_its_model(&self, address: Address, model_id: [u8; 3]) {
+        self.update_runtime(address, model_id, |state| &mut state.model_id)
+            .await;
+    }
+
     async fn wait_for_provisioning_metadata(
         &self,
         address: Address,

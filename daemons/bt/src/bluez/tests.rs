@@ -96,6 +96,31 @@ fn only_a_bluez_that_is_not_there_is_away() {
     }
 }
 
+/// The device has said which model it is, and the daemon has no public key for that one.
+#[test]
+fn a_model_that_nobody_knows_gets_no_key() {
+    use bt_api::refusals::{Fault, Trouble};
+
+    alone("tests::a_model_that_nobody_knows_gets_no_key", async || {
+        let (_bluez, _, backend, _state) = there().await;
+        let now = backend.snapshot().await.unwrap();
+        let mut devices = now.devices.iter();
+        let lantern = devices.find(|it| it.identity.address == "02:00:00:00:00:01");
+        let lantern = lantern.unwrap();
+        let provider = backend.providers.fast_pair.as_ref().unwrap();
+        let address = lantern.identity.address.parse().unwrap();
+        provider.says_its_model(address, [0xff, 0xff, 0xfe]).await;
+        let provision = DeviceOperation::ProvisionFastPair {
+            anti_spoofing_public_key: None,
+        };
+        let done = backend.device_operation(&lantern.key, &provision, Arc::new(|_| ()));
+        match crate::backend::fault(done.await.map(drop).unwrap_err()) {
+            Fault::Said(said) => assert_eq!(said, Trouble::NoMetadata),
+            other => panic!("{other:?}"),
+        }
+    });
+}
+
 const BUS: &str = "DBUS_SYSTEM_BUS_ADDRESS";
 
 /// Runs `story` with a bus of its own, in a process of its own, because the address of the
