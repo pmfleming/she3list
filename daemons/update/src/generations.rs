@@ -775,6 +775,9 @@ struct Recorded {
     error: Option<String>,
     log: Option<String>,
 }
+/// Of one text of a change: nobody bounds what a rebuild writes down, and the page has a limit.
+const MOST_TEXT: usize = 4000;
+
 impl From<Recorded> for Change {
     fn from(it: Recorded) -> Self {
         Self {
@@ -788,7 +791,7 @@ impl From<Recorded> for Change {
             system_before: it.system_before,
             system_after: it.system_after,
             failed_stage: it.failed_stage,
-            error: it.error,
+            error: it.error.map(|it| it.chars().take(MOST_TEXT).collect()),
             log: it.log,
         }
     }
