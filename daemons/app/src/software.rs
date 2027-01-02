@@ -98,8 +98,8 @@ impl Observations {
 
 /// Asks the update daemon at `socket`.
 pub(crate) async fn ask(socket: Option<PathBuf>) -> Result<Software> {
-    let socket = socket
-        .context("The installed versions are not known: XDG_RUNTIME_DIR names no folder")?;
+    let socket =
+        socket.context("The installed versions are not known: XDG_RUNTIME_DIR names no folder")?;
     tokio::task::spawn_blocking(move || ask_blocking(&socket)).await?
 }
 

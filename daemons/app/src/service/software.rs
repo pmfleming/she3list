@@ -237,8 +237,7 @@ mod tests {
         .unwrap();
         let (service, _fixture) = stored_service(directory.path()).await;
         // Never attempted: a query path that asks would wait for it inline.
-        *service.software.lock().await =
-            Some(software::Cache::new(Some(directory.path())));
+        *service.software.lock().await = Some(software::Cache::new(Some(directory.path())));
         let query = QueryParams {
             query: String::new(),
             category: String::new(),
