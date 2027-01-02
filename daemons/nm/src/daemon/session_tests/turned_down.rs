@@ -13,9 +13,10 @@ use nm_api::{
         Inventory, SetAirplaneMode, StartHotspot, StopHotspot, VpnList, WatchStatistics,
     },
     params::{
-        ActivateProfileParams, BandSetParams, BandStatusParams, DeactivateParams,
-        HotspotStartParams, NetworksParams, ProfileOperationParams as Operation, QrConnectParams,
-        ScanParams, SetEnabledParams, StatisticsWatchParams, VpnConnectParams, VpnSelectParams,
+        ActivateProfileParams, BandSetParams, BandStatusParams, ConnectTargetParams,
+        DeactivateParams, HotspotStartParams, NetworksParams, ProfileOperationParams as Operation,
+        QrConnectParams, ScanParams, SetEnabledParams, StatisticsWatchParams, VpnConnectParams,
+        VpnSelectParams,
     },
     refusals::{Failure, Problem},
     wifi::{
@@ -29,16 +30,29 @@ use shelllist_daemon_core::{
 };
 use zbus::{Connection, MessageStream, message::Type};
 
-use super::{Peer, session, to_open_network, with};
+use super::{
+    NETWORK_KEY, Peer, Session, session, to_open_network, with,
+    work::{begin, outcome},
+};
 use crate::{
     nm::NM_DEST,
     test_support::workflows::{ACTIVE, PROFILE},
 };
 
-type Name = Arc<Mutex<&'static str>>;
+/// How everything is answered.
+#[derive(Clone, Copy)]
+enum Answer {
+    /// The name of an error, and what it says.
+    No(&'static str, &'static str),
+    /// It is done, with something that nobody asked for.
+    Unreadable,
+    /// The same as the first, and NetworkManager is gone by then when it was asked for its
+    /// devices. The daemon also asks for other things, whenever it likes.
+    Leaves(&'static str),
+}
 
-/// Has the name of NetworkManager and answers everything with one error.
-async fn turning_down(name: Name) -> Result<Connection> {
+/// Has the name of NetworkManager and answers everything in one way.
+async fn turning_down(answer: Arc<Mutex<Answer>>) -> Result<Connection> {
     let bus = Connection::system().await?;
     let mut messages = MessageStream::from(&bus);
     bus.request_name(NM_DEST).await?;
@@ -47,8 +61,17 @@ async fn turning_down(name: Name) -> Result<Connection> {
         while let Some(Ok(message)) = messages.next().await {
             let header = message.header();
             if header.message_type() == Type::MethodCall {
-                let name = *name.lock().unwrap();
-                let _ = answers.reply_error(&header, name, &"made up").await;
+                let answer = *answer.lock().unwrap();
+                let _ = match answer {
+                    Answer::No(name, text) => answers.reply_error(&header, name, &text).await,
+                    Answer::Unreadable => answers.reply(&header, &(7_u8, 7_u8)).await,
+                    Answer::Leaves(name) => {
+                        if header.member().is_some_and(|member| member == "GetDevices") {
+                            let _ = answers.release_name(NM_DEST).await;
+                        }
+                        answers.reply_error(&header, name, &"made up").await
+                    }
+                };
             }
         }
     });
@@ -197,6 +220,101 @@ async fn ask_everything(peer: &mut Peer) -> Result<Told> {
     Ok(asking.told)
 }
 
+/// The lines of the log of this level that have this in them.
+fn logged(session: &Session<'_>, level: &str, what: &str) -> usize {
+    let log = session.log.0.lock().unwrap().clone();
+    let log = String::from_utf8_lossy(&log);
+    // Without the colours, which stand between a name and its value.
+    let mut parts = log.split("\x1b[");
+    let first = parts.next().unwrap_or_default().to_owned();
+    let log = parts.fold(first, |log, part| {
+        log + part.split_once('m').map_or("", |(_, text)| text)
+    });
+    let lines = log.lines();
+    lines
+        .filter(|line| line.contains(level) && line.contains(what))
+        .count()
+}
+
+/// It says so in an answer, and with a name that it has for anything else as well.
+#[test]
+fn a_networkmanager_that_is_stopping_is_not_there() -> Result<()> {
+    session(
+        concat!(
+            module_path!(),
+            "::a_networkmanager_that_is_stopping_is_not_there"
+        ),
+        with([]),
+        async |session| {
+            let mut peer = session.peer().await?;
+            let fake = session.fake.peer.server.inner();
+            fake.release_name(NM_DEST).await?;
+            let name = "org.freedesktop.DBus.Error.Failed";
+            let answer = Answer::No(name, "NetworkManager is exiting");
+            let _bus = turning_down(Arc::new(Mutex::new(answer))).await?;
+            let mut told = ask_everything(&mut peer).await?;
+            told.retain(|(_, why)| *why != Some(Refused::Said(Problem::NoNetworkManager)));
+            ensure!(told.is_empty(), "{told:#?}");
+            Ok(())
+        },
+    )
+}
+
+/// NetworkManager is there, and to wait for it would not help.
+#[test]
+fn an_answer_that_cannot_be_read_is_a_failure() -> Result<()> {
+    session(
+        concat!(
+            module_path!(),
+            "::an_answer_that_cannot_be_read_is_a_failure"
+        ),
+        with([]),
+        async |session| {
+            let mut peer = session.peer().await?;
+            let fake = session.fake.peer.server.inner();
+            fake.release_name(NM_DEST).await?;
+            let _bus = turning_down(Arc::new(Mutex::new(Answer::Unreadable))).await?;
+            let mut told = ask_everything(&mut peer).await?;
+            told.retain(|(_, why)| !matches!(why, Some(Refused::Failed { .. })));
+            ensure!(told.is_empty(), "{told:#?}");
+            Ok(())
+        },
+    )
+}
+
+/// What a connect found does not count when it was lost by then, so it has no ticket: nobody
+/// would be told of it.
+#[test]
+fn a_connect_that_is_lost_leaves_no_ticket() -> Result<()> {
+    session(
+        concat!(module_path!(), "::a_connect_that_is_lost_leaves_no_ticket"),
+        with([]),
+        async |session| {
+            let mut peer = session.peer().await?;
+            let fake = session.fake.peer.server.inner();
+            fake.release_name(NM_DEST).await?;
+            let name = "org.freedesktop.DBus.Error.InvalidArgs";
+            let answer = Arc::new(Mutex::new(Answer::No(name, "made up")));
+            let _bus = turning_down(Arc::clone(&answer)).await?;
+            // It fails before it comes to an access point.
+            let to_listed = ConnectTargetParams {
+                key: Some(NETWORK_KEY.into()),
+                ..ConnectTargetParams::default()
+            };
+            let (_, mut steps) = begin(&mut peer, &to_listed).await?;
+            let last = outcome(&mut steps).await?.step;
+            ensure!(matches!(last, ConnectStep::Failed(_)), "{last:?}");
+            let with_ticket = || logged(session, "ERROR", "operation=connect ");
+            assert_eq!(with_ticket(), 1);
+            *answer.lock().unwrap() = Answer::Leaves(name);
+            let (_, mut steps) = begin(&mut peer, &to_listed).await?;
+            assert_eq!(outcome(&mut steps).await?.step, ConnectStep::Lost);
+            assert_eq!(with_ticket(), 1);
+            Ok(())
+        },
+    )
+}
+
 #[test]
 fn no_is_another_answer_than_not_there() -> Result<()> {
     session(
@@ -204,10 +322,11 @@ fn no_is_another_answer_than_not_there() -> Result<()> {
         with([]),
         async |session| {
             let mut peer = session.peer().await?;
-            let name = Name::new(Mutex::new("org.freedesktop.DBus.Error.ServiceUnknown"));
+            let no = |name| Answer::No(name, "made up");
+            let answer = Arc::new(Mutex::new(no("org.freedesktop.DBus.Error.ServiceUnknown")));
             let fake = session.fake.peer.server.inner();
             fake.release_name(NM_DEST).await?;
-            let _bus = turning_down(Arc::clone(&name)).await?;
+            let _bus = turning_down(Arc::clone(&answer)).await?;
             let mut wrong = Vec::new();
             // It is not there, was there a moment ago, or cannot be started.
             for not_there in [
@@ -218,7 +337,7 @@ fn no_is_another_answer_than_not_there() -> Result<()> {
                 "org.freedesktop.DBus.Error.TimedOut",
                 "org.freedesktop.systemd1.NoSuchUnit",
             ] {
-                *name.lock().unwrap() = not_there;
+                *answer.lock().unwrap() = no(not_there);
                 for (method, why) in ask_everything(&mut peer).await? {
                     if why != Some(Refused::Said(Problem::NoNetworkManager)) {
                         wrong.push(format!("{not_there}: {method}: {why:?}"));
@@ -226,7 +345,7 @@ fn no_is_another_answer_than_not_there() -> Result<()> {
                 }
             }
             // It is there. What it named is not, or the daemon asked for what it does not do.
-            for (no, not_found) in [
+            for (name, not_found) in [
                 ("org.freedesktop.DBus.Error.InvalidArgs", false),
                 ("org.freedesktop.DBus.Error.NotSupported", false),
                 ("org.freedesktop.DBus.Error.Failed", false),
@@ -237,7 +356,7 @@ fn no_is_another_answer_than_not_there() -> Result<()> {
                 ("org.freedesktop.DBus.Error.UnknownObject", true),
                 ("org.freedesktop.DBus.Error.UnknownMethod", true),
             ] {
-                *name.lock().unwrap() = no;
+                *answer.lock().unwrap() = no(name);
                 for (method, why) in ask_everything(&mut peer).await? {
                     let fits = match &why {
                         Some(Refused::Failed { .. }) => !not_found,
@@ -245,18 +364,17 @@ fn no_is_another_answer_than_not_there() -> Result<()> {
                         _ => false,
                     };
                     if !fits {
-                        wrong.push(format!("{no}: {method}: {why:?}"));
+                        wrong.push(format!("{name}: {method}: {why:?}"));
                     }
                 }
             }
             ensure!(wrong.is_empty(), "{wrong:#?}");
             // A ticket leads to the name.
-            let log = session.log.0.lock().unwrap().clone();
-            let log = String::from_utf8_lossy(&log);
-            ensure!(
-                log.lines()
-                    .any(|line| line.contains("ERROR") && line.contains("Error.InvalidArgs"))
-            );
+            ensure!(logged(session, "ERROR", "Error.InvalidArgs") > 0);
+            // A method that NetworkManager does not have sounds like an object that has gone.
+            let details = r#"("dbus_error_name", "org.freedesktop.DBus.Error.UnknownMethod")"#;
+            ensure!(logged(session, "WARN", details) > 0);
+            ensure!(logged(session, "DEBUG", details) == 0);
             Ok(())
         },
     )
