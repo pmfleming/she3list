@@ -65,7 +65,7 @@ pub(crate) struct State {
     vpn: bool,
     pub(crate) settings: ConnectionSettings,
     /// Other profiles with the same settings, see [`FakeNm::save_profiles`].
-    others: Vec<OwnedObjectPath>,
+    pub(crate) others: Vec<OwnedObjectPath>,
     pub(crate) persist: Option<String>,
     pub(crate) activations: Vec<String>,
     pub(crate) deactivated: Vec<String>,
