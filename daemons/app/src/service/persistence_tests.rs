@@ -765,7 +765,7 @@ async fn a_history_that_cannot_be_opened_is_named_and_refuses_no_preference() {
 }
 
 /// Beyond plain damage the store asks a person, and remembers over a restart that it has.
-/// Nobody is bothered with that about the usage: the daemon answers.
+/// Nobody is bothered with that about the usage: the daemon answers, once the usage is too old.
 #[tokio::test]
 async fn the_daemon_answers_a_question_about_the_history_itself() {
     let directory = used(true).await;
@@ -785,6 +785,7 @@ async fn the_daemon_answers_a_question_about_the_history_itself() {
     let directory = earlier.close().await;
     assert_eq!(files(directory.path(), "apphistory.asked").len(), 1);
     break_history(directory.path());
+    age_history(directory.path(), DAY * 7);
 
     let daemon = Daemon::start_on(directory, Faults::default()).await;
     let mut told = daemon.service.subscribe_persistence();
@@ -805,8 +806,9 @@ async fn the_daemon_answers_a_question_about_the_history_itself() {
     daemon.stop().await;
 }
 
-/// On a disk that damages every file one empty database does not follow the other. The
-/// history is away and the rest works, and it comes back when the disk is sound.
+/// On a disk that damages every file one empty database does not follow the other: the second
+/// one is kept and looked at again and again. The history is away and the rest works, and it
+/// comes back when the disk is sound.
 #[tokio::test]
 async fn a_history_that_is_damaged_every_time_is_not_replaced_all_the_time() {
     let history = Faults::default();
@@ -825,7 +827,7 @@ async fn a_history_that_is_damaged_every_time_is_not_replaced_all_the_time() {
         assert!(told.borrow_and_update().question.is_none());
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
-    assert!((1..=5).contains(&found.len()), "{found:?}");
+    assert_eq!(found.len(), 1, "{found:?}");
     daemon.runs_without_a_history().await;
     daemon.set_category("text").await.unwrap();
     let part = daemon.service.persistence().parts[0].clone();
@@ -835,6 +837,63 @@ async fn a_history_that_is_damaged_every_time_is_not_replaced_all_the_time() {
     daemon.record().await;
     assert_eq!(daemon.points().await, Ok(1));
     daemon.stop().await;
+}
+
+const DAY: Duration = Duration::from_secs(24 * 60 * 60);
+
+/// The history was written last so long ago.
+fn age_history(directory: &Path, age: Duration) {
+    let written = std::time::SystemTime::now() - age;
+    for end in ["db", "db-wal"] {
+        let file = directory.join(format!("she3list.apphistory.{end}"));
+        if let Ok(file) = std::fs::OpenOptions::new().write(true).open(file) {
+            file.set_modified(written).unwrap();
+        }
+    }
+}
+
+/// The engine fails on the file every time, and nobody knows whether anything is wrong with it.
+/// For as long as it may have usage that is still shown it is kept and tried again, and the
+/// daemon says so. When all of that is too old, the history begins empty.
+#[tokio::test]
+async fn a_history_is_given_up_only_when_everything_in_it_is_too_old() {
+    let cases = [
+        (Duration::ZERO, false),
+        (DAY * 7 - Duration::from_secs(600), false),
+        (DAY * 7, true),
+    ];
+    futures::future::join_all(cases.map(|(age, given_up)| async move {
+        let history = Faults::default();
+        let directory = used(true).await;
+        age_history(directory.path(), age);
+        history.always(Fault::CheckPanics);
+        let daemon = Daemon::start_apart(directory, Faults::default(), &history).await;
+        let part = daemon.until_history_is_away("").await;
+        assert!(part.retrying, "{age:?}: {part:?}");
+        longer_than_a_question().await;
+        let storage = Arc::clone(&daemon.service.databases.history);
+        if given_up {
+            within(async {
+                while storage.state().last_recovery.is_none() {
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+            })
+            .await;
+        } else {
+            let now = daemon.service.persistence();
+            let part = now.parts.first().unwrap();
+            assert_eq!(part.last_recovery, None, "{age:?}: it was given up");
+            assert!(part.retrying, "{age:?}: {part:?}");
+            assert!(part.detail.contains("keeps trying until 20"), "{part:?}");
+            daemon.runs_without_a_history().await;
+            daemon.set_category("text").await.unwrap();
+        }
+        history.clear();
+        daemon.until(State::Ready).await;
+        assert_eq!(daemon.points().await, Ok(usize::from(!given_up)), "{age:?}");
+        daemon.stop().await;
+    }))
+    .await;
 }
 
 /// It answers for the history only: the preferences wait for the person.
@@ -1337,6 +1396,7 @@ async fn a_history_goes_on_at_once_without_a_log_that_is_not_its_own() {
 #[tokio::test]
 async fn a_history_is_not_given_up_if_the_last_look_finds_only_its_log_missing() {
     let directory = without_its_log().await;
+    age_history(directory.path(), DAY * 7);
     let history = Faults::default();
     (0..3).for_each(|_| history.once(Fault::CheckPanics));
     let mut slow = config(directory.path()).with_faults(&history);

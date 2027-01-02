@@ -18,13 +18,20 @@ use store::{
 use tokio::sync::watch;
 
 const DAY: Duration = Duration::from_secs(24 * 60 * 60);
-/// How long a question about the usage stays open before the daemon answers it: most of
-/// what keeps the engine from a sound file passes in that time. It is also the least time
-/// between two empty databases. A file of another engine waits as long, because the store
-/// says so after one look, and also if the engine only panicked.
+/// How long a question about the usage stays open before the daemon answers it, and how often it
+/// has the store look again while the usage in the file may still be shown. Most of what keeps
+/// the engine from a sound file passes in that time. A file of another engine waits as long,
+/// because the store says so after one look, and also if the engine only panicked.
 const EMPTY_AFTER: Duration = Duration::from_secs(if cfg!(test) { 2 } else { 600 });
+/// The energy is kept for so many days, and the graphs for one.
+const ENERGY_DAYS: u32 = 7;
+/// A history that was written last so long ago has nothing any more that is shown.
+const WORTHLESS_AFTER_MS: i64 = ENERGY_DAYS as i64 * 24 * 60 * 60 * 1000;
 /// How long an answer that could not be carried out waits before the next one.
 const ANSWER_AGAIN: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 30 });
+/// What is said of a history that is away and not given up yet. Then comes the day.
+const KEEPS_TRYING: &str = "it is not given up while something in it may still be shown, so the \
+                            daemon keeps trying until";
 /// What is said of a database that the store has opened without its log.
 const LAST_CHANGES_LOST: &str = "the last changes are lost: their log, the file with the ending \
                                  `-wal`, was deleted or replaced before they were in the \
@@ -61,7 +68,11 @@ fn history() -> Registration {
         .migration(include_str!("persistence/history-1.sql"))
         .limit(aging("apphistory__resource_points", "timestamp_ms", 1))
         .limit(aging("apphistory__cursor_epochs", "last_ms", 1))
-        .limit(aging("apphistory__energy_points", "timestamp_ms", 7))
+        .limit(aging(
+            "apphistory__energy_points",
+            "timestamp_ms",
+            ENERGY_DAYS,
+        ))
         .large_writes()
         .copies(Copies::Never)
 }
@@ -245,7 +256,12 @@ impl Storage {
             },
             detail: match &broken {
                 // The store's text ends with what can be chosen.
-                Some(broken) if !person => broken.detail.clone(),
+                Some(broken) if !person => match kept_until(broken) {
+                    Some(until) => {
+                        format!("{}; {KEEPS_TRYING} {} (UTC)", broken.detail, day(until))
+                    }
+                    None => broken.detail.clone(),
+                },
                 _ => reason(&error),
             },
             retrying: match (&broken, error.why) {
@@ -334,10 +350,11 @@ impl Storage {
     /// Otherwise the file is deleted and the database begins empty. The store does the same by
     /// itself for damage, but asks if the engine fails on a file that may be sound, if another
     /// engine wrote the file and this one cannot read it, and if the new file is damaged as
-    /// well. Only a question that was open for [`EMPTY_AFTER`] is answered so, and the store
-    /// looks once more before it deletes anything: a file that can be read again is kept. It
-    /// asks nothing while another process has the file, the disk is full or the file cannot be
-    /// opened for another reason, so none of these gives a file up.
+    /// well. Only a question that was open for [`EMPTY_AFTER`] is answered so, and only if
+    /// nothing in the file would be shown any more ([`kept_until`]). Until then the store looks
+    /// again and again. It also looks once more before it deletes anything: a file that can be
+    /// read again is kept. It asks nothing while another process has the file, the disk is full
+    /// or the file cannot be opened for another reason, so none of these gives a file up.
     pub(crate) async fn answer_unasked(self: Arc<Self>) {
         let (Some(namespace), Some(mut changes)) = (&self.namespace, self.changes()) else {
             return;
@@ -372,6 +389,14 @@ impl Storage {
                 Err(_) => {}
             }
             let why = &broken.detail;
+            if kept_until(&broken).is_some() {
+                // The store does not look at every file again by itself.
+                let again = namespace.recover(broken.found_ms, Request::TryAgain);
+                if let Err(error) = again.await {
+                    tracing::info!(%error, "a database that may still be of use cannot be opened");
+                }
+                continue;
+            }
             tracing::warn!(%why, "a database is given up without a question and begins empty");
             let begun = namespace.recover(broken.found_ms, Request::StartEmpty);
             if let Err(error) = self.setting_aside(begun).await {
@@ -411,6 +436,21 @@ impl Storage {
             tracing::warn!("the database was not closed in time");
         }
     }
+}
+
+/// Until when something in a history that cannot be opened may still be shown, if that is not
+/// over: for as long as the energy is kept after the last write. Nobody can read whether there is
+/// any. The last write is when the file or its log was changed last, as the file system has it. If that
+/// clock was wrong and the time has not come yet, it counts as the time of the question.
+///
+/// `None`: nothing is there, or another engine wrote it. This one will never read that.
+fn kept_until(broken: &Broken) -> Option<i64> {
+    if only_the_log(broken) || broken.problem == store::Problem::OtherEngine {
+        return None;
+    }
+    let until = broken.last_write_ms?.min(broken.found_ms) + WORTHLESS_AFTER_MS;
+    let now = i64::try_from(crate::history::now_milliseconds()).unwrap_or(i64::MAX);
+    (until > now).then_some(until)
 }
 
 /// Nothing is known to be wrong with the database itself.

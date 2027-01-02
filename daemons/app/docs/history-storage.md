@@ -185,9 +185,11 @@ several seconds, and questions about the past wait for it.
 
 The store deletes it and begins an empty one, at the start and while the daemon runs.
 Nobody is asked, and the preferences, which are in another file, are not affected. In a few
-cases the store would ask a person, for example if another version of the engine wrote the
-file and this one cannot read it. There the daemon answers itself after ten minutes, and the
-history begins empty too, see [the move](move-to-the-project-store.md#two-files).
+cases the store would ask a person. If another version of the engine wrote the file and this one
+cannot read it, the daemon answers itself after ten minutes, and the history begins empty too. If
+the engine fails on the file every time, nobody knows whether it is damaged: the daemon keeps trying,
+without graphs, until the last write was seven days ago, and begins an empty history only then. See
+[the move](move-to-the-project-store.md#two-files).
 `applications.persistence` says in `parts` that it happened, and why. The owner decided so on
 31 December 2026, "Stored, not in backups", and for the file of another engine on 1 January
 2027.
