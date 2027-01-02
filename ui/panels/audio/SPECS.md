@@ -501,9 +501,9 @@ and that the 30% are counted from a quieter level that is told after the answer.
 | `audio.level.unknown` | A level that was not told, or cannot be true, is shown as not known, never as 0. | P |
 | `audio.level.range` | The panel never asks for less than 0% or more than 100%. | P |
 | `audio.level.step` | A step is 5%, and 1% with Shift. Louder never makes it quieter and quieter never louder, also above 100%. | P |
-| `audio.level.leap` | No request makes anything louder by more than 30% than the level that was asked last, or told, unless Enter was pressed, a pull ended, it was clicked twice, or what was there before is brought back. A level that the keys have set and somebody else has made so much quieter waits and is marked like any other jump. | P |
-| `audio.level.click` | A click on a level that would be a jump asks for nothing. It waits, and a second click on it, or Enter, sets it. | P |
-| `audio.level.typed` | A typed level is a number from 0 to 100, and is asked for only with Enter. If Enter cannot do that now, it is said that the level is not set. | P |
+| `audio.level.leap` | No request makes anything louder by more than 30% than the level that was asked last, or told, unless Enter or Tab was pressed, a pull ended, it was clicked twice, or what was there before is brought back. A level that the keys have set and somebody else has made so much quieter waits and is marked like any other jump. | P |
+| `audio.level.click` | A click on a level that would be a jump asks for nothing. It waits, and a second click on it, or Enter or Tab, sets it. | P |
+| `audio.level.typed` | A typed level is a number from 0 to 100, and is asked for only with Enter or Tab. If that cannot be done now, it is said that the level is not set. | P |
 | `audio.level.hand` | What the daemon tells does not move a level that the keys have moved; at most it makes it one that waits. One that was only taken follows. | P |
 | `audio.level.hold` | A level that the pointer holds is let go when something else sets another one, and the line says so. Nothing is asked for then, until the pointer takes hold again. What the hold itself has asked for does not end it. | P |
 | `audio.level.muted` | When something else mutes an output or a program whose level is in the hand, and the hand has moved it or typed one, or the pointer holds it, the hand is empty and the line says so. Nothing that it did before lets it sound again. A mute that was asked for here ends nothing. | P |

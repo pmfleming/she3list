@@ -531,7 +531,7 @@ on the screen, the clock and what the owner did (`Onlooker`), and not by the gua
 | `battery.levels.off` | A level that is off switches nothing and tells nothing. | P |
 | `battery.idle.valid` | Hibernating never comes before suspending, and neither is asked for after more than seven days from the last key. What the daemon has already is shown and may stay: it takes each of the two times by itself, so together they can be twice as long. | P |
 | `battery.idle.back` | A handle that is moved away and back in one go leaves the other where it was. | P |
-| `battery.draft.leaves` | Only Enter or letting go saves. Escape, and a hand that goes far away, bring the old value back. | P |
+| `battery.draft.leaves` | Only Enter, Tab, Shift Tab or letting go saves. Escape, and a hand that goes far away, bring the old value back. | P |
 | `battery.used.sum` | The rows of the energy add up to the total. | P |
 | `battery.used.none` | "Nothing used", "being added up" and "not available" are not the same. | |
 | `battery.ask.one` | Of each kind one change is under way at a time. | P |
