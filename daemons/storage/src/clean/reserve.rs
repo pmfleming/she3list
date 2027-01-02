@@ -62,6 +62,12 @@ impl Reserve {
         let (state, name) = (self.path.parent(), self.path.file_name());
         let (state, name) = state.zip(name).context("Reserve name")?;
         let state = directory(state)?;
+        // Without that, nothing that is made there could be told from what is not ours.
+        ensure!(
+            self.shows(&state),
+            "{} does not show what the daemon has opened",
+            self.handles
+        );
         if makes && let Err(error) = mkdirat(&state, name, Mode::RWXU) {
             ensure!(error == Errno::EXIST, error);
         }
@@ -79,11 +85,24 @@ impl Reserve {
         }
         Ok((folder, ours))
     }
+    // Whether the system shows what we have opened. Opens nothing but the folder that it is.
+    fn shows(&self, held: &File) -> bool {
+        let flags = OFlags::PATH | OFlags::CLOEXEC;
+        let same = || -> Result<bool> {
+            let shown = openat(CWD, self.shown(held), flags, Mode::empty())?;
+            let (shown, held) = (File::from(shown).metadata()?, held.metadata()?);
+            Ok((shown.dev(), shown.ino()) == (held.dev(), held.ino()))
+        };
+        same().is_ok_and(|it| it)
+    }
+    fn shown(&self, held: &File) -> PathBuf {
+        Path::new(self.handles).join(held.as_raw_fd().to_string())
+    }
     // A plain file with one name and what we write into it: all of it, or for one that was not
     // finished the beginning. Nothing else is ever opened: to open a pipe lets through whoever
     // waits at it, and a device may do anything. So it is only held at first, which opens nothing,
     // and looked at. What is opened then is what is held, whatever has its name by now. Where the
-    // system does not show what we hold, nothing counts as ours.
+    // system does not show what we hold, nothing counts as ours, and nothing is made.
     fn is_ours(&self, folder: &File, name: &str, seen_it: impl FnOnce()) -> Result<bool> {
         let whole = (0..FILES).any(|number| number.to_string() == name);
         if !whole && name != MAKING {
@@ -98,9 +117,8 @@ impl Reserve {
             return Ok(false);
         }
         seen_it();
-        let shown = Path::new(self.handles).join(held.as_raw_fd().to_string());
         let flags = OFlags::RDONLY | OFlags::NONBLOCK | OFlags::CLOEXEC;
-        let file = File::from(openat(CWD, &shown, flags, Mode::empty())?);
+        let file = File::from(openat(CWD, self.shown(&held), flags, Mode::empty())?);
         let mut content = vec![];
         file.take(BYTES as u64 + 1).read_to_end(&mut content)?;
         Ok(CONTENT.starts_with(&content) && (!whole || content.len() == BYTES))

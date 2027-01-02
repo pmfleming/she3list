@@ -251,6 +251,31 @@ fn a_pipe_that_comes_into_the_place_after_the_look_is_not_opened() {
     }
 }
 
+// What is made there could not be told from what somebody else has put there.
+#[test]
+fn where_the_system_does_not_show_what_is_held_nothing_is_made() {
+    for there in [false, true] {
+        let (temp, mut reserve) = place();
+        // A folder that only looks like it is no better.
+        for shows in ["nowhere", ""] {
+            reserve.handles = temp.path().join(shows).display().to_string().leak();
+            if there {
+                fs::create_dir_all(&reserve.path).unwrap();
+                fs::set_permissions(&reserve.path, fs::Permissions::from_mode(0o700)).unwrap();
+            }
+            let before = all(temp.path());
+            reserve.make();
+            assert!(all(temp.path()) == before, "{there} {shows}");
+            assert!(!there || all(&reserve.path).is_empty());
+            let why = reserve.missing().unwrap();
+            assert!(
+                why.contains(" does not show what the daemon has opened"),
+                "{why}"
+            );
+        }
+    }
+}
+
 #[test]
 fn where_the_system_does_not_show_what_is_held_nothing_counts_as_ours() {
     let (temp, mut reserve) = place();
@@ -264,7 +289,10 @@ fn where_the_system_does_not_show_what_is_held_nothing_counts_as_ours() {
         reserve
             .missing()
             .unwrap()
-            .contains("/reserve/0 is not the daemon's")
+            .contains(" does not show what the daemon has opened")
     );
+    // Also when it stops to show it only after that was asked.
+    let folder = File::open(&reserve.path).unwrap();
+    assert!(reserve.is_ours(&folder, "0", || ()).is_err());
     assert!(all(&reserve.path) == before);
 }

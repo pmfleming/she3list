@@ -164,7 +164,9 @@ symlink, and everything in it a plain file with the name, the size and the conte
 gives one. If anything is otherwise, all of it stays as it is, no room is kept, and `no_reserve` of
 the state names what is in the way. Move that elsewhere, and the next piece of work makes the
 reserve. Until then, and when there was no room for it, `no_reserve` says that it is not whole. It
-is looked at for every answer, unless work goes on: that costs 0.2 ms.
+is looked at for every answer, unless work goes on: that costs 0.2 ms. Where `/proc/self/fd` does not
+show what the daemon has opened, it could not tell its own files there from others: nothing is made
+or given up then, and `no_reserve` says that.
 
 | What is full | What happens |
 |---|---|
