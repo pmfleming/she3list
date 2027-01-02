@@ -268,6 +268,8 @@ mod modules {
             says("ExecStart"),
             ["ExecStart = \"${cfg.package}/bin/update-daemon daemon\";"]
         );
+        // Without it systemd does not hear of a healthy minute.
+        assert_eq!(says("NotifyAccess"), ["NotifyAccess = \"main\";"]);
         assert!(!SESSION.contains("dbus") && !SESSION.contains("BusName"));
     }
 

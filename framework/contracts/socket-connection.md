@@ -94,6 +94,17 @@ What is not in it:
 A daemon that has other limits has another sum. An answer over its limit is lost
 (`Unknown::Unwritable`), a request over it is refused (`NotDone::Busy`), and a state waits.
 
+**A program that is started for one connection** (`serve_connection`) has the same limits, and its
+"all callers" are this one. There is no sum over several such programs, and none of them knows of
+the others: the table holds for each process, with one connection in it. That is 453,165,056 bytes
+(432 MiB) for any daemon, and about 104 MiB for one without streams and with small requests,
+nearly all of it answers. How many processes there are is for the unit that starts them. The three
+sockets of root in `daemons/update` have `MaxConnections=`: 4 for actions, 4 for the choices of
+packages and 8 for what was observed, so 16 at most, each for 3 or 4 seconds (`RuntimeMaxSec=`). The
+last one is open to every account and has answers of up to 96 MiB, so its programs have
+`MemoryMax=256M` too: that also holds what is not in the table, and a program that needs more ends
+with the connection of its own caller and of nobody else.
+
 ## What is not promised
 
 - **`Ended::Stopped` and a dropped request do not say that nothing happened.** Only a read is

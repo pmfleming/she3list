@@ -1,7 +1,8 @@
 use std::io::IsTerminal;
 
-use anyhow::{Context, Result, ensure};
+use anyhow::{Result, ensure};
 use clap::{Parser, Subcommand};
+use shelllist_daemon_tokio::Shutdown;
 use shelllist_update_session::{Config, NotificationService, run};
 use tracing_subscriber::EnvFilter;
 
@@ -19,8 +20,13 @@ enum Command {
     Daemon,
 }
 
+fn main() -> Result<()> {
+    shelllist_daemon_tokio::take_notify_socket();
+    start()
+}
+
 #[tokio::main]
-async fn main() -> Result<()> {
+async fn start() -> Result<()> {
     tracing_subscriber::fmt()
         .with_writer(std::io::stderr)
         .with_ansi(std::io::stderr().is_terminal())
@@ -36,22 +42,10 @@ async fn main() -> Result<()> {
                 !rustix::process::geteuid().is_root(),
                 "The update daemon must run as a user"
             );
+            // Before the daemon answers on its socket: a stop during the start is kept.
+            let shutdown = Shutdown::register()?;
             let notifications = NotificationService::desktop();
-            run(Config::from_environment(), notifications, stop_signal()?).await
+            run(Config::from_environment(), notifications, shutdown.wait()).await
         }
     }
-}
-
-/// SIGTERM or SIGINT. Both are listened for from this call on, before the daemon answers on
-/// its socket.
-fn stop_signal() -> Result<impl Future<Output = ()>> {
-    use tokio::signal::unix::{SignalKind, signal};
-    let mut terminate = signal(SignalKind::terminate()).context("listen for SIGTERM")?;
-    let mut interrupt = signal(SignalKind::interrupt()).context("listen for SIGINT")?;
-    Ok(async move {
-        tokio::select! {
-            _ = terminate.recv() => {}
-            _ = interrupt.recv() => {}
-        }
-    })
 }

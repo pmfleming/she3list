@@ -17,7 +17,8 @@
   (`FrameLimits::request`).
 
 - Do not serve a daemon whose tables declare more than half of what there is for a state, a
-  request or an answer: `FrameListener::serve` gives an error at once.
+  request or an answer: `FrameListener::serve` and `serve_connection` give an error at
+  once. A program of one connection has all limits of a daemon, each process for itself.
 
 - Tell systemd after a healthy minute that the next failure counts as the first:
   `Shutdown::wait` sends `RESTART_RESET=1` once a listener of the framework has taken

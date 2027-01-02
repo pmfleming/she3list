@@ -137,10 +137,9 @@ systemd 258, and a line in `[Service]`, without which systemd gives the daemon n
 NotifyAccess=main
 ```
 
-`update-daemon` has the line but does not send the message yet: it waits for its end in code of
-its own. The idle service is hypridle, and sends it from our patch, 60 to 65 seconds after it
-was ready. `bar-daemon idle` gives hypridle the address when it goes on as hypridle, and that
-takes it out of its environment before it starts anything.
+The idle service is hypridle, and sends it from our patch, 60 to 65 seconds after it was ready.
+`bar-daemon idle` gives hypridle the address when it goes on as hypridle, and that takes it out of
+its environment before it starts anything.
 
 Not like this are the jobs of `update`, which end by themselves. Of the services of the system,
 `nm-cast-policy`, `location-timezone` and `location-timezone-agent` have the five settings above.

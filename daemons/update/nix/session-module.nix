@@ -113,7 +113,8 @@ in
         NotifyAccess = "main";
         NoNewPrivileges = true;
         UMask = "0077";
-        TimeoutStopSec = 10;
+        # Longer than the ten seconds that a start which was told to stop may take.
+        TimeoutStopSec = 15;
       };
     };
   };
