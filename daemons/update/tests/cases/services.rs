@@ -1,7 +1,7 @@
 //! The three programs of root that answer a connection, each as a process of its own and with
 //! the connection as its standard input, as systemd hands it over. They run with the made-up
 //! configuration of a fixture, and root's own sockets are never touched.
-use crate::common::Fixture;
+use crate::common::{Fixture, journal::Running};
 use shelllist_daemon_core::{
     BlockingCaller,
     api::{Call as _, Daemon},
@@ -28,6 +28,7 @@ use update_api::{
 };
 
 const PATIENCE: Duration = Duration::from_secs(20);
+const OPENED_AGAIN: &str = "the ledger is opened again";
 const ACTIONS: &[&str] = &["admin", "action-service"];
 const POLICY: &[&str] = &["admin", "policy-service"];
 const OBSERVATIONS: &[&str] = &["observation-reader"];
@@ -290,4 +291,39 @@ async fn what_was_asked_before_the_end_is_answered() {
         "{answer}"
     );
     ends(child);
+}
+
+/// Somebody else is at the ledger for a moment when it is begun: the run waits for it, and the
+/// journal says that it was so, of a job as of the other commands.
+#[tokio::test]
+async fn a_ledger_that_is_opened_again_is_said_by_a_job_and_by_a_command() {
+    let f = Fixture::system().await;
+    let ledger = f.config.state_directory.join("updates-turso-v1.db");
+    let other = turso::Builder::new_local(ledger.to_str().unwrap())
+        .with_io(turso::IoBackend::Syscall)
+        .experimental_multiprocess_wal(true)
+        .build()
+        .await
+        .unwrap();
+    let holding = other.connect().unwrap();
+    holding.execute("BEGIN IMMEDIATE", ()).await.unwrap();
+    let mut job = Running::start(&f, &["check"]);
+    job.says(OPENED_AGAIN).await;
+    holding.execute("ROLLBACK", ()).await.unwrap();
+    drop((holding, other));
+    job.ends().await;
+    assert!(ledger.exists());
+
+    // Nobody has begun this one, and who only reads does not begin it.
+    for file in std::fs::read_dir(&f.config.state_directory).unwrap() {
+        let file = file.unwrap().path();
+        let name = file.file_name().unwrap().to_str().unwrap();
+        if name.starts_with("updates-turso") {
+            std::fs::remove_file(file).unwrap();
+        }
+    }
+    std::fs::write(&ledger, "").unwrap();
+    let mut command = Running::build_pending(&f);
+    command.says(OPENED_AGAIN).await;
+    assert!(!command.child.wait().unwrap().success());
 }
