@@ -101,12 +101,13 @@ Decided by the owner on 31 December 2026 and built the same day: the engine chan
 - **That a `Turn` always ends.** One step always does. But a panel may answer every drawing with another request, for ever.
 - **That two fields or two commands of one drawing have different names.** Decided by the owner on 31 December 2026: it stays a rule for panels. The contracts that need it say so, and in a build with debug assertions, as every test is, `desk::drive` stops at a drawing that breaks it.
 - **What a sentence looks like.** `desk::words` is outside the core.
+- **That a gesture ends with its page and with its edit** (HAND-8 in [ENGINE.md](ENGINE.md)). Only tests hold it: `a_hold_ends_with_its_page`, `a_hold_ends_with_its_edit` and `a_hold_goes_on_when_its_page_is_drawn_anew`.
 - **That what sleeps has a reason.** `asleep` and `why` are two parts of the data, and no promise joins them. `ui/frame` draws both and holds the panels to it.
 - **That a refusing panel is obeyed.** `Act::Put` and `Act::Set` may put a value into a field that the field itself calls wrong; then the bar says so.
 
 ## What the translator makes of the core
 
-The core was shaped to what Charon and Aeneas accept, as measured on this machine. The whole core goes through in one run: 21,728 lines of Lean on 2 January 2027, no errors. On a quiet machine that takes about four minutes.
+The core was shaped to what Charon and Aeneas accept, as measured on this machine. The whole core goes through in one run: 21,745 lines of Lean on 2 January 2027, no errors. On a quiet machine that takes about four minutes.
 
 ```
 charon cargo --preset=aeneas --start-from kit_core::core --dest-file k.llbc -- --no-default-features
@@ -127,4 +128,4 @@ Rules the code keeps for this, so that nobody undoes them while tidying up:
 
 Nothing in the core needs a model written by hand. One line without a model is left in the output, `!=` on two `bool`s. It comes along with `==` on `bool` and is called nowhere.
 
-The proofs are in `proofs/KitCore`, at the root of the repository. They were checked again on 1 January 2027, when `Choice` and `SearchBox` had each got a part `why`, which no function of the core reads, and on the same day when an open edit had begun to hear what its field holds now. On that day they were made once more, for Enter in an edit in which nobody typed, for a field that is opened again, for Tab, and for the engine's new words. On 2 January 2027 they were made again with the engine that keeps the edit it told to save, and with a fuller `kit.draft.tab` and the new `kit.draft.refused`. On the same day they were made once more, for a field that leads to another state only once its value is saved, and then for one that does nothing itself, which leads there also when the panel opens it again.
+The proofs are in `proofs/KitCore`, at the root of the repository. They were checked again on 1 January 2027, when `Choice` and `SearchBox` had each got a part `why`, which no function of the core reads, and on the same day when an open edit had begun to hear what its field holds now. On that day they were made once more, for Enter in an edit in which nobody typed, for a field that is opened again, for Tab, and for the engine's new words. On 2 January 2027 they were made again with the engine that keeps the edit it told to save, and with a fuller `kit.draft.tab` and the new `kit.draft.refused`. On the same day they were made once more, for a field that leads to another state only once its value is saved, and then for one that does nothing itself, which leads there also when the panel opens it again. That day they were made a last time, for a hand that is still down when its page or its edit is over. No statement changed for that.

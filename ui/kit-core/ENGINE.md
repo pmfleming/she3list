@@ -160,6 +160,7 @@ Each rule has an identifier. The contracts on the code use the same subject name
 | HAND-5 | For 80 ms after a gesture a click is ignored. | `spent` |
 | HAND-6 | A press on a sleeping button says why. | `wire` |
 | HAND-7 | On an uneven ruler the nearest value is taken; of two marks the nearer one, chosen at the first touch. | `wire`, `at` |
+| HAND-8 | A gesture ends with its page and with its edit. When another state is drawn, when a question covers the page, or when the field is opened again after its edit was over, the rest of the gesture does nothing. What was in the field stays open behind the other page, and waits for a key. When the same page is drawn anew, the hand goes on. | `gesture.dead`, `end_gesture` |
 
 ## 12. Geometry
 
@@ -264,8 +265,9 @@ Disagreements between the engine and the written design, and places where the en
 | Q18 | An edit can stay open while the marker is in the search: the button that clears the search pressed during an edit, and a state that opens an edit by itself while the user is searching. Keys then go to the search and the edit hangs. | The edit is left, with a word. |
 | Q19 | A panel that switches a tab of the settings takes the marker from an open edit there. A changed value is lost without a word. | As Q1. |
 | Q20 | After the settings close, or a row is picked, another row may be chosen at once because the first is hidden. Its drawing covers "Name unchanged" before anybody could read it. The same happens when a command that leads somewhere has a sentence of its own. | As Q1. |
+| Q21 | The hand holds a field, Enter saves it, and the field is opened again before the hand lets go. Letting go then saves the new edit, which the hand never touched. After another drawing `kit.js` forgets the gesture, also when it is the same page drawn anew. | The gesture is over with its edit, and letting go saves nothing. Another page ends it too. But the same page that is drawn anew does not (HAND-8). |
 
-In Q7, Q12, Q13, Q14, Q15, Q16, Q17 and Q18 the crate does something else than `kit.js`. In all others it does the same on the screen.
+In Q7, Q12, Q13, Q14, Q15, Q16, Q17, Q18 and Q21 the crate does something else than `kit.js`. In all others it does the same on the screen.
 
 The owner has decided Q4 for the list, on 31 December 2026, and with it the marker in a sleeping search (Q16), and Q14 on 1 January 2027. The other questions are still with the owner. Most can be judged by trying the gallery.
 

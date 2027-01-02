@@ -99,12 +99,21 @@ impl Engine {
         f.fresh = true;
         let effect = Effect::Editing(f.id);
         let new = opened(f);
+        // A hand that is still down had another edit.
+        self.end_gesture();
         self.edit = match self.take_sent(place) {
             Some(edit) => Some(edit),
             None => Some(new),
         };
         self.out.push(effect);
         true
+    }
+
+    /// What the hand does from now on, until it lets go, means nothing.
+    pub(super) fn end_gesture(&mut self) {
+        if let Some(g) = &mut self.gesture {
+            g.dead = true;
+        }
     }
 
     /// The edit of a field that the panel was told to save, if it has not answered.
@@ -180,9 +189,7 @@ impl Engine {
         let Some(edit) = self.edit.take() else {
             return;
         };
-        if let Some(g) = &mut self.gesture {
-            g.dead = true;
-        }
+        self.end_gesture();
         let Some(place) = self.field else {
             return;
         };

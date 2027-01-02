@@ -82,7 +82,7 @@ struct Sent {
 pub struct Gesture {
     /// The field.
     pub field: usize,
-    /// It was dropped by Esc.
+    /// Its edit or its page is over. It does nothing any more.
     pub dead: bool,
     /// The hand is too far away from the line.
     pub away: bool,

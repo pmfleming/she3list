@@ -5732,6 +5732,16 @@ theorem core.engine.edit.Engine.give_back.sp (self : core.engine.Engine) (place 
   all_goals refine ⟨by keeps, ?_⟩
   all_goals calm
 
+theorem end_gesture_is (self : core.engine.Engine) :
+    ∃ G, core.engine.edit.Engine.end_gesture self = ok { self with gesture := G } := by
+  unfold core.engine.edit.Engine.end_gesture
+  split
+  · exact ⟨self.gesture, rfl⟩
+  · exact ⟨_, rfl⟩
+theorem core.engine.edit.Engine.end_gesture.sp (self : core.engine.Engine) :
+    T False (core.engine.edit.Engine.end_gesture self) (fun r => ∃ G, r = { self with gesture := G }) := by
+  obtain ⟨G, h⟩ := end_gesture_is self
+  exact Or.inl ⟨_, h, G, rfl⟩
 theorem core.engine.edit.Engine.drop_edit.sp (self : core.engine.Engine) :
     T True (core.engine.edit.Engine.drop_edit self) (fun r => ∃ F O G,
       r = { self with view := { self.view with fields := F }, out := O, edit := none, gesture := G } ∧
@@ -6496,15 +6506,16 @@ def opens (self : core.engine.Engine) (place : Std.Usize) : Result (Bool × core
       let new ← core.engine.edit.opened { f with fresh := true }
       let s1 := get_mut_back (some { f with fresh := true })
       let v := deref_mut_back s1
-      let (o1, self2) ←
-        core.engine.edit.Engine.take_sent
-          { self1 with view := { self1.view with fields := v } } place
+      let self2 ←
+        core.engine.edit.Engine.end_gesture
+          { self1 with view := { self1.view with fields := v } }
+      let (o1, self3) ← core.engine.edit.Engine.take_sent self2 place
       let e ← match o1 with
                 | none => ok new
                 | some edit => ok edit
       let v1 ←
-        alloc.vec.Vec.push self2.out (core.input.Effect.Editing f.id)
-      ok (true, { self2 with edit := (some e), out := v1 })
+        alloc.vec.Vec.push self3.out (core.input.Effect.Editing f.id)
+      ok (true, { self3 with edit := (some e), out := v1 })
 
 theorem opened_sp (f : core.field.Field) : T False (core.engine.edit.opened f) (fun _ => True) := by
   unfold core.engine.edit.opened
@@ -6587,7 +6598,10 @@ theorem core.engine.edit.Engine.enter.sp (q : Gh) (self : core.engine.Engine) (p
         have hF := Always.fields hi hk
         refine T.bind (T.of (opened_sp _)) ?_
         intro new _ _
-        obtain ⟨o, st, ho, -⟩ := take_sent_is { s1 with view := { s1.view with fields := alloc.vec.Vec.mk (s1.view.fields.slice.set_opt place (some { f with fresh := true })) }, word := w, focus := .Field, field := some place, just_left := j, out := O } place
+        obtain ⟨G, hG⟩ := end_gesture_is { s1 with view := { s1.view with fields := alloc.vec.Vec.mk (s1.view.fields.slice.set_opt place (some { f with fresh := true })) }, word := w, focus := .Field, field := some place, just_left := j, out := O }
+        rw [hG, bind_ok']
+        dsimp only
+        obtain ⟨o, st, ho, -⟩ := take_sent_is { s1 with view := { s1.view with fields := alloc.vec.Vec.mk (s1.view.fields.slice.set_opt place (some { f with fresh := true })) }, word := w, focus := .Field, field := some place, just_left := j, out := O, gesture := G } place
         dsimp only at ho
         rw [ho, bind_ok']
         simp only [uncurry_any]
@@ -6597,7 +6611,7 @@ theorem core.engine.edit.Engine.enter.sp (q : Gh) (self : core.engine.Engine) (p
         refine T.bind (push_sp _ _) ?_
         intro v _ hv
         refine T.ok ?_
-        have hc2 : Calm True True (some 0) (May NoCommand NoSave) s1 { s1 with view := { s1.view with fields := alloc.vec.Vec.mk (s1.view.fields.slice.set_opt place (some { f with fresh := true })) }, word := w, focus := .Field, field := some place, edit := some d, out := v, just_left := j, sent := st } := by
+        have hc2 : Calm True True (some 0) (May NoCommand NoSave) s1 { s1 with view := { s1.view with fields := alloc.vec.Vec.mk (s1.view.fields.slice.set_opt place (some { f with fresh := true })) }, word := w, focus := .Field, field := some place, edit := some d, out := v, just_left := j, sent := st, gesture := G } := by
           clear hc
           calm
         refine ⟨?_, hc.trans hc2 (by simp [Within]), (fun h => by cases h), fun _ => ⟨rfl, rfl, hb⟩⟩
@@ -9875,7 +9889,16 @@ theorem core.engine.draw.Engine.drawn.sp (q : Gh) (self : core.engine.Engine) (s
   try dsimp only
   generalize ha : core.option.Option.is_some view.question = asks
   generalize (core.option.Option.take self.in_hand).2 = ih
-  refine T.bind (Q := fun p => ∃ bh O, p.1 = { self with search_before := o1, in_hand := ih, behind := bh, out := O } ∧ More self.out.val O.val) ?_ ?_
+  refine T.bind (T.of (core.ids.StateId.Insts.CoreCmpPartialEqStateId.eq.sp _ _)) ?_
+  intro b1 _ _
+  refine T.bind (Q := fun _ => True) (by split <;> exact T.ok trivial) ?_
+  intro same_page _ _
+  refine T.bind (Q := fun s => ∃ G, s = { self with search_before := o1, in_hand := ih, gesture := G }) ?_ ?_
+  · split
+    · exact T.ok ⟨self.gesture, rfl⟩
+    · exact T.of (core.engine.edit.Engine.end_gesture.sp _)
+  rintro _ - ⟨G, rfl⟩
+  refine T.bind (Q := fun p => ∃ bh O, p.1 = { self with search_before := o1, in_hand := ih, gesture := G, behind := bh, out := O } ∧ More self.out.val O.val) ?_ ?_
   · split
     · split
       · exact T.ok ⟨_, _, rfl, More.refl _⟩
@@ -10150,6 +10173,13 @@ theorem core.engine.draw.Engine.drawn.sp (q : Gh) (self : core.engine.Engine) (s
         refine T.mono (core.engine.edit.Engine.resume_or_tell.sp q _ _ _ k14.1 k14.2.2.1) ?_
         rintro r - ⟨h1, h2, h3⟩
         exact k14.step h1 h2 h3
+    rintro s13 - k13
+    refine T.bind (Q := Drew q view self) ?_ ?_
+    · split
+      · have := k13.1
+        exact T.ok (k13.same (by inv) rfl k13.2.2.1)
+      · exact T.ok k13
+    clear k13
     rintro s13 - k13
     refine T.bind (refu _ _ k13) ?_
     rintro s14 - k14
@@ -14591,8 +14621,9 @@ theorem core.engine.edit.Engine.drop_edit.back (self : core.engine.Engine) (d : 
   unfold core.engine.edit.Engine.drop_edit core.option.Option.take
   rw [hd]
   dsimp only
-  refine T.bind (Q := fun _ => True) (by eng; all_goals trivial) ?_
-  intro o2 _ _
+  refine T.bind (T.of (core.engine.edit.Engine.end_gesture.sp _)) ?_
+  rintro _ - ⟨o2, rfl⟩
+  try dsimp only
   rw [hk]
   dsimp only
   let Q : core.engine.Engine → Prop := fun x : core.engine.Engine => x.edit = none ∧ x.state = self.state ∧ x.focus = self.focus ∧ x.field = some k ∧ x.todo = self.todo ∧ x.after = self.after ∧
@@ -15391,8 +15422,9 @@ theorem core.engine.edit.Engine.drop_edit.kp (self : core.engine.Engine) :
     · k_end
     · rintro id label v ⟨-, d, k, f, h1, -⟩; dsimp only at h1; rw [he] at h1; cases h1
   rename_i d hd
-  refine K.bind (Q := fun _ => True) (by kw; all_goals trivial) ?_
-  intro G _ _
+  refine K.bind (T.toK (core.engine.edit.Engine.end_gesture.sp _)) ?_
+  rintro _ - ⟨G, rfl⟩
+  try dsimp only
   split
   · rename_i hk
     refine K.ok ⟨?_, rfl, rfl, rfl, rfl, rfl, rfl, ?_⟩
@@ -15785,7 +15817,10 @@ theorem opens_kp (self : core.engine.Engine) (place : Std.Usize) (he : self.edit
   refine K.bind (opened_kp _) ?_
   intro new _ hbe
   dsimp only at hbe
-  obtain ⟨o, st, ho, hn, -⟩ := take_sent_is { s2 with view := { s2.view with fields := alloc.vec.Vec.mk (s2.view.fields.slice.set_opt place (some { f with fresh := true })) } } place
+  refine K.bind (T.toK (core.engine.edit.Engine.end_gesture.sp _)) ?_
+  rintro _ - ⟨G, rfl⟩
+  try dsimp only
+  obtain ⟨o, st, ho, hn, -⟩ := take_sent_is { s2 with view := { s2.view with fields := alloc.vec.Vec.mk (s2.view.fields.slice.set_opt place (some { f with fresh := true })) }, gesture := G } place
   rw [ho, bind_ok']
   simp only [uncurry_any]
   refine K.bind (Q := fun d => s2.sent = none → d = new) ?_ ?_
@@ -16996,7 +17031,7 @@ theorem tell_lost_told {self G q O R e} (h : Mid self G q O R e) :
 /-- What the old drawing held is accounted for. -/
 def First (self : core.engine.Engine) (view : core.view.View) (o1 : Option (alloc.vec.Vec Std.U32 × core.text.Selection))
     (R : List core.ids.FieldId) (r : core.engine.Engine × Option core.memory.Carried) : Prop :=
-  ∃ (B : Option core.memory.Behind) (O : alloc.vec.Vec core.input.Effect), r.1 = { self with search_before := o1, in_hand := none, behind := B, out := O } ∧
+  ∃ (B : Option core.memory.Behind) (O : alloc.vec.Vec core.input.Effect) (G : Option core.engine.Gesture), r.1 = { self with search_before := o1, in_hand := none, gesture := G, behind := B, out := O } ∧
     (∀ x ∈ self.out.val, x ∈ O.val) ∧ (view.question ≠ none → r.2 = none) ∧ (self.view.question ≠ none → r.2 = none) ∧
     (self.view.question = none ∨ view.question ≠ none → view.question = none → B = none) ∧
     (∀ id label v, Acc id label v (hv self) → (∃ c, r.2 = some c ∧ IsL id v c) ∨ id ∈ R ∨ Acc id label v { bare self with behind := B, out := O.val, hand := none, field := none, edit := none, question := view.question })
@@ -17057,21 +17092,21 @@ theorem drawn_first (self : core.engine.Engine) (hS : Sound True True (hv self))
     split
     · rename_i h2
       have h3 := hg.1 (is_some_ne (by rw [← ha]; exact h2))
-      refine K.ok ⟨self.behind, self.out, rfl, fun _ h => h, fun _ => h3, fun _ => h3, fun _ h => absurd h (is_some_ne h1), ?_⟩
+      refine K.ok ⟨self.behind, self.out, self.gesture, rfl, fun _ h => h, fun _ => h3, fun _ => h3, fun _ h => absurd h (is_some_ne h1), ?_⟩
       exact rest _ _ _ (fun _ h => h) (fun id v c h _ => Or.inr (Or.inl h)) (fun _ h => h)
     · rename_i h2
       have hq : self.view.question = none := by rw [ha] at h2; simpa using h2
       have hb := hS.behind trivial hq
       refine K.bind (put_behind_is _ _ _) ?_
       rintro _ - ⟨b, O, rfl, h3, h4⟩
-      refine K.ok ⟨some b, O, rfl, h3, fun _ => rfl, fun _ => rfl, fun _ h => absurd h (is_some_ne h1), ?_⟩
+      refine K.ok ⟨some b, O, self.gesture, rfl, h3, fun _ => rfl, fun _ => rfl, fun _ h => absurd h (is_some_ne h1), ?_⟩
       refine rest _ _ _ h3 ?_ ?_
       · intro id v c h5 h6
         exact (h4 id v c h5 h6).imp_right (fun h => Or.inr ⟨b, rfl, h⟩)
       · intro b' h5; dsimp only at hb; rw [hb] at h5; cases h5
   · rename_i h1
     have hq : view.question = none := by simpa [core.option.Option.is_some] using h1
-    refine K.ok ⟨self.behind, self.out, rfl, fun _ h => h, fun h => absurd hq h, hg.1, ?_, ?_⟩
+    refine K.ok ⟨self.behind, self.out, self.gesture, rfl, fun _ h => h, fun h => absurd hq h, hg.1, ?_, ?_⟩
     · rintro (h2 | h2) h3
       · exact hS.behind trivial h2
       · exact absurd h3 h2
@@ -17082,7 +17117,7 @@ theorem drawn_place {self : core.engine.Engine} {view : core.view.View} {o1} {R 
     K (core.engine.draw.Engine.hush { s1 with state, view, drawing := i, field := none, edit := none, sent := none, pointed := none })
     (fun s2 => s2.view = view ∧ s2.edit = none ∧ s2.just_left = none ∧ (view.question ≠ none → open1 = none) ∧ (self.view.question ≠ none → open1 = none) ∧
       ∀ e : core.engine.Engine, bare e = bare s2 → Mid self (self.view.question = none ∨ view.question ≠ none) view.question open1 R e) := by
-  obtain ⟨B, O, h1, h2, h3, h3', h4, h5⟩ := h
+  obtain ⟨B, O, G, h1, h2, h3, h3', h4, h5⟩ := h
   dsimp only at h1 h3 h3' h5; subst h1
   refine K.mono (hush_bare _ rfl) ?_
   rintro s2 - ⟨k1, k2, k3, k4⟩
@@ -17139,7 +17174,20 @@ theorem core.engine.draw.Engine.drawn.kt (self : core.engine.Engine) (state : co
   refine K.bind (T.toK (core.engine.focus.Engine.asks.sp _)) ?_
   intro asked _ ha
   try dsimp only at ha
-  refine K.bind (drawn_first self hS view o1 open' R ⟨hg.1, ?_, hg.2.2⟩ hr asked ha) ?_
+  refine K.bind (Q := fun _ => True) (fun _ _ => trivial) ?_
+  intro b1 _ _
+  refine K.bind (Q := fun _ => True) (fun _ _ => trivial) ?_
+  intro same_page _ _
+  refine K.bind (Q := fun s => ∃ G, s = { self with search_before := o1, in_hand := none, gesture := G }) ?_ ?_
+  · split
+    · exact K.ok ⟨self.gesture, rfl⟩
+    · exact T.toK (core.engine.edit.Engine.end_gesture.sp _)
+  rintro _ - ⟨G, rfl⟩
+  try dsimp only
+  have first : ∀ r, First { self with gesture := G } view o1 R.val r → First self view o1 R.val r := by
+    rintro r ⟨B, O, G', h1, h2⟩
+    exact ⟨B, O, G', h1, h2⟩
+  refine K.bind (K.mono (drawn_first { self with gesture := G } hS view o1 open' R ⟨hg.1, ?_, hg.2.2⟩ hr asked ha) (fun r _ h => first r h)) ?_
   · intro id label v h; exact hg.2.1 id label v h
   clear hg hr
   rintro ⟨s1, open1⟩ - hf
@@ -17492,6 +17540,12 @@ theorem core.engine.draw.Engine.drawn.kt (self : core.engine.Engine) (state : co
         rcases (m14.step h1 n1).acc id label v h with ⟨c', h3, h4⟩ | h3
         · cases h3; exact Or.inr (Or.inr (h2 id label v h4))
         · exact Or.inr h3
+    intro s14 _ m14
+    refine K.bind (Q := fun s => Mid self True view.question none R.val s) ?_ ?_
+    · split
+      · exact K.ok (m14.step (by k_end) ⟨rfl, id⟩)
+      · exact K.ok m14
+    clear m14
     intro s14 _ m14
     refine K.bind (core.engine.draw.Engine.tell_refused.kp _ _) ?_
     rintro s15 - ⟨h1, n1, h2⟩
@@ -18386,8 +18440,9 @@ theorem leave_log (self : core.engine.Engine) :
     k_simp
     split
     · exact K.ok rfl
-    refine K.bind (Q := fun _ => True) (fun _ _ => trivial) ?_
-    intro g _ _
+    refine K.bind (T.toK (core.engine.edit.Engine.end_gesture.sp _)) ?_
+    rintro _ - ⟨g, rfl⟩
+    try dsimp only
     split
     · exact K.ok rfl
     refine K.bind (give _ _ _ rfl) ?_
@@ -21554,6 +21609,11 @@ theorem core.engine.edit.Engine.give_back.two {P : Two} {e' e : core.engine.Engi
   cases h
   unfold core.engine.edit.Engine.give_back
   v_go
+theorem core.engine.edit.Engine.end_gesture.two {P : Two} {e' e : core.engine.Engine} (h : Rel P e' e) :
+    V (Same.r P) (core.engine.edit.Engine.end_gesture e') (core.engine.edit.Engine.end_gesture e) := by
+  cases h
+  unfold core.engine.edit.Engine.end_gesture
+  v_go
 theorem core.engine.edit.Engine.drop_edit.two {P : Two} {e' e : core.engine.Engine} (h : Rel P e' e) :
     V (Same.r P) (core.engine.edit.Engine.drop_edit e') (core.engine.edit.Engine.drop_edit e) := by
   cases h
@@ -23500,8 +23560,9 @@ theorem drop_edit_apart (self : core.engine.Engine) : K (core.engine.edit.Engine
   k_simp
   split
   · exact K.ok (fun _ _ => rfl)
-  refine K.bind (Q := fun _ => True) (fun _ _ => trivial) ?_
-  intro g _ _
+  refine K.bind (T.toK (core.engine.edit.Engine.end_gesture.sp _)) ?_
+  rintro _ - ⟨g, rfl⟩
+  try dsimp only
   split
   · exact K.ok (fun _ _ => rfl)
   rename_i k hk
@@ -23589,7 +23650,10 @@ theorem opens_entered (self : core.engine.Engine) (k : Std.Usize) (hse : self.se
   · refine K.ok (fun _ => ⟨a2, fun d hd => by cases hd⟩)
   refine K.bind (opened_kp _) ?_
   intro new _ hm
-  obtain ⟨o, st, ho, hn, -⟩ := take_sent_is { s2 with view := { s2.view with fields := alloc.vec.Vec.mk (s2.view.fields.slice.set_opt k (some { f with fresh := true })) } } k
+  refine K.bind (T.toK (core.engine.edit.Engine.end_gesture.sp _)) ?_
+  rintro _ - ⟨G, rfl⟩
+  try dsimp only
+  obtain ⟨o, st, ho, hn, -⟩ := take_sent_is { s2 with view := { s2.view with fields := alloc.vec.Vec.mk (s2.view.fields.slice.set_opt k (some { f with fresh := true })) }, gesture := G } k
   rw [ho, bind_ok', hn (a5.trans hse)]
   simp only [uncurry_any, bind_ok']
   refine K.bind (Q := fun _ => True) (fun _ _ => trivial) ?_
@@ -24685,8 +24749,9 @@ theorem drop_edit_told (self : core.engine.Engine) (d : core.engine.Edit) (k : S
   unfold core.engine.edit.Engine.drop_edit core.option.Option.take
   rw [hd]
   dsimp only
-  refine K.bind (Q := fun _ => True) (fun _ _ => trivial) ?_
-  intro o2 _ _
+  refine K.bind (T.toK (core.engine.edit.Engine.end_gesture.sp _)) ?_
+  rintro _ - ⟨o2, rfl⟩
+  try dsimp only
   rw [hk]
   dsimp only
   refine K.bind (T.toK (core.engine.edit.Engine.give_back.sp _ _ _ rfl)) ?_
@@ -24903,7 +24968,10 @@ theorem opens_keeps (x : core.engine.Engine) (p : Std.Usize) : K (opens x p) (fu
   · rw [hf]; exact K.ok ⟨rfl, rfl, set f f hf rfl⟩
   refine K.bind (Q := fun _ => True) (fun _ _ => trivial) ?_
   intro new _ _
-  obtain ⟨o, st, ho, -⟩ := take_sent_is { x with view := { x.view with fields := alloc.vec.Vec.mk (x.view.fields.slice.set_opt p (some { f with fresh := true })) }, word := w, focus := .Field, field := some p, just_left := jl, out := O } p
+  refine K.bind (T.toK (core.engine.edit.Engine.end_gesture.sp _)) ?_
+  rintro _ - ⟨G, rfl⟩
+  try dsimp only
+  obtain ⟨o, st, ho, -⟩ := take_sent_is { x with view := { x.view with fields := alloc.vec.Vec.mk (x.view.fields.slice.set_opt p (some { f with fresh := true })) }, word := w, focus := .Field, field := some p, just_left := jl, out := O, gesture := G } p
   dsimp only at ho
   rw [ho, bind_ok']
   simp only [uncurry_any]
@@ -25277,7 +25345,10 @@ theorem contract_kit_draft_refused :
     simp only [Bool.false_eq_true, if_false]
     refine K.bind (Q := fun _ => True) (fun _ _ => trivial) ?_
     intro new _ _
-    obtain ⟨o, st, ho, -, ho'⟩ := take_sent_is { e1 with view := { e1.view with fields := alloc.vec.Vec.mk (e1.view.fields.slice.set_opt k (some { f with failed := none, good := none, fresh := true })) }, word := wo, focus := .Field, field := some k, just_left := j, out := O } k
+    refine K.bind (T.toK (core.engine.edit.Engine.end_gesture.sp _)) ?_
+    rintro _ - ⟨G, rfl⟩
+    try dsimp only
+    obtain ⟨o, st, ho, -, ho'⟩ := take_sent_is { e1 with view := { e1.view with fields := alloc.vec.Vec.mk (e1.view.fields.slice.set_opt k (some { f with failed := none, good := none, fresh := true })) }, word := wo, focus := .Field, field := some k, just_left := j, out := O, gesture := G } k
     dsimp only at ho ho'
     rw [ho, bind_ok', ho' d h3]
     simp only [uncurry_any, bind_ok']

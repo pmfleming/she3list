@@ -1502,6 +1502,129 @@ fn a_hand_that_goes_on_after_its_edit_was_saved_is_not_told() {
     }
 }
 
+/// A field that is pulled: one that the panel reads by itself, and a slider. Both do something.
+fn pulled() -> [Field; 2] {
+    let own = Control::Own {
+        value: vec![65],
+        editing: 0,
+        up_down: true,
+        left_right: true,
+        said: None,
+    };
+    let own = Field {
+        control: own,
+        ..words()
+    };
+    [own, slider(20, 100)].map(|field| Field {
+        acts: true,
+        tab_keeps: true,
+        ..field
+    })
+}
+
+/// The hand, so far along the line.
+fn grips(x: i32) -> Grip {
+    Grip {
+        point: Point { x, width: 100 },
+        y: 0,
+        beyond: 0,
+        picture: false,
+    }
+}
+
+/// The value that a key or the hand gives such a field.
+fn moved(field: &Field) -> Input {
+    let to = match &field.control {
+        Control::Own { .. } => Value::Own(vec![66]),
+        _ => Value::Number(Some(90)),
+    };
+    Input::Act(Act::Put(FIELD, to))
+}
+
+/// Does something come of it: a value that is saved, changed or read by the panel?
+fn is_done(told: &[Effect]) -> bool {
+    told.iter().any(|it| {
+        matches!(
+            it,
+            Effect::Save(..) | Effect::Changed(..) | Effect::Dragged { .. }
+        )
+    })
+}
+
+/// The settings, the log or a question covers a field while the hand has it. The hold is over,
+/// also if the page comes back before the hand lets go. What was in the field is still open and
+/// waits for a key.
+#[test]
+fn a_hold_ends_with_its_page() {
+    for field in pulled() {
+        for (at, (panel, there, back)) in covers().into_iter().enumerate() {
+            let draw = |state: StateId| {
+                let mut view = covered_by(state, field.clone());
+                if at == 2 && state.0 == 2 {
+                    view.question = asks(1);
+                }
+                view
+            };
+            let mut e = start(panel, &draw);
+            turn(&mut e, 1, Input::DragStart(FIELD, grips(20)), &draw);
+            turn(&mut e, 2, moved(&field), &draw);
+            let draft = shown(&e);
+            turn(&mut e, 3, there, &draw);
+            assert!(e.gesture().is_none_or(|it| it.dead));
+            turn(&mut e, 4, back, &draw);
+            assert_eq!((e.state(), shown(&e)), (StateId(1), draft.clone()));
+            for input in [Input::DragMove(grips(70)), Input::DragEnd] {
+                let told = turn(&mut e, 5, input, &draw);
+                assert!(!is_done(&told), "{told:?}");
+                assert!(e.edit().is_some() && shown(&e) == draft);
+            }
+            let told = turn(&mut e, 6, key(Key::Enter), &draw);
+            assert!(told.iter().any(|it| matches!(it, Effect::Save(..))));
+        }
+    }
+}
+
+/// A key has ended the edit that the hand was in, and the field is opened again while the button
+/// is still down. That edit is not the hand's: it moves nothing there, and letting go saves
+/// nothing.
+#[test]
+fn a_hold_ends_with_its_edit() {
+    for field in pulled() {
+        for over in [key(Key::Enter), key(Key::Tab), back(), key(Key::Escape)] {
+            let draw = |state| covered_by(state, field.clone());
+            let mut e = start(panel(false, false), &draw);
+            turn(&mut e, 1, Input::DragStart(FIELD, grips(20)), &draw);
+            turn(&mut e, 2, over, &draw);
+            assert_eq!(e.edit(), None);
+            turn(&mut e, 3, Input::Act(Act::Edit(FIELD, true)), &draw);
+            turn(&mut e, 3, moved(&field), &draw);
+            let draft = shown(&e);
+            for input in [Input::DragMove(grips(70)), Input::DragEnd] {
+                let told = turn(&mut e, 4, input, &draw);
+                assert!(!is_done(&told), "{told:?}");
+                assert!(e.edit().is_some() && shown(&e) == draft);
+            }
+        }
+    }
+}
+
+/// The page is drawn anew while the hand is in a field. The hand goes on, and letting go saves.
+#[test]
+fn a_hold_goes_on_when_its_page_is_drawn_anew() {
+    for field in pulled() {
+        let draw = |state| covered_by(state, field.clone());
+        let mut e = start(panel(false, false), &draw);
+        turn(&mut e, 1, Input::DragStart(FIELD, grips(20)), &draw);
+        for show in [Act::Show(StateId(1)), Act::Go(Goto::State(StateId(1)))] {
+            turn(&mut e, 2, Input::Act(show), &draw);
+            let told = turn(&mut e, 3, Input::DragMove(grips(70)), &draw);
+            assert!(is_done(&told), "{told:?}");
+        }
+        let told = turn(&mut e, 4, Input::DragEnd, &draw);
+        assert!(told.iter().any(|it| matches!(it, Effect::Save(..))));
+    }
+}
+
 /// Two states have a field of the same name. A draft waits behind the log, and there
 /// the same field is open with another draft when the first comes back. The second
 /// gives way: the panel hears that it is lost, and Escape gives what the field holds.

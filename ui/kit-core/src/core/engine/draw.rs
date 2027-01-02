@@ -62,6 +62,12 @@ impl Engine {
         let was = self.state;
         let asked = self.asks();
         let asks = view.question.is_some();
+        // The hand goes on when its page is drawn anew. Another page ends its gesture.
+        let held = self.gesture;
+        let same_page = state == was && asks == asked;
+        if !same_page {
+            self.end_gesture();
+        }
         if asks && !asked {
             self.put_behind(in_hand, open.take());
         }
@@ -162,6 +168,9 @@ impl Engine {
             self.edit = None;
             // What was open beneath a question has waited there.
             self.resume_or_tell(c, asked);
+        }
+        if same_page {
+            self.gesture = held;
         }
         self.tell_refused(&refused);
         self.tell(Effect::IsShown { now: state, was });
