@@ -461,7 +461,7 @@ mod tests {
             let mut steps = transfers.follow(id, "owner").unwrap();
             let over = steps.wait_for(|file| file.state.is_over());
             let over = tokio::time::timeout(Duration::from_secs(5), over).await;
-            let state = over.expect("no end").unwrap().state.clone();
+            let state = over.expect("no end").unwrap().state;
             // The place goes right after the word of it.
             tokio::time::sleep(Duration::from_millis(1)).await;
             assert_eq!(transfers.places.taken(), 0, "{state:?}");
