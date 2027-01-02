@@ -74,6 +74,11 @@ fn classify(error: LimboError) -> EngineError {
         LimboError::Interrupt => EngineError::TimedOut,
         LimboError::SchemaUpdated | LimboError::SchemaConflict => EngineError::SchemaChanged,
         LimboError::LockingError(_) => EngineError::Locked(message),
+        // A file could not be opened, so nobody has seen what is in it. An error while it is
+        // read is another matter.
+        LimboError::CompletionError(core::CompletionError::IOError(_, "open")) => {
+            EngineError::Files(message)
+        }
         LimboError::Constraint(_) | LimboError::ForeignKeyConstraint(_) => {
             EngineError::Constraint(message)
         }
@@ -362,6 +367,26 @@ pub(crate) fn empty_log(connection: &Connection) -> Result<(), EngineError> {
         Some(0) => Ok(()),
         _ => Err(EngineError::Busy),
     }
+}
+
+/// The last frame of the log that this connection knows, and its number. `None`: there is
+/// none. Read through the engine, because whoever opens the file and closes it again takes
+/// the engine's lock on it away.
+pub(crate) fn last_frame(connection: &Connection) -> Result<Option<(u64, Vec<u8>)>, EngineError> {
+    let number = contained(|| Ok(connection.wal_state().map_err(classify)?.max_frame))?;
+    if number == 0 {
+        return Ok(None);
+    }
+    let page = integer(connection, "PRAGMA page_size", &[])?;
+    let page = page.and_then(|page| usize::try_from(page).ok());
+    let page = page.ok_or_else(|| EngineError::Other("the pages have no size".into()))?;
+    let mut frame = vec![0; 24 + page];
+    contained(|| {
+        connection
+            .wal_get_frame(number, &mut frame)
+            .map_err(classify)
+    })?;
+    Ok(Some((number, frame)))
 }
 
 /// Whether this connection has a transaction open.

@@ -1,5 +1,6 @@
 //! `store-stress run` starts worker processes on one database file, kills,
 //! stops or betrays them, and then judges the file against their ledgers.
+mod aim;
 mod alone;
 mod engine_layer;
 mod judge;
@@ -54,6 +55,8 @@ struct Options {
     cache_mib: usize,
     /// How a killed worker is started again.
     restarts: Restarts,
+    /// Every second kill comes while the store empties the log or begins it again.
+    aimed: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -66,7 +69,8 @@ enum Restarts {
 
 const USAGE: &str = "usage: store-stress run [--layer store|engine] [--seconds N] [--workers N] \
 [--kill-every-ms N] [--stall-every-ms N] [--stall-ms N] [--damage-at SECONDS] [--seed N] \
-[--rows N] [--keep N] [--sync FULL|NORMAL|OFF] [--guard 1] [--files per-namespace|shared] [--restarts plain|mixed] [--dir PATH]
+[--rows N] [--keep N] [--sync FULL|NORMAL|OFF] [--guard 1] [--files per-namespace|shared] [--restarts plain|mixed] \
+[--aim log] [--dir PATH]
        store-stress large [--case survivor|joiner|cold|cleanup] [--large-mib N] [--rounds N] \
 [--limit SECONDS] [--seed N] [--cache-mib N] [--dir PATH], on one file for all
        store-stress alone [--case cold|overlap|twins|snapshot|restore|survivor], a file for each \
@@ -120,6 +124,7 @@ impl Options {
                 Some("mixed") => Restarts::Mixed,
                 _ => Restarts::Plain,
             },
+            aimed: given("--aim").is_some_and(|aim| aim == "log"),
         }
     }
 
@@ -393,6 +398,7 @@ fn drive(options: &Options) -> ExitCode {
     let (mut kills, mut stalls, mut failures) = (0_u32, 0_u32, 0_u32);
     let mut wal_peak = 0;
     let mut styles = [0_u32; 5];
+    let mut left = std::collections::BTreeMap::<String, u32>::new();
     let wal = options.database(0).with_extension("db-wal");
     // When the first damage was done, and when the last.
     let mut damaged: Option<(i64, Instant)> = None;
@@ -420,8 +426,16 @@ fn drive(options: &Options) -> ExitCode {
                 Restarts::Plain => 0,
                 Restarts::Mixed => rng.below(5),
             };
-            styles[style as usize] += 1;
-            restart(options, style, victim, &mut children[victim], &mut rng);
+            if options.aimed && kills % 2 == 0 {
+                let database = options.database(victim);
+                aim::stop_at_a_moment(&children[victim], &database, &mut rng);
+                large::kill(&mut children[victim]);
+                *left.entry(aim::left(&database)).or_default() += 1;
+                children[victim] = options.spawn(victim, rng.next());
+            } else {
+                styles[style as usize] += 1;
+                restart(options, style, victim, &mut children[victim], &mut rng);
+            }
             next_kill = after(options.kill_every_ms, &mut rng);
         }
         if stalled.is_none() && start.elapsed() >= next_stall {
@@ -498,6 +512,9 @@ fn drive(options: &Options) -> ExitCode {
         "workers={} seconds={} kills={kills} stalls={stalls} restarts={styles:?} worker_failures={failures} hung={hung} wal_peak_bytes={wal_peak} seed={}",
         options.workers, options.seconds, options.seed
     );
+    if options.aimed {
+        println!("aimed kills, by the note and the log that they left: {left:?}");
+    }
     let mut problems = judge::judge(options, damaged.map(|(at, _)| at));
     if hung > 0 {
         problems.push(format!("{hung} workers hung"));

@@ -120,7 +120,9 @@ impl Namespace {
     /// `Ok`: the namespace can be used again. What was replaced and what was lost
     /// is in [`crate::FileHealth::last_recovery`]. The service must read its data
     /// again. A sound database is never replaced: if a new look finds it sound,
-    /// it is opened as it is, whatever was asked for. When it is open, this also
+    /// it is opened as it is, whatever was asked for. If that look finds another
+    /// problem than the one that was asked about, nothing is done either, and the
+    /// new question is in [`NotDone::StillBroken`]. When it is open, this also
     /// lifts what [`Namespace::reopen`] would.
     ///
     /// [`NotDone::Unavailable`]: something else keeps the namespace from being
@@ -134,8 +136,28 @@ impl Namespace {
     ///
     /// If all namespaces share one file, this is about the data of all of them.
     pub async fn recover(&self, found_ms: i64, request: Request) -> Result<(), NotDone> {
+        self.answer(found_ms, request, false).await
+    }
+
+    /// Use the database without a log that is not its own ([`crate::Problem::ForeignLog`]) or
+    /// that is missing ([`crate::Problem::MissingLog`]), for data that are worth no question.
+    ///
+    /// The database stays. A log that is not its own is set aside first, and
+    /// [`crate::FileHealth::foreign_logs`] says where it lies. If its own one is missing
+    /// then, that is the next question, and this answers that one as well. For every other
+    /// problem this is [`Request::TryAgain`]. All that [`Namespace::recover`] says holds here.
+    pub async fn go_on_without_log(&self, found_ms: i64) -> Result<(), NotDone> {
+        self.answer(found_ms, Request::TryAgain, true).await
+    }
+
+    async fn answer(
+        &self,
+        found_ms: i64,
+        request: Request,
+        without_log: bool,
+    ) -> Result<(), NotDone> {
         let (shared, index) = self.place.as_ref().ok_or_else(unregistered)?;
-        let answer = shared.ask(*index, found_ms, request)?;
+        let answer = shared.ask(*index, found_ms, request, without_log)?;
         answer.await.unwrap_or_else(|_| {
             // The writer ended before the work did.
             Err(Unavailable::stopped().into())

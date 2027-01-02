@@ -88,20 +88,33 @@ pub fn fold(path: &Path) {
 }
 
 /// End a store and leave its database as it is after a kill: with the log that an
-/// orderly end would have emptied, and without the note that it was. Both are still the
-/// same files.
+/// orderly end would have emptied, and without the notes that it was. All are still the
+/// same files, and were written last when the store wrote them.
 pub async fn end_as_if_killed(store: Store, main: &Path) {
-    let engine = main.with_extension("engine");
+    let log = std::fs::metadata(format!("{}-wal", main.display())).unwrap();
+    assert!(log.len() > 0, "there is something in the log");
+    end_as_if_killed_idle(store, main).await;
+}
+
+/// The same, also if nothing was written since the database was opened.
+pub async fn end_as_if_killed_idle(store: Store, main: &Path) {
     let files = [
         main.to_owned(),
         format!("{}-wal", main.display()).into(),
-        engine,
+        main.with_extension("engine"),
+        main.with_extension("written"),
     ];
-    let left = files.each_ref().map(|path| std::fs::read(path).unwrap());
-    assert!(!left[1].is_empty(), "there is something in the log");
+    let left = files.each_ref().map(|path| {
+        let written = std::fs::metadata(path).ok()?.modified().ok()?;
+        Some((std::fs::read(path).unwrap(), written))
+    });
     assert!(store.shutdown(SOON).await);
-    for (path, contents) in files.iter().zip(left) {
-        std::fs::write(path, contents).unwrap();
+    for (path, left) in files.iter().zip(left) {
+        if let Some((contents, written)) = left {
+            std::fs::write(path, contents).unwrap();
+            let file = std::fs::File::options().write(true).open(path).unwrap();
+            file.set_modified(written).unwrap();
+        }
     }
 }
 
