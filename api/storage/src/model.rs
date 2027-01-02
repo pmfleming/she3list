@@ -40,8 +40,11 @@ pub struct State {
     /// not do what a removal needs to be safe. A sentence. `None`: it can.
     pub cannot_clean: Option<String>,
     /// What cleanups have taken out of caches and not deleted to the end. At most 64, and
-    /// those that wait for more than a cleanup first.
+    /// those that wait for more than a cleanup first. It shows also where nothing can be
+    /// removed.
     pub leftovers: Vec<Leftover>,
+    /// How many more of them there are. They can be named by their `owner` all the same.
+    pub leftovers_left_out: usize,
     /// Advice about what the daemon measures and never deletes, as the last inventory found
     /// it.
     pub advisories: Vec<Advisory>,
@@ -94,9 +97,13 @@ pub struct Leftover {
 /// back in it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum WaitsFor {
-    /// The next cleanup of its owner or of everybody, which the policy permits or a person
-    /// asks for. It is deleted before anything else.
+    /// The next cleanup of its owner or of everybody, which a person asks for or, when it
+    /// begins by itself, the policy permits. It is deleted before anything else, however old
+    /// or large it is and however much space is free.
     Cleanup,
+    /// `units_enabled` of the policy to be on again: it is of a unit inside a Cargo profile, and
+    /// while that is off nobody takes one, also no person.
+    UnitsEnabled,
     /// A person who names its owner: it is of an agent session.
     Request,
     /// The owner to keep it no longer: the place where it was is pinned.

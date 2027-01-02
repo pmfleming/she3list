@@ -425,8 +425,15 @@ fn stopped_session() -> (Scratch, usize) {
     }
     let snapshot = scratch.measured(now());
     let before = files(&session);
+    stop_in(&scratch, &snapshot, &session);
+    let left = on_its_way(&scratch.config);
+    assert_eq!(left, before - 1);
+    (scratch, left)
+}
+fn stop_in(scratch: &Scratch, snapshot: &Snapshot, session: &Path) {
+    let before = on_its_way(&scratch.config) + files(session);
     let expired = |_| !session.exists() && on_its_way(&scratch.config) < before;
-    let named = [session.clone()];
+    let named = [session.to_owned()];
     let holder = Owner::assumed(&scratch.config);
     let cleanup = Cleanup {
         owners: Owners::Only(&named),
@@ -438,11 +445,104 @@ fn stopped_session() -> (Scratch, usize) {
     };
     let cancel = AtomicBool::new(false);
     let policy = &scratch.config.policy;
-    let run = cleanup.run(policy, &snapshot, Trigger::Manual, &cancel, 60, now());
+    let run = cleanup.run(policy, snapshot, Trigger::Manual, &cancel, 60, now());
     assert_eq!(run.unwrap().removed, 1);
-    let left = on_its_way(&scratch.config);
-    assert_eq!(left, before - 1);
-    (scratch, left)
+}
+// More sessions, each with two files, by their numbers.
+fn more_sessions(scratch: &Scratch, count: usize) -> Vec<PathBuf> {
+    let session = |number| {
+        let session = scratch.session(&format!("7d731a9d-dcc5-48cd-81ed-{number:012}"));
+        fs::create_dir_all(&session).unwrap();
+        for name in ["1", "2"] {
+            fs::write(session.join(name), name).unwrap();
+        }
+        session
+    };
+    (0..count).map(session).collect()
+}
+
+#[tokio::test]
+async fn more_is_left_than_is_shown_and_all_of_it_can_be_named() {
+    use crate::service::Storage;
+    const MANY: usize = 70;
+    let scratch = Scratch::new();
+    let sessions = more_sessions(&scratch, MANY);
+    let snapshot = scratch.measured(now());
+    for session in &sessions {
+        stop_in(&scratch, &snapshot, session);
+    }
+    assert_eq!(on_its_way(&scratch.config), MANY);
+    let snapshot = scratch.measured(now());
+    state::save_snapshot(&scratch.config, &snapshot);
+    let storage = Storage::with_clock(scratch.config.clone(), now).unwrap();
+    assert_eq!(storage.state().leftovers.len(), 64);
+    let revision = storage.state().inventory.unwrap();
+    let asked = storage_api::params::CleanParams {
+        revision,
+        owners: Some(sessions),
+    };
+    assert_eq!(storage.clean(asked), Ok(()));
+    tokio::time::timeout(Duration::from_secs(60), storage.idle())
+        .await
+        .unwrap();
+    assert!(storage.state().leftovers.is_empty());
+    assert_eq!(on_its_way(&scratch.config), 0);
+}
+
+#[test]
+fn what_a_stopped_pressure_run_has_left_goes_though_the_space_came_back() {
+    use crate::model::GIB;
+    let triggers = [Trigger::Manual, Trigger::Shutdown, Trigger::Housekeeping];
+    for trigger in triggers {
+        // Used three days ago: no age selects it, and no budget.
+        let (_temp, config, modules, at) = cold_projects(1);
+        fs::write(modules[0].join("pkg/more.js"), "more").unwrap();
+        let snapshot = measured(&config, at, &idle);
+        let holder = Owner::assumed(&config);
+        let low = |_: &Path| Ok(10 * GIB);
+        let stop = |_| !modules[0].join("pkg").exists() && on_its_way(&config) < 2;
+        let cleanup = Cleanup {
+            activity: &idle,
+            available: &low,
+            expired: &stop,
+            ..Cleanup::live(&holder)
+        };
+        let cancel = AtomicBool::new(false);
+        let run_of = |cleanup: &Cleanup, trigger| {
+            let run = cleanup.run(&config.policy, &snapshot, trigger, &cancel, 60, at);
+            run.unwrap()
+        };
+        assert_eq!(run_of(&cleanup, Trigger::Pressure).removed, 1);
+        assert_eq!(on_its_way(&config), 1);
+        let cleanup = Cleanup {
+            available: &plenty,
+            expired: &until_deadline,
+            ..cleanup
+        };
+        let run = run_of(&cleanup, trigger);
+        assert_eq!((run.removed, on_its_way(&config)), (1, 0), "{trigger:?}");
+    }
+}
+
+#[test]
+fn a_switch_that_is_off_holds_back_what_goes_by_itself_and_nobody_who_asks() {
+    let (_temp, config, modules) = node_modules();
+    interrupt(&config, &modules);
+    let left = on_its_way(&config);
+    let off = Config {
+        policy: attended_only(&config.policy),
+        ..config.clone()
+    };
+    let snapshot = measured(&off, now(), &idle);
+    let go = |trigger| {
+        run(&off, &snapshot, trigger, now(), &idle, &|_| false);
+        on_its_way(&off)
+    };
+    let unattended = [Trigger::Shutdown, Trigger::Housekeeping, Trigger::Pressure];
+    for trigger in unattended {
+        assert_eq!(go(trigger), left, "{trigger:?}");
+    }
+    assert_eq!(go(Trigger::Manual), 0);
 }
 
 #[test]

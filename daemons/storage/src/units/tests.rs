@@ -546,6 +546,52 @@ fn a_shared_cargo_lock_holder_on_the_profile_blocks_its_bands() {
 }
 
 #[test]
+fn what_is_left_of_a_unit_waits_while_units_are_switched_off() {
+    let removals = |profile: &Profile| {
+        let names = fs::read_dir(state::removals(&profile.config)).unwrap();
+        names.count()
+    };
+    for trigger in [Trigger::Manual, Trigger::Shutdown] {
+        let profile = Profile::modern();
+        let policy = armed();
+        let snapshot = inventory(&profile, &policy);
+        let unit = in_order(&profile, &snapshot).remove(0);
+        // Stopped with one file of the first unit gone.
+        let gone = || {
+            let removals = fs::read_dir(state::removals(&profile.config)).unwrap();
+            let mut units = removals.flatten().map(|it| it.path());
+            let unit = units.find(|it| it.extension().is_some_and(|it| it == "gone"));
+            let empty = |it: PathBuf| fs::read_dir(it).is_ok_and(|mut it| it.next().is_none());
+            unit.is_some_and(|it| empty(it.join("fingerprint")) || !it.join("fingerprint").exists())
+        };
+        let holder = state::Owner::assumed(&profile.config);
+        let stop = |_| gone();
+        let cleanup = Cleanup {
+            activity: &|_| false,
+            available: &|_| Ok(u64::MAX),
+            expired: &stop,
+            ..Cleanup::live(&holder)
+        };
+        let cancel = AtomicBool::new(false);
+        let run = cleanup.run(&policy, &snapshot, trigger, &cancel, 60, profile.at);
+        let run = run.unwrap();
+        assert_eq!(run.removed, 1, "{run:?}");
+        assert!(!unit.exists());
+        let left = removals(&profile);
+        assert!(left > 0);
+        // A person, and what goes by itself: neither takes a unit now.
+        let off = Policy {
+            units_enabled: false,
+            ..policy.clone()
+        };
+        clean(&profile, &snapshot, &off, trigger);
+        assert_eq!(removals(&profile), left, "{trigger:?}");
+        clean(&profile, &snapshot, &policy, trigger);
+        assert_eq!(removals(&profile), 0, "{trigger:?}");
+    }
+}
+
+#[test]
 fn a_band_lets_a_waiting_build_in_between_slices_and_stops_there() {
     a_band_lets_a_build_in(|_| ());
     // The same when a busy machine has written one of them in the next second.

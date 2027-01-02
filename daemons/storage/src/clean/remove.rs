@@ -2,7 +2,7 @@
 // it goes, in which order. How it goes is in `vault`.
 use super::{
     Pass,
-    vault::{Measured, Record, Removing, Seen, Vault, Went, directory},
+    vault::{Measured, Record, Removing, Seen, Vault, Went, directory, switched_on},
 };
 use crate::{
     caches,
@@ -502,11 +502,13 @@ impl Pass<'_> {
         removal.complete = true;
         Ok(removal)
     }
-    // Finishes what an earlier cleanup has taken out, as far as this one could have taken it
-    // out itself: of these owners, nothing that is pinned, and of an agent session only what a
-    // person names and no process uses.
+    // Finishes what an earlier cleanup has taken out, as far as the person wants it: of these
+    // owners, nothing that is pinned or whose switch is off, and of an agent session only what
+    // is named and no process uses. It was judged by its age and size then, and is of no use to
+    // anybody since.
     pub(super) fn finish_leftovers(&mut self) -> Result<bool> {
-        let (pins, owners, proc) = (Pins::of(self.policy), self.owners, self.proc);
+        let (policy, owners, proc) = (self.policy, self.owners, self.proc);
+        let pins = Pins::of(policy);
         let unattended = self.run.trigger.unattended();
         let may = |record: &Record, at: &Path| {
             let asked = on_request(record.kind);
@@ -516,6 +518,7 @@ impl Pass<'_> {
             };
             owners.include(record.kind, &record.owner)
                 && !pins.hold(&record.cache)
+                && switched_on(record.kind, policy)
                 && !(asked && (unattended || in_use()))
         };
         let (vault, run, stop) = self.removing();

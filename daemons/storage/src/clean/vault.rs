@@ -12,8 +12,9 @@
 //   <n>.upto  a link whose text says in which folder of it its deletion was stopped
 use super::reserve::{Reserve, no_room};
 use crate::{
-    model::{Kind, Pins, on_request},
+    model::{Kind, Pins, Policy, on_request},
     state::Owner,
+    units,
 };
 use anyhow::{Context, Error, Result, bail, ensure};
 use rustix::{
@@ -1008,55 +1009,69 @@ impl Vault {
             }
         }
     }
-    fn leftovers(&self, pins: &Pins) -> Vec<Leftover> {
-        let mut found: Vec<_> = (self.away.iter())
-            .map(|path| Leftover {
-                path: None,
-                at: path.clone(),
-                kind: None,
-                owner: None,
-                waits_for: WaitsFor::Disk,
-            })
-            .collect();
-        for place in &self.places {
-            for state in [HELD, GONE] {
-                found.extend(place.stems(state).into_iter().map(|stem| {
-                    let record = place.record(&stem).map(|(record, _)| record);
-                    let waits_for = match &record {
-                        Some(record) if state == GONE => waits_for(record, pins),
-                        _ => WaitsFor::Place,
-                    };
-                    Leftover {
-                        path: place.origin(&stem),
-                        at: place.path.join(name(&stem, state)),
-                        kind: record.as_ref().map(|it| it.kind),
-                        owner: record.map(|it| it.owner),
-                        waits_for,
-                    }
-                }));
-            }
-        }
-        // What goes by itself is what may be left out.
-        found.sort_by_key(|it| it.waits_for == WaitsFor::Cleanup);
-        found.truncate(MOST_LEFTOVERS);
-        found
-    }
 }
-fn waits_for(record: &Record, pins: &Pins) -> WaitsFor {
+// All that is left, and first what does not go by itself.
+fn leftovers(places: &[Place], away: &[PathBuf], policy: &Policy) -> Vec<Leftover> {
+    let pins = Pins::of(policy);
+    let mut found: Vec<_> = (away.iter())
+        .map(|path| Leftover {
+            path: None,
+            at: path.clone(),
+            kind: None,
+            owner: None,
+            waits_for: WaitsFor::Disk,
+        })
+        .collect();
+    for place in places {
+        for state in [HELD, GONE] {
+            found.extend(place.stems(state).into_iter().map(|stem| {
+                let record = place.record(&stem).map(|(record, _)| record);
+                let waits_for = match &record {
+                    Some(record) if state == GONE => waits_for(record, policy, &pins),
+                    _ => WaitsFor::Place,
+                };
+                Leftover {
+                    path: place.origin(&stem),
+                    at: place.path.join(name(&stem, state)),
+                    kind: record.as_ref().map(|it| it.kind),
+                    owner: record.map(|it| it.owner),
+                    waits_for,
+                }
+            }));
+        }
+    }
+    found.sort_by_key(|it| it.waits_for == WaitsFor::Cleanup);
+    found
+}
+fn waits_for(record: &Record, policy: &Policy, pins: &Pins) -> WaitsFor {
     if pins.hold(&record.cache) {
         WaitsFor::Unpinning
     } else if on_request(record.kind) {
         WaitsFor::Request
+    } else if !switched_on(record.kind, policy) {
+        WaitsFor::UnitsEnabled
     } else {
         WaitsFor::Cleanup
     }
 }
+// Whether the policy lets anybody take this kind of thing. Whether something may go by itself is
+// asked of the cleanup, and how useful a cache is does not count any more for what is left of it.
+pub(super) fn switched_on(kind: Kind, policy: &Policy) -> bool {
+    !units::band(kind) || policy.units_enabled
+}
+// It stays where it is when its place is taken or is not there. That is no error, and who asks
+// for the state sees it.
 fn return_home(place: &Place, stem: &str) {
-    if let Err(error) = place.put_back_there(stem) {
+    let Err(error) = place.put_back_there(stem) else {
+        tracing::info!("{stem} is back in its place");
+        return;
+    };
+    let waits = [Errno::EXIST, Errno::NOENT, Errno::NOTDIR, Errno::LOOP];
+    let waits = (error.downcast_ref()).is_none_or(|it| waits.contains(it));
+    if !waits {
         tracing::error!("{}: {error:#}", kept(place, stem));
     }
 }
-const MOST_LEFTOVERS: usize = 64;
 impl Drop for Vault {
     // Nothing of ours stays beside a cache once it is empty.
     fn drop(&mut self) {
@@ -1168,12 +1183,43 @@ pub(crate) fn able(holder: &Owner) -> Result<()> {
     look().context("This system does not do what a removal needs")
 }
 
+// What is left where nothing can be removed, and nothing is put back either: only looked at, and
+// with none of the calls that may be missing.
+pub(crate) fn only_look(holder: &Owner, policy: &Policy) -> Vec<Leftover> {
+    let open = |path: PathBuf| -> Result<Place> {
+        let flags = OFlags::DIRECTORY | OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+        Ok(Place {
+            folder: openat(CWD, &path, flags, Mode::empty())?.into(),
+            path,
+            mount: 0,
+            record: None,
+        })
+    };
+    let Ok(home) = open(holder.removals()) else {
+        return vec![];
+    };
+    let (mut elsewhere, mut away) = (vec![], vec![]);
+    for name in home.names().unwrap_or_default() {
+        if name.to_string_lossy().starts_with("at-")
+            && let Ok(path) = readlinkat(&home.folder, &name, Vec::new())
+        {
+            let path = PathBuf::from(OsString::from_vec(path.into_bytes()));
+            match open(path.clone()) {
+                Ok(place) => elsewhere.push(place),
+                Err(_) => away.push(path),
+            }
+        }
+    }
+    elsewhere.insert(0, home);
+    leftovers(&elsewhere, &away, policy)
+}
+
 // Between two cleanups: puts back what was never compared, and says what is left.
-pub(crate) fn settle(holder: &Owner, pins: &Pins) -> Vec<Leftover> {
+pub(crate) fn settle(holder: &Owner, policy: &Policy) -> Vec<Leftover> {
     match Vault::open(holder, "settle") {
         Ok(vault) => {
             vault.put_back();
-            vault.leftovers(pins)
+            leftovers(&vault.places, &vault.away, policy)
         }
         Err(error) => {
             tracing::error!("what removals have left is not known: {error:#}");

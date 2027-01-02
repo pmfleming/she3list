@@ -1,6 +1,6 @@
 use super::{Cleanup, Owner, Owners, Path, PathBuf, caches};
 use crate::model::{
-    Candidate, Category, Config, DAY, Held, Kind, Pins, Policy, Reason, Run, Snapshot, Trigger,
+    Candidate, Category, Config, DAY, Held, Kind, Policy, Reason, Run, Snapshot, Trigger,
     attended_only, now, plan,
 };
 use crate::scan;
@@ -138,7 +138,7 @@ fn written_down(path: &Path) -> bool {
 }
 // What has left its cache, as callers see it.
 fn left_over(config: &Config) -> Vec<Leftover> {
-    crate::clean::settle(&Owner::assumed(config), &Pins::of(&config.policy))
+    crate::clean::settle(&Owner::assumed(config), &config.policy)
 }
 struct Full;
 impl Full {

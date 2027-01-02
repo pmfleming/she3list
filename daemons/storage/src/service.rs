@@ -4,8 +4,8 @@ use crate::{
     clean::{self, Cleanup, Owners},
     course::{Course, Deadline},
     model::{
-        Config, Inventory, Pins, Policy, Run, Snapshot, Trigger, now, plan, replan, resolved,
-        revision, seconds,
+        Config, Inventory, Policy, Run, Snapshot, Trigger, now, plan, replan, resolved, revision,
+        seconds,
     },
     scan,
     state::{self, Owner, Standing},
@@ -18,12 +18,12 @@ use shelllist_daemon_core::{
 };
 use shelllist_daemon_tokio::frames::refusal;
 use std::{
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{Arc, Mutex, MutexGuard, PoisonError},
     time::Duration,
 };
 use storage_api::{
-    model::{BegunBy, Doing, Leftover, Selection, State, Work},
+    model::{BegunBy, Doing, Leftover, Selection, State, WaitsFor, Work},
     params::{CleanParams, MOST_OWNERS},
     refusals::{Busy, NotCleaned},
 };
@@ -102,8 +102,7 @@ struct Running {
     course: Arc<Course>,
 }
 impl View {
-    // Unreadable state is set aside and reads as defaults. What is on its way out of a cache
-    // can only be looked at where something can be removed.
+    // Unreadable state is set aside and reads as defaults.
     fn read(holder: &Owner, at: u64, can_clean: bool) -> Self {
         // A checkpoint that cannot be recorded yet (full disk) stays for the
         // next attempt; it must not keep the daemon from starting.
@@ -114,10 +113,7 @@ impl View {
         Self {
             snapshot: preview(holder, &standing, at),
             history: state::history(holder),
-            leftovers: match can_clean {
-                true => clean::settle(holder, &Pins::of(&standing.policy)),
-                false => vec![],
-            },
+            leftovers: left(holder, &standing, can_clean),
             standing,
             running: None,
             error: None,
@@ -126,6 +122,24 @@ impl View {
             quiet_since: None,
             inventory_at: None,
         }
+    }
+    // What is left now. What waits for somebody to make room in its place is told once, and
+    // not at every turn: it is a state, and not an error.
+    fn now_left(&mut self, left: Vec<Leftover>) {
+        let waits = |it: &&Leftover| it.waits_for == WaitsFor::Place;
+        for new in left.iter().filter(waits) {
+            if !self
+                .leftovers
+                .iter()
+                .filter(waits)
+                .any(|it| it.at == new.at)
+            {
+                let (at, path) = (new.at.display(), new.path.as_deref());
+                let path = path.map_or("a place that is not known".into(), Path::to_string_lossy);
+                tracing::warn!("{at} was not deleted, and waits until it can go back to {path}");
+            }
+        }
+        self.leftovers = left;
     }
     // Whether something may be begun.
     fn free<E>(&self, running: E) -> Result<(), Refused<E>> {
@@ -146,6 +160,17 @@ impl View {
         !(measured.is_some_and(holds) || self.inventory_at.is_some_and(holds))
     }
 }
+
+// What cleanups have taken out and not deleted. Where nothing can be removed it is only looked
+// at, and nothing of it is put back.
+fn left(holder: &Owner, standing: &Standing, can_clean: bool) -> Vec<Leftover> {
+    match can_clean {
+        true => clean::settle(holder, &standing.policy),
+        false => clean::only_look(holder, &standing.policy),
+    }
+}
+// How many of them a caller gets.
+const MOST_LEFTOVERS: usize = 64;
 
 // The saved inventory with a plan of the policy that holds. What was planned under another
 // one, or under the same one before it was another one for a while, gets
@@ -247,10 +272,12 @@ impl Storage {
         if let Some(why) = &cannot_clean {
             tracing::error!("nothing is removed, by nobody: {why}");
         }
-        let view = View {
+        let mut view = View {
             quiet_since: state::quiet_since(&holder, at),
             ..View::read(&holder, at, cannot_clean.is_none())
         };
+        let left = std::mem::take(&mut view.leftovers);
+        view.now_left(left);
         Ok(Arc::new(Self {
             view: Mutex::new(view),
             holder,
@@ -286,7 +313,8 @@ impl Storage {
             last_run: view.history.first().map(|run| run.id.clone()),
             at_shutdown: None,
             cannot_clean: self.cannot_clean.clone(),
-            leftovers: view.leftovers.clone(),
+            leftovers: (view.leftovers.iter().take(MOST_LEFTOVERS).cloned()).collect(),
+            leftovers_left_out: view.leftovers.len().saturating_sub(MOST_LEFTOVERS),
             // As the scan measured it: never read from the disk here.
             advisories: (snapshot.as_ref()).map_or_else(Vec::new, |it| it.advisories.clone()),
         };
@@ -400,9 +428,8 @@ impl Storage {
         // the inventory acknowledge a newly planned revision before a cleanup.
         view.snapshot = preview(&self.holder, &view.standing, (self.clock)());
         // What is left waits for something else when its place is pinned now, or no longer.
-        if self.cannot_clean.is_none() {
-            view.leftovers = clean::settle(&self.holder, &Pins::of(&view.standing.policy));
-        }
+        let left = left(&self.holder, &view.standing, self.cannot_clean.is_none());
+        view.now_left(left);
         saved.map_err(refusal)?;
         Ok(policy)
     }
@@ -557,7 +584,7 @@ impl Storage {
         view.snapshot = done.snapshot.map(Arc::new).or(now.snapshot);
         view.standing = now.standing;
         view.history = now.history;
-        view.leftovers = now.leftovers;
+        view.now_left(now.leftovers);
         view.error = error;
     }
 

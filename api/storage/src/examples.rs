@@ -47,6 +47,7 @@ pub fn state() -> State {
             owner: Some("/home/user/.gradle/caches".into()),
             waits_for: WaitsFor::Unpinning,
         }],
+        leftovers_left_out: 15,
         advisories: vec![Advisory {
             about: About::NixGcRoots(RootsIn::Workspace),
             count: 21,

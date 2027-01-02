@@ -786,6 +786,67 @@ async fn nothing_without(fault: &str, call: &str) -> Result<()> {
     Ok(())
 }
 
+/// What is left does not go away because nothing can be removed now.
+#[tokio::test]
+async fn what_is_left_shows_also_where_nothing_can_be_removed() -> Result<()> {
+    let home = Home::new()?;
+    home.fill_agent_session()?;
+    let (daemon, mut peer) = home.start().await?;
+    let asked = measured(&home, &mut peer).await?;
+    peer.call::<Clean>(&asked).await?.unwrap();
+    home.going().await?;
+    assert_eq!(peer.call::<Cancel>(&()).await?, Ok(true));
+    let left = settled(&mut peer).await?.leftovers;
+    assert_eq!(left.len(), 1);
+    drop(peer);
+    end(daemon).await?;
+    let Some(mut daemon) = home.spawn_with("openat2:error=ENOSYS")? else {
+        return Ok(());
+    };
+    let state = state_of(&mut home.peer().await?).await?;
+    assert!(state.cannot_clean.is_some());
+    assert_eq!(state.leftovers, left);
+    daemon.0.kill()?;
+    Ok(())
+}
+
+/// What cannot go back because something else is there by now waits, and that is no error.
+#[tokio::test]
+async fn what_waits_for_its_place_is_told_once() -> Result<()> {
+    let home = Home::new()?;
+    home.fill_agent_session()?;
+    let (mut daemon, mut peer) = home.start().await?;
+    let asked = measured(&home, &mut peer).await?;
+    peer.call::<Clean>(&asked).await?.unwrap();
+    home.going().await?;
+    daemon.0.kill()?;
+    daemon.ended().await?;
+    drop(peer);
+    // As if it had died before anything was compared. Then somebody makes a new one.
+    for entry in fs::read_dir(home.state().join("removals"))?.flatten() {
+        let path = entry.path();
+        if path.extension().is_some_and(|it| it == "gone") {
+            fs::rename(&path, path.with_extension("held"))?;
+        }
+    }
+    home.write("new", &home.agent_session().join("new.md"), 1)?;
+    fs::remove_file(home.path("log"))?;
+    let (daemon, mut peer) = home.start().await?;
+    for _ in 0..3 {
+        measured(&home, &mut peer).await?;
+    }
+    let state = state_of(&mut peer).await?;
+    assert_eq!(state.leftovers.len(), 1);
+    assert_eq!(state.leftovers[0].waits_for, WaitsFor::Place);
+    drop(peer);
+    end(daemon).await?;
+    let log = fs::read_to_string(home.path("log"))?;
+    let about = log.lines().filter(|it| it.contains(".held"));
+    assert_eq!(about.count(), 1, "{log}");
+    assert!(!log.contains("ERROR"), "{log}");
+    Ok(())
+}
+
 /// Between the last look at something and the call that takes it away there is always time,
 /// and nobody knows how much. Here it is a second.
 #[tokio::test]
