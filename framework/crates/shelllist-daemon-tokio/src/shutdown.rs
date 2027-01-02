@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use crate::restart_wait;
+use crate::{notify_socket, restart_wait, serving};
 use anyhow::{Context, Result};
 use tokio::{
     signal::unix::{SignalKind, signal},
@@ -16,13 +16,13 @@ const STARTUP_LIMIT: Duration = Duration::from_secs(10);
 ///
 /// Create it before anything else a daemon does. A signal during start-up is then
 /// kept until [`Shutdown::wait`], and the daemon ends with its usual clean-up
-/// instead of being killed. If start-up does not get that far in ten seconds, the
-/// process exits with an error: a stuck start-up can hold a blocking thread that
-/// nothing can stop.
+/// instead of being killed. If nobody has heard of it there ten seconds later, and
+/// the daemon does not answer on its socket either, the process exits with an error:
+/// a stuck start-up can hold a blocking thread that nothing can stop.
 #[must_use = "a stop signal ends the process without clean-up unless it is awaited"]
 pub struct Shutdown {
     requested: oneshot::Receiver<()>,
-    started: oneshot::Sender<()>,
+    heard: oneshot::Sender<()>,
     pub(crate) well: Duration,
 }
 
@@ -37,15 +37,21 @@ impl Shutdown {
         let mut terminate = signal(SignalKind::terminate()).context("listen for SIGTERM")?;
         let mut interrupt = signal(SignalKind::interrupt()).context("listen for SIGINT")?;
         let (request, requested) = oneshot::channel();
-        let (started, startup) = oneshot::channel::<()>();
+        let (heard, hearing) = oneshot::channel::<()>();
         tokio::spawn(async move {
             tokio::select! {
                 _ = terminate.recv() => {}
                 _ = interrupt.recv() => {}
             }
             let _ = request.send(());
-            // Also ends when start-up failed and dropped its half.
-            if tokio::time::timeout(limit, startup).await.is_err() {
+            let started = async {
+                tokio::select! {
+                    // Also when start-up failed and dropped its half.
+                    _ = hearing => {}
+                    () = serving::begun() => {}
+                }
+            };
+            if tokio::time::timeout(limit, started).await.is_err() {
                 tracing::error!(
                     ?limit,
                     "start-up did not finish after a stop signal; exiting"
@@ -55,21 +61,27 @@ impl Shutdown {
         });
         Ok(Self {
             requested,
-            started,
+            heard,
             well: restart_wait::WELL,
         })
     }
 
-    /// Start-up is complete: return at the first stop signal, or at once if one
-    /// has arrived already.
+    /// Returns at the first stop signal, or at once if one has arrived already.
     ///
-    /// A daemon that waits here for a minute has run well. systemd is told then that the next
-    /// failure counts as the first, if the unit has `NotifyAccess=main`.
+    /// Waiting says nothing of whether the daemon is ready: it may begin with this. It is ready
+    /// while a listener of the framework takes connections. When it has done so for a minute,
+    /// systemd is told that the next failure counts as the first. That needs
+    /// `NotifyAccess=main` in the unit and [`take_notify_socket`](crate::take_notify_socket) in
+    /// `main`.
     pub async fn wait(self) {
-        let _ = self.started.send(());
         let stop = async { drop(self.requested.await) };
-        let socket = std::env::var_os("NOTIFY_SOCKET");
-        restart_wait::reset_once_well(stop, self.well, socket.as_deref()).await;
+        if std::env::var_os(notify_socket::NOTIFY_SOCKET).is_some() {
+            tracing::warn!(
+                "every program that is started here can speak to systemd: take_notify_socket has to be the first call in main"
+            );
+        }
+        restart_wait::reset_once_well(stop, self.well, notify_socket::notify_socket()).await;
+        let _ = self.heard.send(());
     }
 }
 
@@ -138,11 +150,20 @@ mod tests {
             return;
         };
         let limit = match case.as_str() {
-            "stuck" => Duration::from_millis(300),
+            "stuck" | "waits before" | "serves" => Duration::from_millis(300),
             _ => Duration::from_secs(60),
         };
         let shutdown = Shutdown::with_startup_limit(limit).unwrap();
         println!("starting");
+        let _serving = (case == "serves").then(serving::Serving::begin);
+        if case == "waits before" {
+            // And never looks again whether it has come.
+            let mut wait = std::pin::pin!(shutdown.wait());
+            assert!(futures::poll!(wait.as_mut()).is_pending());
+            println!("waits");
+            std::future::pending::<()>().await;
+            return;
+        }
         // Start-up work that only ends when the test says so.
         tokio::task::spawn_blocking(|| std::io::stdin().read_line(&mut String::new()))
             .await
@@ -191,6 +212,26 @@ mod tests {
         let status = daemon.process.wait().unwrap();
         assert_eq!((status.code(), status.signal()), (Some(1), None));
         assert!(signalled.elapsed() >= Duration::from_millis(300));
+    }
+
+    #[test]
+    fn waiting_from_the_first_moment_is_not_the_end_of_startup() {
+        let mut daemon = Daemon::start("waits before");
+        assert!(daemon.prints("waits"));
+        daemon.signal(Signal::TERM);
+        let status = daemon.process.wait().unwrap();
+        assert_eq!((status.code(), status.signal()), (Some(1), None));
+    }
+
+    #[test]
+    fn a_daemon_that_serves_has_started() {
+        let mut daemon = Daemon::start("serves");
+        daemon.signal(Signal::TERM);
+        std::thread::sleep(Duration::from_millis(900));
+        assert!(daemon.process.try_wait().unwrap().is_none());
+        daemon.finish_startup();
+        assert!(daemon.prints("cleaned up"));
+        assert!(daemon.process.wait().unwrap().success());
     }
 
     #[test]

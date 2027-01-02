@@ -310,13 +310,15 @@ impl JsonlListener {
     }
 }
 
-/// Takes connections until `shutdown`, and reaps those that have ended.
+/// Takes connections until `shutdown`, and reaps those that have ended. The daemon is ready as
+/// long as this runs.
 pub(crate) async fn accept_until(
     listener: &UnixListener,
     shutdown: impl Future<Output = ()>,
     connections: &mut JoinSet<()>,
     take: impl Fn(UnixStream, &mut JoinSet<()>),
 ) -> Result<()> {
+    let _serving = crate::serving::Serving::begin();
     let mut accept_backoff = ACCEPT_BACKOFF_INITIAL;
     tokio::pin!(shutdown);
     loop {

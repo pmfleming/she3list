@@ -19,7 +19,8 @@ tracing = "0.1"
 zbus = { version = "6.5", default-features = false, features = ["tokio", "proxy", "service", "tracing"] }
 
 [lints.rust]
-unsafe_code = "forbid"
+# Allowed in one place: `src/notify_socket.rs`.
+unsafe_code = "deny"
 
 [lints.clippy]
 all = "warn"
@@ -27,3 +28,8 @@ all = "warn"
 [dev-dependencies]
 sample-api = { path = "../sample-api" }
 tokio = { version = "1", features = ["rt-multi-thread", "test-util"] }
+
+# It starts daemons, which have no thread before `main`.
+[[test]]
+name = "notify_socket"
+harness = false
