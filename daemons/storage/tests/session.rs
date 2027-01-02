@@ -743,9 +743,26 @@ async fn a_stop_during_a_cleanup_ends_it_and_begins_no_other_one() -> Result<()>
 /// way, and the daemon says so once and not at every turn.
 #[tokio::test]
 async fn without_the_calls_that_keep_a_removal_in_its_folder_nothing_is_removed() -> Result<()> {
+    nothing_without("openat2:error=ENOSYS", "openat2").await
+}
+/// It is there, and does not know what it is asked for. That shows only with something real.
+#[tokio::test]
+async fn without_a_rename_that_replaces_nothing_nothing_is_removed() -> Result<()> {
+    nothing_without("renameat2:error=EINVAL:when=2+", "renameat2").await?;
+    nothing_without("renameat2:error=ENOSYS", "renameat2").await
+}
+#[tokio::test]
+async fn without_a_link_to_write_down_what_it_is_nothing_is_removed() -> Result<()> {
+    nothing_without("symlinkat,symlink:error=EPERM", "symlink").await
+}
+#[tokio::test]
+async fn without_the_mount_of_a_file_nothing_is_removed() -> Result<()> {
+    nothing_without("statx:error=ENOSYS", "statx").await
+}
+async fn nothing_without(fault: &str, call: &str) -> Result<()> {
     let home = Home::new()?;
     let _systemd = home.systemd(Says::Job(Some("stop"))).await?;
-    let Some(mut daemon) = home.spawn_with("openat2:error=ENOSYS")? else {
+    let Some(mut daemon) = home.spawn_with(fault)? else {
         return Ok(());
     };
     let mut peer = home.peer().await?;
@@ -757,7 +774,7 @@ async fn without_the_calls_that_keep_a_removal_in_its_folder_nothing_is_removed(
     let asked = measured(&home, &mut peer).await?;
     let state = state_of(&mut peer).await?;
     let why = state.cannot_clean.context("it says nothing")?;
-    assert!(why.contains("openat2"), "{why}");
+    assert!(why.contains(call), "{why}");
     assert_eq!((state.at_shutdown, state.error), (None, None));
     let refused = peer.call::<Clean>(&asked).await?;
     assert_eq!(refused, Err(Refused::Said(NotCleaned::CannotClean)));

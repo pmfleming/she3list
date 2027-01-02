@@ -9,12 +9,12 @@
 //   <n>.held  moved and not compared yet. It is not deleted: after a crash it goes back
 //   <n>.gone  compared. It is deleted, by a later cleanup too, if that one may
 //   <n>.upto  a link to the folder in it where its deletion was stopped. Its ctime says when
-use super::reserve::Reserve;
+use super::reserve::{Reserve, no_room};
 use crate::{
     model::{Kind, Pins, now, on_request},
     state::Owner,
 };
-use anyhow::{Context, Error, Result, anyhow, ensure};
+use anyhow::{Context, Error, Result, anyhow, bail, ensure};
 use rustix::{
     fs::{
         AtFlags, CWD, Dir, Mode, OFlags, RenameFlags, ResolveFlags, StatxFlags, makedev, mkdirat,
@@ -981,17 +981,36 @@ fn recorded(home: &File, record: OsString) -> Result<Option<Place>, PathBuf> {
     look().map_err(|_| path.clone())
 }
 
-// Whether the system does what a removal needs to be safe. Without it none is begun.
+// Whether the system does what a removal needs to be safe. Without it none is begun. It is tried
+// with a file, a link and a move of our own: some systems say only then that they cannot.
 pub(crate) fn able(holder: &Owner) -> Result<()> {
+    const TRIAL: [&str; 3] = ["trial-file", "trial-link", "trial-moved"];
     let look = || -> Result<()> {
         let folder = directory(&holder.removals()).context("openat2")?;
-        Seen::of(&beneath(&folder, Path::new("."))?)?;
-        // Nothing has this name, and a system that does not know the call says something else.
-        let (from, to, flags) = ("nothing", "nowhere", RenameFlags::NOREPLACE);
-        match renameat_with(&folder, from, &folder, to, flags) {
-            Ok(()) | Err(Errno::NOENT) => Ok(()),
-            Err(error) => Err(error).context("renameat2"),
-        }
+        Seen::of(&beneath(&folder, Path::new(".")).context("openat2")?).context("statx")?;
+        let [file, link, moved] = TRIAL;
+        let clear = || {
+            for name in TRIAL {
+                let _ = unlinkat(&folder, name, AtFlags::empty());
+            }
+        };
+        let flags = OFlags::CREATE | OFlags::EXCL | OFlags::WRONLY | OFlags::CLOEXEC;
+        let rename = |to| renameat_with(&folder, file, &folder, to, RenameFlags::NOREPLACE);
+        let try_all = || -> Result<()> {
+            clear();
+            openat(&folder, file, flags, Mode::RUSR | Mode::WUSR)?;
+            symlinkat("where it was", &folder, link).context("symlinkat")?;
+            match rename(link) {
+                Err(Errno::EXIST) => {}
+                Ok(()) => bail!("renameat2: it replaces what is there"),
+                Err(error) => return Err(error).context("renameat2"),
+            }
+            rename(moved).context("renameat2")
+        };
+        let tried = Reserve::of(holder).with_room(try_all);
+        clear();
+        // On a full disk nobody can say. The removal itself would.
+        tried.or_else(|error| if no_room(&error) { Ok(()) } else { Err(error) })
     };
     look().context("This system does not do what a removal needs")
 }
