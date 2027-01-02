@@ -1,5 +1,6 @@
 //! Made-up values, for the tests that the declarations write and for those of the daemon.
 use crate::{
+    clock::{Epoch, Revision},
     events::*,
     model::*,
     params::*,
@@ -259,12 +260,20 @@ pub fn status() -> WifiStatus {
     }
 }
 
+fn epoch(name: &str) -> Epoch {
+    Epoch::try_from(name.to_owned()).expect("a name")
+}
+
+fn revision(number: u64) -> Revision {
+    Revision::new(number).expect("one that there is")
+}
+
 pub fn observed() -> Observed {
     Observed {
         at: Publication {
-            epoch: "epoch-2".into(),
-            revision: 7,
-            previous_epoch: Some("epoch-1".into()),
+            epoch: epoch("epoch-2"),
+            revision: revision(7),
+            previous_epoch: Some(epoch("epoch-1")),
         },
         what: StatusReading::Available(Box::new(status())),
     }
@@ -295,9 +304,9 @@ pub fn networks_delta() -> NetworksDelta {
         changed: vec![network()],
         snapshot: snapshot(),
         initial: false,
-        epoch: "epoch-1".into(),
-        base_revision: 4,
-        revision: 5,
+        epoch: epoch("epoch-1"),
+        base_revision: Some(revision(4)),
+        revision: revision(5),
     }
 }
 
@@ -398,7 +407,7 @@ pub fn target() -> ConnectTargetIdentity {
 
 pub fn connected() -> ConnectProgress {
     ConnectProgress {
-        revision: 5,
+        revision: revision(5),
         target: target(),
         step: ConnectStep::Connected(Box::new(ConnectResult {
             recovery_prompt: None,
@@ -428,7 +437,7 @@ pub fn connected() -> ConnectProgress {
 /// A connect that failed before NetworkManager was asked.
 pub fn not_connected() -> ConnectProgress {
     ConnectProgress {
-        revision: 2,
+        revision: revision(2),
         target: target(),
         step: ConnectStep::Failed(Box::new(ConnectFailed {
             reason: Some(ConnectFailureReason::SecretRequired),
@@ -445,7 +454,7 @@ pub fn not_connected() -> ConnectProgress {
 
 pub fn finished() -> RequestStatus {
     RequestStatus::Finished {
-        revision: 5,
+        revision: revision(5),
         outcome: Box::new(connected()),
     }
 }

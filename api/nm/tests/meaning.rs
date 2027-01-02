@@ -3,6 +3,7 @@ use std::path::Path;
 
 use nm_api::{
     NmDaemon,
+    clock::{Epoch, Revision},
     events::{Attempt, ConnectStep, SecretEvent},
     examples,
     model::{EnterpriseAuth, Security, WepKeyType, WifiBand, WifiProfileUpdate},
@@ -17,7 +18,7 @@ use nm_api::{
 use shelllist_daemon_core::{
     ExecutionMode, MethodPolicy, Sensitivity,
     api::{Call, CallThen, Daemon, Watch, lost},
-    socket::{CannotWrite, Refused, Secret, Unknown},
+    socket::{Body, CannotWrite, Refused, Secret, Unknown},
 };
 
 /// What may be dropped when the caller goes away, and what goes on.
@@ -275,7 +276,28 @@ fn a_status_can_be_unavailable() {
     assert!(observed.status().is_some_and(|it| it.active));
     observed.what = StatusReading::Unavailable;
     assert!(observed.status().is_none());
-    assert_eq!(observed.at.revision, 7);
+    assert_eq!(observed.at.revision.get(), 7);
+}
+
+/// A consumer compares two revisions and has no use for a third case. So one that is none
+/// does not come this far, and neither does a state without an epoch.
+#[test]
+fn a_state_without_a_clock_is_no_message() {
+    let most = Revision::MAX.get();
+    assert_eq!((Revision::FIRST.get(), most), (1, (1 << 53) - 1));
+    assert_eq!(Revision::FIRST.next().map(Revision::get), Some(2));
+    assert_eq!(Revision::MAX.next(), None);
+    // As they stand in a message, and as somebody else could write them there.
+    let read = |number: u64| Body::write(&number, 64).unwrap().read::<Revision>();
+    for number in [1, 7, most] {
+        assert_eq!(read(number).unwrap().get(), number);
+    }
+    for number in [0, most + 1, u64::MAX] {
+        assert!(read(number).is_err(), "{number}");
+    }
+    let read = |name: &str| Body::write(&name, 64).unwrap().read::<Epoch>();
+    assert_eq!(read("epoch-1").unwrap().as_str(), "epoch-1");
+    assert!(read("").is_err());
 }
 
 /// A watch of the prompts begins with what is open, and that is how a caller that missed

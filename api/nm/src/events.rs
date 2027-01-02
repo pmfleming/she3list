@@ -8,6 +8,7 @@ use std::borrow::Cow;
 use serde::{Deserialize, Serialize};
 
 use crate::{
+    clock::{Epoch, Revision},
     model::{
         ConnectCandidateInfo, ConnectFailureReason, ConnectPhase, ConnectResult,
         ConnectTargetIdentity, DeviceStatisticsSample, HotspotStartResult, NetworkConnectPrompt,
@@ -21,7 +22,8 @@ use crate::{
 /// What changed since the last event.
 ///
 /// Apply it only to the networks of `base_revision` in the same epoch. That always fits: a
-/// watch begins with `initial`, and so does what comes after something was missed.
+/// watch begins with `initial`, and so does what comes after something was missed, and what
+/// comes when the revisions of an epoch are used up.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct NetworksDelta {
     pub added: Vec<NetworkEntry>,
@@ -30,9 +32,10 @@ pub struct NetworksDelta {
     pub snapshot: NetworkSnapshotMetadata,
     /// `added` has all networks: forget those you have.
     pub initial: bool,
-    pub epoch: String,
-    pub base_revision: u64,
-    pub revision: u64,
+    pub epoch: Epoch,
+    /// `None` with `initial`.
+    pub base_revision: Option<Revision>,
+    pub revision: Revision,
 }
 
 /// `wifi.networks`.
@@ -64,8 +67,8 @@ pub enum ScanProgress {
 /// A connect.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ConnectProgress {
-    /// Grows with each of these, from 1. The end has the highest, and never changes.
-    pub revision: u64,
+    /// Grows with each of these, from the first. The end has the highest, and never changes.
+    pub revision: Revision,
     pub target: ConnectTargetIdentity,
     pub step: ConnectStep,
 }

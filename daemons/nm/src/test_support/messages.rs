@@ -1,4 +1,5 @@
 //! Made-up messages for tests.
+use nm_api::clock::Revision;
 use nm_api::events::{Attempt, ConnectFailed, ConnectProgress, ConnectStep, HealthNews};
 use nm_api::examples;
 use nm_api::model::{ConnectPhase, NetworkEntry, NetworkHealthEvent, WifiStatus};
@@ -40,7 +41,7 @@ pub(crate) fn networks(networks: Vec<NetworkEntry>) -> NetworksReply {
 
 pub(crate) fn connect_begun() -> ConnectProgress {
     ConnectProgress {
-        revision: 1,
+        revision: Revision::FIRST,
         target: examples::target(),
         step: ConnectStep::Accepted,
     }

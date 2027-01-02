@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 use shelllist_daemon_core::socket::Secret;
 
 use crate::{
+    clock::{Epoch, Revision},
     events::ConnectProgress,
     model::{
         NetworkEntry, NetworkSnapshotMetadata, WepKeyType, WifiProfileDetails, WifiProfileSecret,
@@ -19,9 +20,9 @@ use crate::{
 /// changes for another reason, `previous_epoch` names the one before.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Publication {
-    pub epoch: String,
-    pub revision: u64,
-    pub previous_epoch: Option<String>,
+    pub epoch: Epoch,
+    pub revision: Revision,
+    pub previous_epoch: Option<Epoch>,
 }
 
 /// The Wi-Fi status as it was seen once. The same seen twice has the same `at`, whether a
@@ -121,7 +122,7 @@ pub enum RequestStatus {
         elapsed_ms: u64,
         /// Grows with everything that a connect tells of itself. It compares two looks at
         /// this operation, and nothing else.
-        revision: u64,
+        revision: Revision,
         /// What a connect told last. Other operations have none here; watch them.
         last: Option<Box<ConnectProgress>>,
         cancellation_requested: bool,
@@ -129,7 +130,7 @@ pub enum RequestStatus {
     },
     /// Only a connect is remembered when it ended, for five minutes.
     Finished {
-        revision: u64,
+        revision: Revision,
         outcome: Box<ConnectProgress>,
     },
     /// Never begun, ended, or not of this caller.

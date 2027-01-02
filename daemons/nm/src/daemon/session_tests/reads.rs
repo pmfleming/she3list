@@ -1,6 +1,7 @@
 //! What only reads, the saved profile, and the watches that begin with how things are.
 use anyhow::{Context as _, Result, ensure};
 use nm_api::{
+    clock::Revision,
     events::{HealthNews, NetworksNews, SecretEvent},
     model::{
         ActiveState, ConnectivityState, DisconnectStatus, HotspotStopStatus, ShareStatus, WifiBand,
@@ -323,7 +324,7 @@ fn watches_begin_with_how_things_are() -> Result<()> {
                 anyhow::bail!("no networks");
             };
             ensure!(all.initial && all.added.len() == 1, "{all:?}");
-            assert_eq!((all.base_revision, all.revision), (0, 1));
+            assert_eq!((all.base_revision, all.revision), (None, Revision::FIRST));
             let mut reach = peer.watch::<ConnectivityChanged>(&()).await?;
             let reached = reach.state().await?.context("no connectivity")?;
             assert_eq!(reached.state, ConnectivityState::Unknown);
@@ -357,7 +358,8 @@ fn watches_begin_with_how_things_are() -> Result<()> {
             let NetworksNews::Changed(delta) = news else {
                 anyhow::bail!("{news:?}");
             };
-            assert_eq!((delta.base_revision, delta.revision), (1, 2));
+            assert_eq!(delta.base_revision, Some(all.revision));
+            assert_eq!(Some(delta.revision), all.revision.next());
             assert_eq!(delta.epoch, all.epoch);
             for stopped in [peer.stop(status).await, peer.stop(networks).await] {
                 stopped?;

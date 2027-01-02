@@ -290,12 +290,11 @@ mod tests {
         };
         result.active_connection = active;
         let outcome = Box::new(ConnectProgress {
-            revision: 3,
             step,
             ..connect_begun()
         });
         RequestStatus::Finished {
-            revision: 3,
+            revision: outcome.revision,
             outcome,
         }
     }

@@ -2,34 +2,29 @@
 //! emission: a failed emission is detectable by the next delta's base revision.
 use std::collections::HashMap;
 
+use nm_api::clock::{Epoch, Revision};
 use nm_api::events::NetworksDelta;
 use nm_api::replies::NetworksReply;
 
 use crate::model::NetworkEntry;
 
-pub(crate) const MAX_REVISION: u64 = (1_u64 << 53) - 1;
-
+#[derive(Default)]
 pub(crate) struct NetworkUpdates {
-    epoch: String,
-    revision: u64,
-    last: Option<Vec<NetworkEntry>>,
+    last: Option<Told>,
 }
-impl Default for NetworkUpdates {
-    fn default() -> Self {
-        Self {
-            epoch: uuid::Uuid::new_v4().to_string(),
-            revision: 0,
-            last: None,
-        }
-    }
+
+struct Told {
+    epoch: Epoch,
+    revision: Revision,
+    networks: Vec<NetworkEntry>,
 }
+
 impl NetworkUpdates {
     pub(crate) fn project(&mut self, current: &NetworksReply) -> Option<NetworksDelta> {
-        if self.revision == MAX_REVISION {
-            *self = Self::default();
-        }
-        let initial = self.last.is_none();
-        let previous = self.last.as_deref().unwrap_or_default();
+        // Without a revision for what comes next it begins again, with everything.
+        let last = self.last.take().filter(|it| it.revision < Revision::MAX);
+        let initial = last.is_none();
+        let previous = last.as_ref().map_or(&[][..], |it| &it.networks);
         let (before, now) = (by_key(previous), by_key(&current.networks));
         let added = only(&current.networks, |network| {
             !before.contains_key(network.key.as_str())
@@ -41,20 +36,27 @@ impl NetworkUpdates {
         });
         let removed = only(previous, |network| !now.contains_key(network.key.as_str()));
         if !initial && added.is_empty() && removed.is_empty() && changed.is_empty() {
+            self.last = last;
             return None;
         }
-        let base_revision = self.revision;
-        self.revision += 1;
-        self.last = Some(current.networks.clone());
+        let base_revision = last.as_ref().map(|it| it.revision);
+        let revision = base_revision.and_then(Revision::next);
+        let revision = revision.unwrap_or(Revision::FIRST);
+        let epoch = last.map_or_else(super::new_epoch, |it| it.epoch);
+        self.last = Some(Told {
+            epoch: epoch.clone(),
+            revision,
+            networks: current.networks.clone(),
+        });
         Some(NetworksDelta {
             added,
             removed,
             changed,
             snapshot: current.snapshot.clone(),
             initial,
-            epoch: self.epoch.clone(),
+            epoch,
             base_revision,
-            revision: self.revision,
+            revision,
         })
     }
 }
@@ -89,7 +91,7 @@ fn has_changed(previous: &NetworkEntry, current: &NetworkEntry) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{MAX_REVISION, NetworkUpdates};
+    use super::{NetworkUpdates, Revision};
 
     use crate::model::{
         NetworkSnapshotMetadata, NetworkSnapshotMetadataExt, NetworkSnapshotSource,
@@ -105,8 +107,8 @@ mod tests {
         let mut updates = NetworkUpdates::default();
         let a = updates.project(&networks("a", 50)).unwrap();
         assert!(a.initial);
-        assert_eq!(a.base_revision, 0);
-        assert_eq!(a.revision, 1);
+        assert_eq!(a.base_revision, None);
+        assert_eq!(a.revision, Revision::FIRST);
         assert_eq!(a.added[0].key, "a");
         assert!(updates.project(&networks("a", 50)).is_none());
         let mut aged = networks("a", 50);
@@ -115,13 +117,13 @@ mod tests {
         let b = updates.project(&networks("a", 60)).unwrap();
         assert_eq!(b.epoch, a.epoch);
         assert!(!b.initial);
-        assert_eq!(b.base_revision, a.revision);
-        assert_eq!(b.revision, 2);
+        assert_eq!(b.base_revision, Some(a.revision));
+        assert_eq!(b.revision.get(), 2);
         assert_eq!(b.changed[0].access_point.strength, 60);
         // Simulate loss of b. The next record cannot be applied to a's revision.
         let c = updates.project(&networks("b", 70)).unwrap();
-        assert_eq!(c.base_revision, 2);
-        assert_eq!(c.revision, 3);
+        assert_eq!(c.base_revision, Some(b.revision));
+        assert_eq!(c.revision.get(), 3);
         assert_eq!(c.removed[0].key, "a");
         assert_eq!(c.added[0].key, "b");
 
@@ -148,8 +150,8 @@ mod tests {
         let mut fresh = NetworkUpdates::default();
         let b = fresh.project(&networks("b", 60)).unwrap();
         assert_ne!(a.epoch, b.epoch);
-        assert_eq!(b.base_revision, 0);
-        assert_eq!(b.revision, 1);
+        assert_eq!(b.base_revision, None);
+        assert_eq!(b.revision, Revision::FIRST);
         assert!(b.initial);
         assert_eq!(b.added[0].key, "b");
         assert!(b.removed.is_empty());
@@ -158,11 +160,11 @@ mod tests {
     fn exhausted_cursor_starts_a_new_full_epoch_without_rounding_or_wrapping() {
         let mut updates = NetworkUpdates::default();
         let old = updates.project(&networks("a", 50)).unwrap();
-        updates.revision = MAX_REVISION;
+        updates.last.as_mut().unwrap().revision = Revision::MAX;
         let next = updates.project(&networks("a", 50)).unwrap();
         assert_ne!(old.epoch, next.epoch);
         assert!(next.initial);
-        assert_eq!(next.base_revision, 0);
-        assert_eq!(next.revision, 1);
+        assert_eq!(next.base_revision, None);
+        assert_eq!(next.revision, Revision::FIRST);
     }
 }

@@ -1,6 +1,7 @@
 use std::sync::Arc;
 
 use anyhow::Result;
+use nm_api::clock::Revision;
 use nm_api::events::{Attempt, ConnectFailed, ConnectProgress, ConnectStep};
 use nm_api::params::ConnectTargetParams;
 use nm_api::replies::Started;
@@ -110,7 +111,7 @@ pub(crate) fn start(
     let (ssid, network_key) = (target.ssid_bytes.clone(), params.key.clone());
     let shown = crate::model::display_ssid(&ssid);
     let first = ConnectProgress {
-        revision: 1,
+        revision: Revision::FIRST,
         target,
         step: ConnectStep::Accepted,
     };
@@ -283,7 +284,7 @@ mod tests {
                 let fake = FakeNm::new([Outcome::Connected], false)?;
                 let end = told(&fake, to(example_connect_target(false)))?;
                 assert_eq!(end.target.ssid_bytes, b"Example");
-                assert!(end.revision > 2, "{end:?}");
+                assert!(end.revision.get() > 2, "{end:?}");
                 let ConnectStep::Connected(result) = end.step else {
                     panic!("{end:?}")
                 };

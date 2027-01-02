@@ -1,5 +1,6 @@
 use std::time::{Duration, Instant};
 
+use nm_api::clock::Epoch;
 use nm_api::params::NetworksParams;
 use nm_api::replies::{NetworksReply, Observed};
 
@@ -12,6 +13,12 @@ pub(crate) mod network_updates;
 pub(crate) mod observation;
 
 const SLOW_REFRESH: Duration = Duration::from_millis(500);
+
+/// Another one each time, also after a restart.
+pub(crate) fn new_epoch() -> Epoch {
+    let name = uuid::Uuid::new_v4().to_string();
+    Epoch::try_from(name).expect("the text of a UUID is not empty")
+}
 
 #[derive(Default)]
 pub(crate) struct SharedPayloads {

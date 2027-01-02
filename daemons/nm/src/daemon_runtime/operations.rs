@@ -7,16 +7,17 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use anyhow::Result;
+use nm_api::clock::Revision;
 use nm_api::events::{
-    BandProgress, BandStep, ConnectProgress, ConnectStep, HotspotProgress, ScanProgress,
-    StatisticsProgress, StatisticsStep, VpnProgress,
+    Attempt, BandProgress, BandStep, ConnectFailed, ConnectProgress, ConnectStep, HotspotProgress,
+    ScanProgress, StatisticsProgress, StatisticsStep, VpnProgress,
 };
 use nm_api::model::ConnectTargetIdentity;
 use nm_api::refusals::Failure;
 use nm_api::replies::{OperationKind, RequestStatus};
 use tokio::sync::watch;
 
-use crate::error::{ErrorCode, ErrorOperation, ErrorReport, recover_lock};
+use crate::error::{DomainError, ErrorCode, ErrorOperation, ErrorReport, recover_lock};
 use crate::nm::Nm;
 
 /// How long an operation that is over can still be asked about, and how many of them.
@@ -186,7 +187,7 @@ impl Operations {
             Told::Connect(told) => Some(Box::new(told.borrow().clone())),
             _ => None,
         };
-        let revision = last.as_ref().map_or(1, |last| last.revision);
+        let revision = last.as_ref().map_or(Revision::FIRST, |last| last.revision);
         if entry.told.is_over() {
             return last.map_or(RequestStatus::Unknown, |outcome| RequestStatus::Finished {
                 revision,
@@ -405,6 +406,10 @@ impl Operation<ConnectProgress> {
     /// that was just found out is none: its link is about to be disconnected, and it may not
     /// open a sign-in page. A failure is none either: what was being ended found nothing more.
     /// The same holds when NetworkManager is another one by now.
+    ///
+    /// The last revision is for an end. A connect that would need it for anything else has
+    /// failed, and is ended: it is never counted from the beginning again, and it never
+    /// succeeds without having told so.
     pub(crate) fn step(&self, step: ConnectStep) -> Option<ConnectProgress> {
         let over = step.is_over();
         // Asks the bus, so not while the table is locked: a cancellation must not wait for it.
@@ -424,16 +429,34 @@ impl Operation<ConnectProgress> {
         };
         let mut told = None;
         self.tell.send_if_modified(|now| {
-            if now.step.is_over() {
+            let Some(revision) = now.revision.next().filter(|_| !now.step.is_over()) else {
                 return false;
-            }
-            now.revision += 1;
-            now.step = step;
+            };
+            now.revision = revision;
+            now.step = if revision == Revision::MAX && !over {
+                self.cancellation.store(true, Ordering::Release);
+                told_too_much()
+            } else {
+                step
+            };
             told = Some(now.clone());
             true
         });
         told
     }
+}
+
+fn told_too_much() -> ConnectStep {
+    let message = "the connect told more than can be counted";
+    let error = DomainError::internal(ErrorOperation::Connect, message);
+    let report = ErrorReport::from_error(&error.into(), ErrorOperation::Connect);
+    ConnectStep::Failed(Box::new(ConnectFailed {
+        reason: None,
+        failure: report.failure(),
+        attempt: Attempt::NotTried {
+            recovery_prompt: None,
+        },
+    }))
 }
 
 impl<S> Drop for Operation<S> {

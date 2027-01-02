@@ -5,10 +5,10 @@ prompt-lifecycle or other-stream approval.
 
 ## Producer contract
 
-The method `wifi.status` and the stream `wifi.status` tell the same type,
-`Observed { at: Publication, what: StatusReading }`. `at` has the epoch, the revision
-and perhaps the `previous_epoch`; `what` is `Available` with the `WifiStatus`, or
-`Unavailable`. An unavailable observation is not
+Daemon `wifi.status` reads and the replacements of the stream `wifi.status` contain the
+same type, `Observed { at: Publication, what: StatusReading }`. `Publication` is
+`{ epoch, revision, previous_epoch? }`. `StatusReading` is `Available` with the existing
+`WifiStatus`, or `Unavailable`. An unavailable observation is not
 an inactive link, powered radio, successful connect, or terminal operation result.
 Before any accepted observation the frontend has a null/loading value.
 
@@ -39,9 +39,11 @@ behavior and are not certified by this status clock.
 
 ## Consumer and convergence
 
-The consumer keeps the `at` of the state it has, and compares before
-observable UI publication. Duplicate/older/unrelated
-epoch observations cannot replace accepted state. It is set before
+The consumer keeps the `Publication` of the state that it accepted, and compares it before
+observable UI publication. An observation with missing/malformed availability, clock, radio
+flags or required parts consumes no revision: it cannot be read as an `Observed`, so it is
+no message and no consumer gets it. Duplicate/older/unrelated
+epoch observations cannot replace accepted state. The `Publication` is kept before
 the state is shown, so reentrant newer delivery cannot be rolled back by the
 outer publication. Unavailable and transport retirement clear the shown status;
 no powered-radio or power-toggle target is inferred from absence. Unavailable
@@ -52,9 +54,10 @@ resume a queued scan intention; a new scan requires the existing explicit intent
 Quiet final loss is repaired by an explicit read, ordinary Refresh, view warmup,
 transport-ready baseline or status gap recovery. There is no periodic background
 liveness promise: a permanently quiet bar can retain its last valid observation
-until one of those triggers. Only one such read may be outstanding;
-failed reads need a later trigger, not a retry/effect loop. An answer or a state of a
-connection that has ended never reaches the domain consumer.
+until one of those triggers. Only one such recovery read may be outstanding;
+failed reads need a later trigger, not a retry/effect loop. An answer or a state carries
+the number of its call or watch on its own connection, so those of retired requests,
+watches and connections never reach the domain consumer.
 
 Radio mutation receipts retain their acknowledgement/message but no longer
 synthesize observed state. They request a separate authoritative status read.
@@ -68,9 +71,11 @@ remain with their existing owners.
 
 `src/daemon_status/observation.rs` covers unchanged/unavailable observations,
 invalidation during a held read, concurrent captures and rollover lineage.
-`src/daemon/session_tests/reads.rs` asks the whole daemon over a real private socket, with
-a made-up NetworkManager on a private bus: what the method and the stream tell is the same,
-and a read finds a change that no signal told. No hardware or host activation is used.
+`src/daemon/session_tests/reads.rs` uses a real private socket and D-Bus and scripted NM
+state to compare read/watch identities and recover a quiet source change without
+activation/settings/probe effects. No hardware or host activation is used.
+`a_state_without_a_clock_is_no_message` in `api/nm/tests/meaning.rs` covers the revisions
+and epochs that there are not.
 
 Still open: atomic `network.connectivity`/`network.inventory` reads and watches,
 private prompts, statistics discontinuities, non-connect terminal outcomes,

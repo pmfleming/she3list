@@ -1,8 +1,8 @@
 # Owned Wi-Fi connection outcome recovery
 
 The states of `wifi.connect` and the answers of `operation.status` to their owner share
-a `revision` of the daemon. It is a positive number within one accepted request and
-connection, not a producer epoch, collection watermark, sample sequence or
+a producer-native `revision`. It is a positive integer within one accepted request and
+transport owner, not a producer epoch, collection watermark, sample sequence or
 cross-stream ordering clock. A new connection/owner must forget the old cursor.
 
 - Registration starts at revision 1, with the step `Accepted`.
@@ -20,16 +20,22 @@ cross-stream ordering clock. A new connection/owner must forget the old cursor.
   belongs to the worker until acknowledgement/unwind.
 - Outcomes are owner-filtered, limited to 256 terminal records retained for five
   minutes, not durable. Foreign IDs, expired/evicted records and retired owners
-  return `Unknown` without private state or revision. Even if teardown still
+  return `Unknown`, which has no private state or revision. Even if teardown still
   holds admission, retention loss cannot resurrect running or authorize a fresh
   cancellation against an already completed link.
 - Terminal data is not retained indefinitely to support progress publication:
   progress/duplicate terminal publication after evidence expiry is suppressed.
 
-The frontend ignores duplicate/older observations. Both ends are one build, so there is
-no status without a revision and none of another shape. Accepted work that was not
-confirmed stays unconfirmed and is not replayed. The request and its connection
-supply identity; revisions alone never establish identity.
+The frontend accepts only positive revisions up to `2^53-1`: the type `Revision` has no
+others, and a message with another number, or without one, cannot be read and is none. In
+the same way there is no status or state of another shape, and none for another request or
+stream than the one that was asked for. Duplicate/older observations are ignored. Accepted
+work that was not confirmed stays unconfirmed and is not replayed. The request and its
+connection supply identity across a reconnect: an operation belongs to the connection that
+began it and is cancelled when that ends, and a new connection that asks for an old request
+gets `Unknown`, for the status and for the stream. Revisions alone never establish identity.
+Revision exhaustion is not converted into success: the last revision is for a terminal
+state, and a connect that would need it for progress is cancelled and has `Failed`.
 
 One status read may be outstanding per active connection operation. The existing
 15-second poll and 10-second reply deadline remain. Completed read failures allow

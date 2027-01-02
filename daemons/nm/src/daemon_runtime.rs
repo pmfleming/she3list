@@ -580,6 +580,7 @@ mod tests {
     use std::sync::{Arc, mpsc};
     use std::time::Duration;
 
+    use nm_api::clock::Revision;
     use nm_api::events::{ConnectProgress, ConnectStep, HotspotProgress};
     use nm_api::replies::RequestStatus;
 
@@ -701,8 +702,10 @@ mod tests {
                 wait_until(|| {
                     matches!(
                         status(&id, "owner"),
-                        RequestStatus::Running { revision: 2, last: Some(last), .. }
-                            if last.revision == 2 && last.step == connect_verifying()
+                        RequestStatus::Running { revision, last: Some(last), .. }
+                            if revision.get() == 2
+                                && last.revision == revision
+                                && last.step == connect_verifying()
                     )
                 });
                 assert_eq!(status(&id, "other"), RequestStatus::Unknown);
@@ -728,7 +731,7 @@ mod tests {
                 let RequestStatus::Finished { revision, outcome } = status(&id, "owner") else {
                     unreachable!("it was seen just now")
                 };
-                assert_eq!((revision, outcome.revision), (3, 3));
+                assert_eq!((revision.get(), outcome.revision), (3, revision));
                 assert_eq!(outcome.step, ConnectStep::Cancelled { timed_out: true });
 
                 // The end can come before the work has let go of everything. A deadline or a
@@ -785,13 +788,13 @@ mod tests {
                 let status = |runtime: &DaemonRuntime| runtime.operations().status(&id, "owner");
                 assert!(matches!(
                     status(&runtime),
-                    RequestStatus::Running { revision: 1, last: Some(last), .. }
-                        if last.step == ConnectStep::Accepted
+                    RequestStatus::Running { revision, last: Some(last), .. }
+                        if revision == Revision::FIRST && last.step == ConnectStep::Accepted
                 ));
                 std::thread::scope(|scope| {
                     for _ in 0..4 {
                         scope.spawn(|| {
-                            let (mut before, mut finished) = (0, false);
+                            let (mut before, mut finished) = (Revision::FIRST, false);
                             for _ in 0..300 {
                                 let (revision, over) = match status(&runtime) {
                                     RequestStatus::Running { revision, last, .. } => {
@@ -814,13 +817,13 @@ mod tests {
                         assert!(operation.step(connect_verifying()).is_some());
                     }
                     let end = operation.step(connect_failed()).unwrap();
-                    assert_eq!(end.revision, 102);
+                    assert_eq!(end.revision.get(), 102);
                 });
                 let end = status(&runtime);
                 assert!(matches!(
                     &end,
-                    RequestStatus::Finished { revision: 102, outcome }
-                        if outcome.step == connect_failed()
+                    RequestStatus::Finished { revision, outcome }
+                        if revision.get() == 102 && outcome.step == connect_failed()
                 ));
                 assert_eq!(operation.step(connect_succeeded()), None);
                 assert_eq!(operation.step(connect_verifying()), None);
@@ -849,6 +852,39 @@ mod tests {
                 assert_eq!(after, RequestStatus::Unknown);
                 assert!(fake.state.lock().unwrap().activations.is_empty());
                 tokio::runtime::Handle::current().block_on(runtime.shutdown());
+                Ok(())
+            },
+        )
+    }
+
+    /// Nobody tells so much. If it came to that, a success that could not be told were none.
+    #[test]
+    fn a_connect_without_revisions_for_more_has_failed() -> anyhow::Result<()> {
+        crate::test_support::workflows::isolated(
+            concat!(
+                module_path!(),
+                "::a_connect_without_revisions_for_more_has_failed"
+            ),
+            || {
+                let fake = FakeNm::new([], false)?;
+                let last_but_one = || ConnectProgress {
+                    revision: Revision::new(Revision::MAX.get() - 1).unwrap(),
+                    ..connect_begun()
+                };
+                let (operation, told) = fake.operation(last_but_one())?;
+                let end = operation.step(connect_verifying()).unwrap();
+                assert_eq!(end.revision, Revision::MAX);
+                assert!(matches!(end.step, ConnectStep::Failed(_)), "{end:?}");
+                // What it does is given up as well.
+                assert!(operation.cancellation().load(Ordering::Acquire));
+                assert_eq!(operation.step(connect_succeeded()), None);
+                assert_eq!(*told.borrow(), end);
+
+                // For its end there is always one.
+                let (operation, _told) = fake.operation(last_but_one())?;
+                let end = operation.step(connect_succeeded()).unwrap();
+                assert_eq!(end.revision, Revision::MAX);
+                assert_eq!(end.step, connect_succeeded());
                 Ok(())
             },
         )

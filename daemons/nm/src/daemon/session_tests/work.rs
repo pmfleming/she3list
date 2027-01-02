@@ -85,7 +85,7 @@ fn a_connect_is_told_to_its_end_and_only_to_who_began_it() -> Result<()> {
             let (mut peer, mut other) = (session.peer().await?, session.peer().await?);
             let (id, mut steps) = begin(&mut peer, &to_open_network()).await?;
             let first = steps.state().await?;
-            ensure!(first.revision >= 1 && !first.step.is_over(), "{first:?}");
+            ensure!(!first.step.is_over(), "{first:?}");
             assert_eq!(first.target.ssid_bytes, b"Example");
             until("the prompt", || waits(session)).await?;
             let now = give::<OperationStatus>(&mut peer, &which(&id)).await?;

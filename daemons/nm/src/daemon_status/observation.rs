@@ -5,41 +5,30 @@
 use std::sync::Mutex;
 
 use anyhow::Result;
+use nm_api::clock::Revision;
 use nm_api::replies::{Observed, Publication, StatusReading};
 
 use crate::error::{DomainError, ErrorOperation, recover_lock};
 use crate::model::WifiStatus;
 
-const MAX_REVISION: u64 = (1_u64 << 53) - 1;
 const MAX_READ_ATTEMPTS: u32 = 2;
 
+#[derive(Default)]
 pub(crate) struct StatusObservations {
     capture: Mutex<()>,
     state: Mutex<State>,
 }
 
+#[derive(Default)]
 struct State {
     generation: u64,
-    epoch: String,
-    previous_epoch: Option<String>,
-    revision: u64,
-    /// The latest answer: nothing yet, or no status, or this one.
-    value: Option<Option<Box<WifiStatus>>>,
+    latest: Option<Latest>,
 }
 
-impl Default for StatusObservations {
-    fn default() -> Self {
-        Self {
-            capture: Mutex::new(()),
-            state: Mutex::new(State {
-                generation: 0,
-                epoch: uuid::Uuid::new_v4().to_string(),
-                previous_epoch: None,
-                revision: 0,
-                value: None,
-            }),
-        }
-    }
+/// The latest answer: no status, or this one.
+struct Latest {
+    at: Publication,
+    value: Option<Box<WifiStatus>>,
 }
 
 impl StatusObservations {
@@ -59,9 +48,9 @@ impl StatusObservations {
     /// Whether the latest published status shows this access point.
     pub(crate) fn shows_access_point(&self, path: &str) -> bool {
         recover_lock(&self.state, "status observation")
-            .value
+            .latest
             .as_ref()
-            .and_then(|status| status.as_ref()?.access_point.as_ref())
+            .and_then(|latest| latest.value.as_ref()?.access_point.as_ref())
             .is_some_and(|shown| shown.path == path)
     }
 
@@ -99,30 +88,41 @@ impl State {
     /// Stamp `value` with its publication identity, advancing the revision
     /// (and rolling the epoch at its limit) only when it changed.
     fn publish(&mut self, value: Option<Box<WifiStatus>>) -> Observed {
-        if self.value.as_ref() != Some(&value) {
-            if self.revision == MAX_REVISION {
-                self.previous_epoch = Some(std::mem::replace(
-                    &mut self.epoch,
-                    uuid::Uuid::new_v4().to_string(),
-                ));
-                self.revision = 0;
+        let at = match &self.latest {
+            Some(latest) if latest.value == value => latest.at.clone(),
+            latest => {
+                let at = after(latest.as_ref().map(|latest| &latest.at));
+                self.latest = Some(Latest {
+                    at: at.clone(),
+                    value: value.clone(),
+                });
+                at
             }
-            self.revision += 1;
-            self.value = Some(value.clone());
-        }
-        let at = Publication {
-            epoch: self.epoch.clone(),
-            revision: self.revision,
-            previous_epoch: self.previous_epoch.clone(),
         };
         let what = value.map_or(StatusReading::Unavailable, StatusReading::Available);
         Observed { at, what }
     }
 }
 
+/// The name of a state that is another one than that of `before`.
+fn after(before: Option<&Publication>) -> Publication {
+    let next = before.and_then(|before| Some((before, before.revision.next()?)));
+    match next {
+        Some((before, revision)) => Publication {
+            revision,
+            ..before.clone()
+        },
+        None => Publication {
+            epoch: super::new_epoch(),
+            revision: Revision::FIRST,
+            previous_epoch: before.map(|before| before.epoch.clone()),
+        },
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{MAX_REVISION, Observed, Result, StatusObservations, WifiStatus};
+    use super::{Observed, Result, Revision, StatusObservations, WifiStatus};
     use crate::test_support::messages::{wifi_status, wifi_status_at};
 
     /// Whether Wi-Fi is active; `None` when that cannot be observed.
@@ -139,9 +139,9 @@ mod tests {
             .observe(|| anyhow::bail!("synthetic unavailable"))
             .unwrap();
         assert_eq!(active(&unavailable), None);
-        assert_eq!(unavailable.at.revision, 2);
+        assert_eq!(unavailable.at.revision.get(), 2);
         let restored = observations.observe(|| Ok(wifi_status(true))).unwrap();
-        assert_eq!(restored.at.revision, 3);
+        assert_eq!(restored.at.revision.get(), 3);
         assert_eq!(a.at.epoch, restored.at.epoch);
     }
 
@@ -177,7 +177,7 @@ mod tests {
             .unwrap();
         assert_eq!(reads, 2);
         assert_eq!(active(&value), Some(false));
-        assert_eq!(value.at.revision, 1);
+        assert_eq!(value.at.revision, Revision::FIRST);
     }
 
     #[test]
@@ -234,7 +234,7 @@ mod tests {
         assert_eq!(active(&stale), Some(false));
         let current = current.join().unwrap().unwrap();
         assert_eq!(active(&current), Some(false));
-        assert_eq!(current.at.revision, 1);
+        assert_eq!(current.at.revision, Revision::FIRST);
         assert_eq!(stale.at, current.at);
     }
 
@@ -263,7 +263,7 @@ mod tests {
                 runtime.network_manager_owner_changed(None);
                 let unavailable = runtime.call_status()?;
                 assert_eq!(active(&unavailable), None);
-                assert_eq!(unavailable.at.revision, 2);
+                assert_eq!(unavailable.at.revision.get(), 2);
                 // Keep the old unique endpoint alive: availability must follow the
                 // authoritative name owner, not whichever retired peer still replies.
                 let replacement = FakeNm::on_bus(&bus, [])?;
@@ -278,7 +278,7 @@ mod tests {
                 assert!(retired_scope.ensure_current_owner().is_err());
                 let restored = runtime.call_status()?;
                 assert_eq!(active(&restored), Some(true));
-                assert_eq!(restored.at.revision, 3);
+                assert_eq!(restored.at.revision.get(), 3);
                 assert_eq!(restored.at.epoch, initial.at.epoch);
                 assert!(first.state.lock().unwrap().activations.is_empty());
                 assert!(replacement.state.lock().unwrap().activations.is_empty());
@@ -294,13 +294,14 @@ mod tests {
         observations.observe(|| Ok(wifi_status(false))).unwrap();
         let old_epoch = {
             let mut state = observations.state.lock().unwrap();
-            state.revision = MAX_REVISION;
-            state.epoch.clone()
+            let at = &mut state.latest.as_mut().unwrap().at;
+            at.revision = Revision::MAX;
+            at.epoch.clone()
         };
         let rolled = observations.observe(|| Ok(wifi_status(true))).unwrap();
         let next = observations.observe(|| Ok(wifi_status(false))).unwrap();
-        assert_eq!(rolled.at.revision, 1);
-        assert_eq!(next.at.revision, 2);
+        assert_eq!(rolled.at.revision, Revision::FIRST);
+        assert_eq!(next.at.revision.get(), 2);
         assert_eq!(next.at.previous_epoch.as_ref(), Some(&old_epoch));
         assert_ne!(next.at.epoch, old_epoch);
         assert_eq!(next.at.epoch, rolled.at.epoch);

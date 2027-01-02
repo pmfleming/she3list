@@ -10,7 +10,7 @@
 //! | A method, a stream | the unit structs of [`wifi`], [`network`] and [`operations`] |
 //! | Parameters | [`params`] |
 //! | Results | [`replies`], with [`model`] |
-//! | States | [`events`] |
+//! | States | [`events`], and which of two is newer: [`clock`] |
 //! | What a method refuses, and why an operation failed | [`refusals`] |
 //! | Everything around these | [`shelllist_daemon_core::socket`], the same for all daemons |
 //!
@@ -128,6 +128,7 @@ use shelllist_daemon_core::{
     ExecutionMode, MethodPolicy, Sensitivity, api::Daemon, socket::Opening,
 };
 
+pub mod clock;
 pub mod events;
 pub mod examples;
 pub mod model;
