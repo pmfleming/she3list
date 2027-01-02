@@ -1978,73 +1978,101 @@ async fn whoever_tries_again_hears_that_the_log_is_missing() {
     }
 }
 
-/// Somebody has made a directory where the engine keeps a file, with something in it. That
+/// Somebody has made a directory where the engine keeps a file, with something in it, or a
+/// link to one. That
 /// says nothing about the database, so nobody is asked about it and nothing is replaced, also
 /// if the database is missing or an answer is open. The store removes no directory that it has
 /// not made, and goes on when this one is gone.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_directory_in_the_way_is_left_alone() {
-    for (copies, side) in [Copies::Snapshots]
-        .into_iter()
-        .chain(NO_SNAPSHOTS)
-        .flat_map(|copies| ["-wal", "-shm", "-tshm"].map(|side| (copies, side)))
-    {
-        for wrong in ["nothing", "missing", "asked"] {
-            let case = format!("{copies:?} {side}, {wrong}");
-            let root = tempfile::tempdir().unwrap();
-            with_secret(root.path(), copies).await;
-            let main = main_file(root.path());
-            let place = PathBuf::from(format!("{}{side}", main.display()));
-            let in_the_way = || {
-                let _ = std::fs::remove_file(&place);
-                std::fs::create_dir(&place).unwrap();
-                std::fs::write(place.join("letter"), "a letter").unwrap();
-            };
-            let faults = Faults::default();
-            let mut settings = config(root.path()).with_faults(&faults);
-            let away = root.path().join("away");
-            let store;
-            match wrong {
-                "asked" => {
-                    settings.retry = Duration::from_secs(1);
-                    faults.always(Fault::CheckPanics);
-                    store = Store::start(settings, alpha(copies));
-                    let found = broken(&store, "alpha").await;
-                    in_the_way();
-                    faults.clear();
-                    let request = answers(copies)[0];
-                    let answered = answer(&store, "alpha", found.found_ms, request).await;
-                    assert!(answered.is_err(), "{case}");
-                }
-                _ => {
-                    if wrong == "missing" {
-                        std::fs::rename(&main, &away).unwrap();
-                    }
-                    in_the_way();
-                    store = Store::start(settings, alpha(copies));
-                }
-            }
-            let namespace = store.namespace("alpha");
-            let why = || namespace.ready().err().map(|error| error.why);
-            until(&format!("{case}: it is not available"), || {
-                why() == Some(store::Why::Waiting(store::Waiting::Unavailable))
+    side_by_side(
+        [Copies::Snapshots]
+            .into_iter()
+            .chain(NO_SNAPSHOTS)
+            .flat_map(|copies| {
+                let directories = ["-wal", "-shm", "-tshm"].map(|side| (copies, side, false));
+                directories.into_iter().chain([(copies, "-shm", true)])
             })
-            .await;
-            tokio::time::sleep(Duration::from_millis(200)).await;
-            let error = namespace.ready().err().unwrap();
-            assert!(error.detail.contains(side), "{case}: {error}");
-            assert_eq!(namespace.broken(), None, "{case}");
-            assert_eq!(store.health().last_recovery, None, "{case}");
-            let letter = std::fs::read_to_string(place.join("letter"));
-            assert_eq!(letter.unwrap(), "a letter", "{case}");
+            .map(|(copies, side, link)| {
+                one_a_directory_in_the_way_is_left_alone(copies, side, link)
+            }),
+    )
+    .await;
+}
 
-            if wrong == "missing" {
-                std::fs::rename(&away, &main).unwrap();
-            }
-            std::fs::remove_dir_all(&place).unwrap();
-            let handle = ready(&store, "alpha").await;
-            assert_eq!(bodies(&handle, "alpha").await.len(), 300, "{case}");
+async fn one_a_directory_in_the_way_is_left_alone(copies: Copies, side: &'static str, link: bool) {
+    for wrong in ["nothing", "missing", "asked"] {
+        if link && wrong == "missing" {
+            // Nobody has to open it to know that the database is gone.
+            continue;
         }
+        let kind = if link { "a link" } else { "a directory" };
+        let case = format!("{copies:?} {side}, {kind}, {wrong}");
+        let root = tempfile::tempdir().unwrap();
+        with_secret(root.path(), copies).await;
+        let main = main_file(root.path());
+        let place = PathBuf::from(format!("{}{side}", main.display()));
+        let in_the_way = || {
+            let _ = std::fs::remove_file(&place);
+            let made = if link {
+                root.path().join("elsewhere")
+            } else {
+                place.clone()
+            };
+            std::fs::create_dir(&made).unwrap();
+            std::fs::write(made.join("letter"), "a letter").unwrap();
+            if link {
+                std::os::unix::fs::symlink(&made, &place).unwrap();
+            }
+        };
+        let faults = Faults::default();
+        let mut settings = config(root.path()).with_faults(&faults);
+        let away = root.path().join("away");
+        let store;
+        match wrong {
+            "asked" => {
+                settings.retry = Duration::from_secs(1);
+                faults.always(Fault::CheckPanics);
+                store = Store::start(settings, alpha(copies));
+                let found = broken(&store, "alpha").await;
+                in_the_way();
+                faults.clear();
+                let request = answers(copies)[0];
+                let answered = answer(&store, "alpha", found.found_ms, request).await;
+                assert!(answered.is_err(), "{case}");
+            }
+            _ => {
+                if wrong == "missing" {
+                    std::fs::rename(&main, &away).unwrap();
+                }
+                in_the_way();
+                store = Store::start(settings, alpha(copies));
+            }
+        }
+        let namespace = store.namespace("alpha");
+        let why = || namespace.ready().err().map(|error| error.why);
+        until(&format!("{case}: it is not available"), || {
+            why() == Some(store::Why::Waiting(store::Waiting::Unavailable))
+        })
+        .await;
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        let error = namespace.ready().err().unwrap();
+        assert!(error.detail.contains(side), "{case}: {error}");
+        assert_eq!(namespace.broken(), None, "{case}");
+        assert_eq!(store.health().last_recovery, None, "{case}");
+        let letter = std::fs::read_to_string(place.join("letter"));
+        assert_eq!(letter.unwrap(), "a letter", "{case}");
+
+        if wrong == "missing" {
+            std::fs::rename(&away, &main).unwrap();
+        }
+        if link {
+            std::fs::remove_file(&place).unwrap();
+        } else {
+            std::fs::remove_dir_all(&place).unwrap();
+        }
+        let handle = ready(&store, "alpha").await;
+        assert_eq!(bodies(&handle, "alpha").await.len(), 300, "{case}");
     }
 }
 

@@ -1303,6 +1303,32 @@ mod tests {
         }
     }
 
+    /// Only the directory of the large contents is the store's. Any other one stays, with what
+    /// is in it, and of a link only the link goes.
+    #[test]
+    fn only_its_own_directory_is_removed() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let main = root.path().join("a.db");
+        let elsewhere = root.path().join("elsewhere");
+        fs::create_dir(&elsewhere)?;
+        fs::write(elsewhere.join("letter"), "a letter")?;
+        for suffix in whole_set() {
+            let place = beside(&main, suffix);
+            fs::create_dir(&place)?;
+            fs::write(place.join("letter"), "a letter")?;
+            remove_member(&place)?;
+            let stays = suffix != CONTENTS;
+            assert_eq!(present(&place.join("letter"))?, stays, "{suffix}");
+            assert_eq!(present(&place)?, stays, "{suffix}");
+            let link = beside(&root.path().join("b.db"), suffix);
+            symlink(&elsewhere, &link)?;
+            remove_member(&link)?;
+            assert!(!present(&link)?, "{suffix}");
+        }
+        assert_eq!(fs::read_to_string(elsewhere.join("letter"))?, "a letter");
+        Ok(())
+    }
+
     /// The name of a finished move is not given to files that came later.
     #[test]
     fn a_later_log_does_not_join_an_earlier_set() -> io::Result<()> {
