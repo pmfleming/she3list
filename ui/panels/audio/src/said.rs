@@ -800,8 +800,11 @@ impl Voice<'_> {
         let muted = thing.told.muted == Some(true);
         if let (true, Some(hand)) = (held, &model.hand) {
             if let Some(typed) = hand.typed {
-                let clicks = hand.press.is_some() || hand.clicked && !model.is_pulled();
-                let sentence = match (model.is_leap(), model.is_pulled()) {
+                let clicks = match model.is_pulled() {
+                    true => hand.press.is_some() && !hand.clicked && !hand.keyed,
+                    false => hand.clicked,
+                };
+                let sentence = match (model.is_leap(), model.is_pulled() && !hand.keyed) {
                     (true, _) if clicks => "Much louder · Enter or click again sets {}%",
                     (true, true) => "Much louder · let go to set {}%",
                     (true, false) => "Much louder · Enter sets {}%",

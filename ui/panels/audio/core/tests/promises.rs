@@ -700,6 +700,64 @@ fn a_click_that_is_a_jump_waits() {
     assert_eq!(m.hand.unwrap().typed, Some(100));
 }
 
+/// `audio.level.click`, `audio.level.leap`, `audio.level.typed`: letting go sets only what the
+/// pointer has pulled. What a key has made of it meanwhile waits for Enter.
+#[test]
+fn letting_go_sets_nothing_that_a_key_has_made() {
+    let digit = LevelKey::Digit;
+    let held = |moves: &[u32]| {
+        let mut m = panel_of(with(room(), "Box", |it| it.level = Some(20)));
+        m.take(at(0));
+        m.grab(at(1), on(90));
+        for level in moves {
+            m.drag(at(2), on(*level));
+        }
+        m
+    };
+    let keys: [&[LevelKey]; 5] = [
+        &[up()],
+        &[down()],
+        &[LevelKey::Most],
+        &[digit(9), digit(9)],
+        &[digit(3)],
+    ];
+    // A click, one that trembles, a pull, and one that came back.
+    for moves in [&[][..], &[91], &[70], &[70, 90]] {
+        for keys in keys {
+            let mut m = held(moves);
+            for one in keys {
+                assert_eq!(key(&mut m, *one), Turn::nothing());
+            }
+            let waits = m.hand.unwrap().typed.expect("it waits");
+            assert_eq!(m.lets_go(at(3)), Turn::nothing());
+            assert_eq!(m.hand.unwrap().typed, Some(waits));
+            assert!(!m.is_pulled() && !m.hand.unwrap().clicked);
+            assert_eq!(level_of(&keep(&mut m)), waits);
+            // The pointer that moves on has it again: a pull sets it, and a click still waits.
+            let mut m = held(moves);
+            keys.iter().for_each(|one| drop(key(&mut m, *one)));
+            m.drag(at(3), on(80));
+            assert_eq!(level_of(&m.lets_go(at(4))), 80);
+            let mut m = held(&[]);
+            keys.iter().for_each(|one| drop(key(&mut m, *one)));
+            m.drag(at(3), on(91));
+            assert_eq!(m.lets_go(at(4)), Turn::nothing());
+            assert!(m.is_leap() && m.hand.unwrap().clicked);
+        }
+    }
+    // What a key has made so quiet that it is no jump is heard at once, as ever.
+    let mut m = held(&[]);
+    assert_eq!(level_of(&key(&mut m, LevelKey::Least)), 0);
+    assert_eq!(m.lets_go(at(3)).asks, []);
+    // The hold ends without letting go: nothing is set, and it waits as it would then.
+    for (moves, clicked) in [(&[][..], true), (&[70], false)] {
+        let mut m = held(moves);
+        m.ends_hold();
+        assert!(m.is_leap() && !m.is_pulled() && m.hand.unwrap().clicked == clicked);
+        assert_eq!(level_of(&keep(&mut m)), if clicked { 90 } else { 70 });
+    }
+}
+
 /// `audio.level.leap`: a key that is held does not run away from a slow daemon.
 #[test]
 fn steps_wait_for_the_daemon() {

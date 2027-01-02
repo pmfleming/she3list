@@ -262,10 +262,10 @@ that everything on it stays in sight. The hand works on it in the same way.
 | Escape | Brings back what was there, the mute too. |
 | Tab, Shift Tab | Keeps it, as Enter does, and goes to the next field or the one before. Only Escape brings back what was there. |
 | Alt Q, Alt L | 5% down or up, without taking it into the hand. With Shift the same: the engine does not tell a panel that Shift is held with Alt. |
-| The pointer | Takes the level at the wave under it. It has to be near a wave. Near the bright one, the level does not jump. Pulled far away from the waves, the level is what it was; it goes on when the pointer comes back. What is much louder waits until it lets go, and after a click for a second one. |
+| The pointer | Takes the level at the wave under it. It has to be near a wave. Near the bright one, the level does not jump. Pulled far away from the waves, the level is what it was; it goes on when the pointer comes back. What is much louder waits until it lets go, and after a click for a second one. A key that is pressed meanwhile has the level until the pointer moves on. |
 
 A level is heard while it is moved: all that is quieter, and what is louder by up to 30%.
-**More than 30% louder in one move is not asked for until Enter is pressed or a pull ends.** The 30% are counted from the level that was asked for last, or told if nothing is
+**More than 30% louder in one move is not asked for until Enter or Tab is pressed or a pull ends.** The 30% are counted from the level that was asked for last, or told if nothing is
 on its way. If the daemon has answered and then tells something quieter, somebody else has
 set that, and they are counted from there. So a slow pull and the arrows are heard all the way, and End, a number that was
 typed and a press far away are not. Until then it looks like a typed level: the bright wave
@@ -280,11 +280,19 @@ muted has the level that it keeps, so the first sound after a mute is counted fr
 **A click is no pull.** The pointer that goes down on a wave far above the level and lets go there
 sets nothing yet: the level stays in the hand, and the line says "Much louder · Enter or click
 again sets 90%". Enter or Tab sets it, and so does a second click on the same wave; a click on another
-wave is a first one again. Escape, or a press on anything else, forgets it. It is a pull, and no
+wave is a first one again. Escape forgets it, and so does a press on another row or on another part
+of the picture. A button does what it says, and the click waits on. It is a pull, and no
 click, once the pointer has gone 3% or further from where it went down, or away from the waves.
 How long the button is down does not count. The line says so from the moment the button goes down, so
 Enter and Tab set the level then too, at once. What the pointer does after the key, moving or letting
 go, asks for nothing.
+
+**Letting go sets only what the pointer has pulled.** Any other key for the level that is pressed
+while the button is down makes of the level what it always does, and what waits then is the key's:
+the line says "Much louder · Enter sets 95%", and when the button goes up it goes on waiting for
+Enter or Tab, as it does when the button went up before the key. That is so after a click, after a
+pull and after a second click, for a jump, and for every level that was typed. If the pointer then
+moves, it has the level again: the line names the level under it, and says what letting go does.
 
 **Something else sets the level while the pointer holds it.** The hold ends. The wave goes to
 what is heard, and the line says "Laptop speaker set to 20% elsewhere · take hold again to
@@ -503,9 +511,9 @@ and that the 30% are counted from a quieter level that is told after the answer.
 | `audio.level.unknown` | A level that was not told, or cannot be true, is shown as not known, never as 0. | P |
 | `audio.level.range` | The panel never asks for less than 0% or more than 100%. | P |
 | `audio.level.step` | A step is 5%, and 1% with Shift. Louder never makes it quieter and quieter never louder, also above 100%. | P |
-| `audio.level.leap` | No request makes anything louder by more than 30% than the level that was asked last, or told, unless Enter or Tab was pressed, a pull ended, it was clicked twice, or what was there before is brought back. A level that the keys have set and somebody else has made so much quieter waits and is marked like any other jump. | P |
-| `audio.level.click` | A click on a level that would be a jump asks for nothing. It waits, and a second click on it, or Enter or Tab, sets it, also while the button is still down. After the key the rest of that gesture asks for nothing. | P |
-| `audio.level.typed` | A typed level is a number from 0 to 100, and is asked for only with Enter or Tab. If that cannot be done now, it is said that the level is not set. | P |
+| `audio.level.leap` | No request makes anything louder by more than 30% than the level that was asked last, or told, unless Enter or Tab was pressed, the pointer let go of a level that it had pulled there itself, it was clicked twice, or what was there before is brought back. A level that the keys have set and somebody else has made so much quieter waits and is marked like any other jump. | P |
+| `audio.level.click` | A click on a level that would be a jump asks for nothing. It waits, and a second click on it, or Enter or Tab, sets it, also while the button is still down. After the key the rest of that gesture asks for nothing. Any other key that changes the level while the button is down makes no pull of the click: letting go sets nothing, and what the key has made waits for Enter or Tab. | P |
+| `audio.level.typed` | A typed level is a number from 0 to 100, and is asked for only with Enter or Tab, also if the pointer holds the level and lets go. If that cannot be done now, it is said that the level is not set. | P |
 | `audio.level.hand` | What the daemon tells does not move a level that the keys have moved; at most it makes it one that waits. One that was only taken follows. | P |
 | `audio.level.hold` | A level that the pointer holds is let go when something else sets another one, and the line says so. Nothing is asked for then, until the pointer takes hold again. What the hold itself has asked for does not end it. | P |
 | `audio.level.muted` | When something else mutes an output or a program whose level is in the hand, and the hand has moved it or typed one, or the pointer holds it, the hand is empty and the line says so. Nothing that it did before lets it sound again. A mute that was asked for here ends nothing. | P |

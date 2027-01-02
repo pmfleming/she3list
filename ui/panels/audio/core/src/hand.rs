@@ -56,9 +56,10 @@ pub struct Hand {
     pub moved: bool,
     /// The pointer took hold so far beside the level. `None` while it does not hold.
     pub beside: Option<i64>,
-    /// The pointer went down on this level, which was another one, and has not pulled it yet:
-    /// it may be a click.
+    /// The pointer went down on this level and has not pulled it yet: it may be a click.
     pub press: Option<u32>,
+    /// What waits was made by a key and not by the pointer. Letting go does not set it.
+    pub keyed: bool,
     /// What waits comes from a click. A second one on it sets it.
     pub clicked: bool,
 }
@@ -482,6 +483,7 @@ impl Model {
             moved: false,
             beside: None,
             press: None,
+            keyed: false,
             clicked: false,
         });
         turn
@@ -740,9 +742,10 @@ impl Model {
             turn.say(Word::Why(Why::MutedJustNow));
             return;
         }
-        // What waits then is what the key has made of it.
+        // What waits then is what the key has made of it. A pointer that is down has still
+        // not pulled it.
         let hand = Hand {
-            press: None,
+            keyed: true,
             clicked: false,
             ..hand
         };
@@ -822,8 +825,11 @@ impl Model {
         if let (true, Some(typed)) = (clicked, hand.typed) {
             let gap = (touch.level as i64).saturating_sub(typed as i64);
             if gap < BESIDE && gap > BESIDE.saturating_neg() {
-                let beside = Some(gap);
-                self.hand = Some(Hand { beside, ..hand });
+                self.hand = Some(Hand {
+                    beside: Some(gap),
+                    press: Some(touch.level),
+                    ..hand
+                });
                 return turn;
             }
         }
@@ -834,7 +840,8 @@ impl Model {
         let keeps = gap == 0 || !ends && gap < BESIDE && gap > BESIDE.saturating_neg();
         self.hand = Some(Hand {
             beside: Some(if keeps { gap } else { 0 }),
-            press: if keeps { None } else { Some(touch.level) },
+            press: Some(touch.level),
+            keyed: false,
             clicked: false,
             typed: None,
             ..hand
@@ -866,37 +873,70 @@ impl Model {
             }
             _ => (hand.was, None),
         };
-        let hand = Hand { press, ..hand };
+        // A second click that is pulled is no click any more.
+        let hand = Hand {
+            press,
+            clicked: hand.clicked && press.is_some(),
+            ..hand
+        };
         self.hand = Some(hand);
         let held = hand.typed.unwrap_or(settable(hand.level));
-        if hand.typed.is_some() && settable(level) == settable(hand.level) {
-            // Back from where it waited: nothing was heard, and nothing changes.
-            let typed = None;
-            self.hand = Some(Hand { typed, ..hand });
-        } else if settable(level) != held {
+        // Back from where it waited: nothing was heard, and nothing changes.
+        let back = hand.typed.is_some() && settable(level) == settable(hand.level);
+        let moves = settable(level) != held && !back;
+        if moves {
             if let Some(why) = self.why_not(Wish::Level, hand.id) {
                 turn.say(Word::Why(why));
                 return turn;
             }
+        }
+        // The pointer has the level again, whatever a key has made of it.
+        self.hand = Some(Hand {
+            typed: if back { None } else { hand.typed },
+            keyed: false,
+            ..hand
+        });
+        if moves {
             self.move_to(level, &mut turn);
         }
         turn
     }
 
-    /// The pointer lets go. What it has pulled is kept. But a click that would be a jump waits
-    /// in the hand for a second one, or for Enter.
+    /// Letting go now would set nothing of what waits: a key has made it, or it comes from a
+    /// click that would be a jump.
+    fn outlives_the_hold(&self) -> bool {
+        match self.hand {
+            Some(hand) if hand.typed.is_some() => {
+                hand.keyed || hand.press.is_some() && !hand.clicked && self.is_leap()
+            }
+            _ => false,
+        }
+    }
+
+    /// The pointer does not hold the level any more, and nothing is set. What waits goes on
+    /// waiting: after a click for a second one or for Enter, else for Enter.
+    pub fn ends_hold(&mut self) {
+        let clicked = match self.hand {
+            Some(hand) => hand.clicked || !hand.keyed && self.outlives_the_hold(),
+            None => false,
+        };
+        if let Some(hand) = self.hand {
+            self.hand = Some(Hand {
+                beside: None,
+                press: None,
+                clicked,
+                ..hand
+            });
+        }
+    }
+
+    /// The pointer lets go. What it has pulled is kept. But what a key has made of it waits
+    /// for Enter, and a click that would be a jump for a second one, or for Enter.
     pub fn lets_go(&mut self, now: Now) -> Turn {
         let mut turn = self.pass(now);
-        if let Some(hand) = self.hand {
-            if hand.press.is_some() && self.is_leap() {
-                self.hand = Some(Hand {
-                    beside: None,
-                    press: None,
-                    clicked: true,
-                    ..hand
-                });
-                return turn;
-            }
+        if self.outlives_the_hold() {
+            self.ends_hold();
+            return turn;
         }
         self.let_go(&mut turn);
         turn

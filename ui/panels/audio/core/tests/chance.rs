@@ -285,6 +285,33 @@ fn found(hand: &Hand) -> u32 {
     if hand.moved { hand.level } else { hand.was }
 }
 
+/// What the pointer has done since it took hold, as it is seen from outside.
+#[derive(Debug, Clone, Copy)]
+struct Hold {
+    /// Where it went down.
+    down: u32,
+    /// It has gone 3% or further from there, or away from the waves.
+    pulled: bool,
+    /// It went down on what an earlier click has left waiting.
+    again: bool,
+    /// A key had the level since the pointer moved it last.
+    keyed: bool,
+}
+
+impl Hold {
+    /// Does letting go set what waits?
+    fn sets(self) -> bool {
+        (self.pulled || self.again) && !self.keyed
+    }
+}
+
+/// Did the level in the hand take this key?
+fn is_taken(turn: &Turn) -> bool {
+    let only = [Why::Ahead, Why::AtMost];
+    let refuses = |it: &Word| matches!(it, Word::Why(why) if !only.contains(why));
+    !turn.says.iter().any(refuses)
+}
+
 /// If something quieter is told after the answer, somebody else has set that.
 fn lowered(m: &Model, id: ThingId) -> Option<u32> {
     let wait = m.wait(id).filter(|it| it.said && it.told)?;
@@ -1010,6 +1037,8 @@ proptest! {
         let mut told = state(Vec::new(), "", "");
         let mut last: Option<Ask> = None;
         let mut meant: Vec<(ThingId, u32)> = Vec::new();
+        // The pointer on the waves, and the level that a click has left waiting.
+        let (mut hold, mut click) = (None::<Hold>, None::<u32>);
         let mut ms = 0;
         for (wait, event) in &events {
             ms += wait;
@@ -1114,16 +1143,47 @@ proptest! {
             if let (Event::Drag(_), None) = (event, then.hand) {
                 prop_assert_eq!(&turn, &passes, "it holds nothing");
             }
-            // audio.level.click
+            // audio.level.click, audio.level.typed: letting go sets what the pointer has pulled
+            // or clicked twice. What a key has made waits, and so does a first click far away.
             if let (Event::LetGo, Some(hand)) = (event, then.hand)
                 && then.is_pulled()
                 && now.ms >= then.guard
             {
-                let waits = hand.press.is_some() && then.is_leap();
+                let of = hold.expect("the pointer holds it");
+                let waits = hand.typed.is_some() && (of.keyed || !of.sets() && then.is_leap());
                 prop_assert_eq!(m.is_held(hand.id), waits);
-                prop_assert!(!waits || turn.asks.is_empty(), "a click is no pull");
+                prop_assert!(!waits || turn.asks == passes.asks, "nothing has confirmed it");
                 prop_assert!(!m.is_pulled());
+                click = hand.typed.filter(|_| waits && !of.keyed);
             }
+            let steps = matches!(event, Event::Wish(n)
+                if matches!(WISHES[*n], Wish::Louder | Wish::Quieter));
+            match event {
+                Event::Grab(Some(touch)) => {
+                    let again = click.is_some_and(|it| touch.level.abs_diff(it) < BESIDE as u32);
+                    hold = Some(Hold { down: touch.level, pulled: false, again, keyed: false });
+                    click = None;
+                }
+                Event::Drag(touch) => {
+                    if let Some(of) = &mut hold {
+                        of.pulled |= touch.is_none_or(|it| {
+                            it.off > AWAY || it.level.abs_diff(of.down) >= BESIDE as u32
+                        });
+                        of.keyed &= !is_taken(&turn);
+                    }
+                }
+                Event::Key(_) if is_taken(&turn) => {
+                    click = None;
+                    hold = hold.map(|it| Hold { keyed: true, ..it });
+                }
+                Event::Wish(_) if steps && is_taken(&turn) => {
+                    click = None;
+                    hold = hold.map(|it| Hold { keyed: true, ..it });
+                }
+                _ => {}
+            }
+            hold = hold.filter(|_| m.is_pulled());
+            click = click.filter(|_| m.hand.is_some());
             // audio.level.step. From what was typed a step goes from that.
             let typed = then.hand.is_some_and(|it| it.typed.is_some());
             let louder = match event {

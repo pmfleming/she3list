@@ -19,8 +19,8 @@ use frame::PanelView;
 use frame::looks::ListLook;
 use frame::unsaid::{nothing_unsaid, watch};
 use gpui::{
-    AnyWindowHandle, Bounds, Entity, Keystroke, Modifiers, MouseButton, Pixels, TestAppContext,
-    VisualTestContext, point, px, size,
+    AnyWindowHandle, Bounds, Entity, Keystroke, Modifiers, MouseButton, Pixels, Point,
+    TestAppContext, VisualTestContext, point, px, size,
 };
 use kit::Sign;
 use kit::fan::Waves;
@@ -83,6 +83,29 @@ struct Loud {
     hand: Option<(String, u32)>,
     /// What the hand has let go. It may be asked for only later.
     meant: HashMap<String, u32>,
+    /// The pointer that is down on the waves.
+    grip: Option<Grip>,
+}
+
+/// What the pointer has done since it went down on the waves, as a person sees it and not as
+/// the record does.
+#[derive(Clone, Copy)]
+struct Grip {
+    /// The wave it went down on.
+    down: u32,
+    /// It has gone away from there. Near the border of 3% this is so already.
+    pulled: bool,
+    /// It went down on what an earlier click has left waiting.
+    again: bool,
+    /// A key was pressed since it moved last.
+    keyed: bool,
+}
+
+impl Grip {
+    /// Does letting go set what waits?
+    fn sets(self) -> bool {
+        (self.pulled || self.again) && !self.keyed
+    }
 }
 
 struct Desk {
@@ -162,6 +185,9 @@ impl Desk {
             let mut stroke = Keystroke::parse(key.to_owned().leak()).unwrap();
             if stroke.modifiers == Modifiers::default() && stroke.key.len() == 1 {
                 stroke.key_char = Some(stroke.key.clone());
+            }
+            if let Some(grip) = &mut self.loud.grip {
+                grip.keyed = true;
             }
             self.cx().update(|window, cx| {
                 window.dispatch_keystroke(stroke, cx);
@@ -262,9 +288,12 @@ impl Desk {
         let half = ((from.0 + to.0) / 2., (from.1 + to.1) / 2.);
         let (left, none) = (MouseButton::Left, Modifiers::default());
         self.cx().simulate_mouse_move(at(from), None, none);
+        self.goes_down(field, at(from));
         self.cx().simulate_mouse_down(at(from), left, none);
         if from != to {
+            self.goes_on(at(half));
             self.cx().simulate_mouse_move(at(half), left, none);
+            self.goes_on(at(to));
             self.cx().simulate_mouse_move(at(to), left, none);
         }
         self.app.run_until_parked();
@@ -273,6 +302,42 @@ impl Desk {
             self.lets_go(field, to);
         }
         self
+    }
+
+    /// The wave under this place, and how far it is from there.
+    fn under(&mut self, at: Point<Pixels>) -> Option<(u32, f32)> {
+        let track = self.bounds(&format!("track-{}", LEVEL.0))?;
+        let (_, width) = self.look(|it| it.panel().about()).level();
+        let whole = |it: Pixels| f32::from(it).round();
+        let grip = kit::seam::Grip {
+            x: whole(at.x - track.origin.x) as i32,
+            width: whole(track.size.width) as u32,
+            y: whole(at.y - track.origin.y) as i32,
+            beyond: 0,
+            picture: true,
+        };
+        Some(kit::fan::under(width, grip))
+    }
+
+    fn goes_down(&mut self, field: FieldId, at: Point<Pixels>) {
+        // The line may say something else by now.
+        let waits = self.look(|it| it.panel().model.hand.filter(|it| it.clicked));
+        let waits = waits.and_then(|it| it.typed);
+        let under = self.under(at).filter(|_| field == LEVEL);
+        self.loud.grip = under.map(|(down, _)| Grip {
+            down,
+            pulled: false,
+            again: waits.is_some_and(|it| it.abs_diff(down) <= 3),
+            keyed: false,
+        });
+    }
+
+    fn goes_on(&mut self, at: Point<Pixels>) {
+        let under = self.under(at);
+        if let (Some(grip), Some((level, off))) = (&mut self.loud.grip, under) {
+            grip.pulled |= level.abs_diff(grip.down) >= 2 || off > 26.;
+            grip.keyed = false;
+        }
     }
 
     fn lets_go(&mut self, field: FieldId, (x, y): (f32, f32)) -> &mut Self {
@@ -288,6 +353,7 @@ impl Desk {
     /// The hand that holds something goes on to a place of the window.
     fn drags(&mut self, (x, y): (f32, f32)) -> &mut Self {
         let (left, none) = (MouseButton::Left, Modifiers::default());
+        self.goes_on(point(px(x), px(y)));
         self.cx()
             .simulate_mouse_move(point(px(x), px(y)), left, none);
         self.app.run_until_parked();
@@ -401,10 +467,16 @@ impl Desk {
     }
 
     /// `audio.level.leap`: nothing is asked to be more than 30% louder than it was asked
-    /// to be last, or told, unless the hand has let go of it or brings it back.
+    /// to be last, or told, unless Enter, Tab, a second click or the end of a pull has set it,
+    /// or it is what was there before.
     fn check_levels(&mut self, step: &str) {
         let asked: Vec<_> = self.levels.borrow_mut().drain(..).collect();
         let mut loud = std::mem::take(&mut self.loud);
+        let sets = match step {
+            "enter" | "tab" | "shift-tab" => true,
+            "letting go" | "dropping" => loud.grip.take().is_some_and(Grip::sets),
+            _ => false,
+        };
         let (last, hand, waits) = self.look(|it| {
             let model = &it.panel().model;
             let key = |id| model.thing(id).map(|it| string(&it.told.key));
@@ -427,12 +499,16 @@ impl Desk {
             )
         });
         let brings_back = loud.hand.take();
-        if let Some((key, _)) = &brings_back
+        if let Some((key, was)) = &brings_back
             && hand.as_ref().is_none_or(|it| it.0 != *key)
         {
-            loud.meant.remove(key);
-            loud.meant
-                .extend(waits.get_key_value(key).map(|(a, b)| (a.clone(), *b)));
+            let before = loud.meant.remove(key);
+            let least = loud.last.get(key).map(|it| it + LEAP).max(before);
+            if let Some(level) = waits.get(key)
+                && (sets || level <= was || Some(*level) <= least)
+            {
+                loud.meant.insert(key.clone(), *level);
+            }
         }
         for ask in asked {
             let key = string(&ask.key);
@@ -1091,6 +1167,142 @@ fn a_key_sets_a_click_that_is_still_held() {
             (vec![], Some(level)),
             "{key}"
         );
+    }
+}
+
+/// A speaker, a microphone or a program at 20%, with the marker on its level.
+fn quiet(name: &str) -> Desk {
+    let mut desk = Desk::open();
+    let key = match name {
+        SPEAKER => "speaker",
+        MIC => "mic",
+        _ => "tidewater",
+    };
+    desk.change(|it| it.of(key).level = Some(20));
+    if name != SPEAKER {
+        desk.choose(name);
+    }
+    desk.keys("right").wait(600);
+    desk.asked();
+    desk
+}
+
+/// Where this wave is in the window.
+fn at(desk: &mut Desk, level: u32) -> (f32, f32) {
+    let picture = desk.bounds(&format!("track-{}", LEVEL.0)).unwrap().origin;
+    let (x, y) = desk.wave(level);
+    (f32::from(picture.x) + x, f32::from(picture.y) + y)
+}
+
+/// `audio.level.click`: a key that changes the level while the button is down makes no pull
+/// of the click. What the key has made waits for Enter when the button goes up, as it does
+/// if the button went up first.
+#[test]
+fn a_key_makes_no_pull_of_a_held_click() {
+    let cases: [(u32, &[u32], &str, u32); 8] = [
+        (90, &[], "right", 95),
+        (90, &[], "shift-right", 91),
+        (90, &[], "left", 85),
+        (90, &[], "end", 100),
+        (25, &[25], "9 9", 99),
+        (25, &[25], "end", 100),
+        // It took hold of the bright wave, and is no click at all.
+        (20, &[], "end", 100),
+        (20, &[], "9 0", 90),
+    ];
+    for name in [SPEAKER, MIC, "Tidewater"] {
+        for (at, first, keys, level) in cases {
+            let case = format!("{name}: {at}% and {keys}");
+            let mut desk = quiet(name);
+            let place = desk.wave(at);
+            desk.pull(LEVEL, place, place, false).wait(300);
+            assert_eq!(desk.levels(), first, "{case}");
+            let waits = format!("Much louder · Enter sets {level}%");
+            desk.keys(keys).wait(300);
+            assert_eq!(
+                (desk.asked(), desk.says()),
+                (vec![], waits.clone()),
+                "{case}"
+            );
+            desk.lets_go(LEVEL, place).wait(5000);
+            assert_eq!((desk.asked(), desk.says()), (vec![], waits), "{case}");
+            assert_eq!(desk.open_field(), Some(LEVEL), "{case}");
+            desk.keys("enter").wait(300);
+            assert_eq!(desk.levels(), [level], "{case}");
+        }
+    }
+}
+
+/// `audio.level.typed`, `audio.level.click`: the same after a pull, after a second click, and
+/// for a typed level that is no jump. The pointer that moves on has the level again.
+#[test]
+fn letting_go_sets_only_what_the_pointer_has_pulled() {
+    let waits = |desk: &mut Desk, says: &str| {
+        desk.wait(300);
+        assert_eq!((desk.asked(), desk.says()), (vec![], says.into()));
+    };
+    for (keys, level) in [("right", 75), ("end", 100), ("3", 3), ("9 9", 99)] {
+        let mut desk = quiet(SPEAKER);
+        let (from, to) = (desk.wave(90), desk.wave(70));
+        desk.pull(LEVEL, from, to, false);
+        waits(&mut desk, "Much louder · let go to set 70%");
+        desk.keys(keys);
+        let says = match level {
+            // No jump.
+            3 => "Enter sets 3%".into(),
+            _ => format!("Much louder · Enter sets {level}%"),
+        };
+        waits(&mut desk, &says);
+        desk.lets_go(LEVEL, to);
+        waits(&mut desk, &says);
+        desk.keys("enter").wait(300);
+        assert_eq!(desk.levels(), [level], "{keys}");
+
+        let mut desk = quiet(SPEAKER);
+        desk.pull(LEVEL, from, to, false).keys(keys);
+        let on = at(&mut desk, 80);
+        desk.drags(on);
+        waits(&mut desk, "Much louder · let go to set 80%");
+        desk.drops(on).wait(300);
+        assert_eq!(desk.levels(), [80], "{keys}");
+    }
+    // A second click sets what the first one was on, and not what a key has made of it.
+    let mut desk = quiet(SPEAKER);
+    let far = desk.wave(90);
+    desk.press(LEVEL, far).pull(LEVEL, far, far, false);
+    waits(&mut desk, "Much louder · let go to set 90%");
+    desk.keys("right");
+    waits(&mut desk, "Much louder · Enter sets 95%");
+    desk.lets_go(LEVEL, far);
+    waits(&mut desk, "Much louder · Enter sets 95%");
+    // A hand that trembles after the key is still no pull.
+    for first in [90, 20] {
+        let mut desk = quiet(SPEAKER);
+        let far = desk.wave(first);
+        desk.pull(LEVEL, far, far, false).keys("end");
+        let near = at(&mut desk, first + 1);
+        desk.drags(near).wait(300);
+        desk.drops(near).wait(300);
+        let asked = desk.levels();
+        assert!(asked.iter().all(|it| *it <= 50), "{first}: {asked:?}");
+    }
+}
+
+/// `audio.level.click`: the keyboard repeats a key that is held, and asks once.
+#[test]
+fn a_key_that_is_held_sets_a_held_click_once() {
+    for name in [SPEAKER, MIC, "Tidewater"] {
+        for key in ["enter", "tab", "shift-tab", "escape"] {
+            let mut desk = quiet(name);
+            let far = desk.wave(90);
+            let up = at(&mut desk, 90);
+            desk.pull(LEVEL, far, far, false).wait(300).keys(key);
+            let asked = desk.levels();
+            assert_eq!(asked, if key == "escape" { vec![] } else { vec![90] });
+            desk.keys(&[key; 3].join(" ")).wait(300);
+            desk.drops(up).wait(300);
+            assert_eq!(desk.asked(), [], "{name}: {key}");
+        }
     }
 }
 
