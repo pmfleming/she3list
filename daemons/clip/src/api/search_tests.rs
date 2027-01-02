@@ -248,7 +248,7 @@ async fn a_further_page_of_another_text_does_not_take_the_place_of_a_search() {
     };
     api.history_search(search("meadow", 0), MINE).await.unwrap();
     assert!(kept("meadow"));
-    let page = api.history_search(second("orchard"), MINE).await.unwrap();
+    let page = filled(&api, &second("orchard"), MINE).await.unwrap();
     assert_eq!(page.found, 3);
     assert!(kept("meadow"));
     // Of the same text it is the same search, also in a history that has changed.

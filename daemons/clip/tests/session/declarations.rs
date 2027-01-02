@@ -61,7 +61,13 @@ async fn every_declared_method_and_stream_reaches_its_handler() -> Result<()> {
         query: "MADE".into(),
         ..SearchParams::default()
     };
-    assert_eq!(ask!(HistorySearch, search).entries[0].id, text.id);
+    // What is found in time comes first, and the rest to whoever asks again.
+    served.push(HistorySearch::NAME);
+    let found = until("the search is over", async || {
+        let found = peer.call::<HistorySearch>(&search).await?.map_err(no)?;
+        Ok(found.complete.then_some(found))
+    });
+    assert_eq!(found.await?.entries[0].id, text.id);
     let revision = ask!(HistoryRevision, ());
     assert_eq!(
         (revision.revision, revision.seal),

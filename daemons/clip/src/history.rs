@@ -903,9 +903,18 @@ mod tests {
                 limit: 10,
                 collapse_self_echoes: false,
             };
-            let owner = owner.map(str::to_owned);
-            let page = backend.search(SearchRequest { owner, query }).await;
-            assert_eq!(page.unwrap().entries.len(), 1);
+            let request = SearchRequest {
+                owner: owner.map(str::to_owned),
+                query,
+            };
+            // What is found in time comes first, and the rest to whoever asks again.
+            let page = loop {
+                let page = backend.search(request.clone()).await.unwrap();
+                if page.complete {
+                    break page;
+                }
+            };
+            assert_eq!(page.entries.len(), 1);
         };
         let kept = |owner: &str| backend.searches().of(owner);
         for (query, generation) in [("orchard", 10), ("meadow", 1), ("and", 1), ("orchard", 0)] {
