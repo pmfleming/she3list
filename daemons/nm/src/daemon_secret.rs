@@ -369,18 +369,9 @@ fn wait_for_secret_response(
     mut connection: ConnectionSettings,
     save: &mut Option<persistence::Save>,
 ) -> SecretResult<ConnectionSettings> {
-    let owners = with_pending_registry(|registry| registry.watchers.clone());
     ensure_delivery_live(request)?;
-    if let Some(activation) = &request.activation {
-        activation.note_frontend_availability(!owners.is_empty());
-    }
-    if owners.is_empty() {
-        return Err(SecretAgentError::NoSecrets(
-            "no frontend is subscribed to secret requests".into(),
-        ));
-    }
     let lacking = lacking_keys(request, &connection);
-    let registration = publish_prompt(request, owners, lacking)?;
+    let registration = publish_prompt(request, lacking)?;
     let response = receive_live_response(&registration, request)?;
     if response.cancelled {
         request.close();
@@ -390,13 +381,12 @@ fn wait_for_secret_response(
     Ok(connection)
 }
 
-/// Asks `owners`. A lost delivery owner outranks its own failure.
+/// Asks everyone who watches. A lost delivery owner outranks its own failure.
 fn publish_prompt(
     request: &Arc<PendingSecretRequest>,
-    owners: Vec<String>,
     lacking: Vec<String>,
 ) -> SecretResult<PendingRegistration> {
-    unless_delivery_lost(request, register_pending(request, owners, lacking))
+    unless_delivery_lost(request, register_pending(request, lacking))
 }
 
 fn unless_delivery_lost<T>(
@@ -511,12 +501,11 @@ pub(crate) fn provide(owner: &str, params: SecretProvideParams) -> Result<Secret
     })
 }
 
-/// Registers the prompt and tells it in one go: whoever can answer it was asked. NetworkManager's
-/// cancellation has the same lock, so what it cancelled before is not told, and "requested" never
-/// comes after "cancelled".
+/// Looks who watches, registers the prompt for them and tells it in one go: whoever can answer it
+/// was asked, and whoever is shown it can answer. NetworkManager's cancellation has the same lock,
+/// so what it cancelled before is not told, and "requested" never comes after "cancelled".
 fn register_pending(
     request: &Arc<PendingSecretRequest>,
-    owners: Vec<String>,
     lacking: Vec<String>,
 ) -> SecretResult<PendingRegistration> {
     let (tx, rx) = mpsc::channel();
@@ -536,9 +525,18 @@ fn register_pending(
                 "Credential request no longer belongs to a live activation".into(),
             ));
         }
+        let owners: HashSet<_> = registry.watchers.iter().cloned().collect();
+        if let Some(activation) = &request.activation {
+            activation.note_frontend_availability(!owners.is_empty());
+        }
+        if owners.is_empty() {
+            return Err(SecretAgentError::NoSecrets(
+                "no frontend is subscribed to secret requests".into(),
+            ));
+        }
         let displaced = registry.insert(PendingEntry {
             request: Arc::clone(request),
-            owners: owners.into_iter().collect(),
+            owners,
             lacking,
             sender: tx,
         });
@@ -715,10 +713,10 @@ fn reject_cancelled_response(cancelled: bool) -> SecretResult<()> {
         ));
     }
     Ok(())
-/// What of an answer is for NetworkManager. An empty value is none, so the password fills its
-/// place. [`PendingEntry::rejection`] looks for the same in an answer before it is taken.
 }
 
+/// What of an answer is for NetworkManager. An empty value is none, so the password fills its
+/// place. [`PendingEntry::rejection`] looks for the same in an answer before it is taken.
 fn response_values(
     request: &PendingSecretRequest,
     password: Option<Secret<String>>,
@@ -728,14 +726,14 @@ fn response_values(
     if let Some(password) = password.filter(is_there) {
         values
             .entry(request.primary_secret_key().to_string())
-    values.retain(|key, _| request.secret_keys.contains(key));
             .or_insert(password);
     }
+    values.retain(|key, _| request.secret_keys.contains(key));
     values
-fn is_there(value: &Secret<String>) -> bool {
-    !value.reveal_secret().is_empty()
 }
 
+fn is_there(value: &Secret<String>) -> bool {
+    !value.reveal_secret().is_empty()
 }
 
 fn apply_response_values(
@@ -1111,14 +1109,14 @@ mod tests {
         let old_guard = super::InflightRegistration::new(&old).unwrap();
         let current_guard = super::InflightRegistration::new(&current).unwrap();
         assert!(matches!(
-            register_pending(&old, vec![":1.1".into()], Vec::new()),
+            register_pending(&old, Vec::new()),
             Err(super::SecretAgentError::UserCanceled(_))
         ));
         drop(old_guard);
         super::cancel_pending_by_key(&current.key);
         assert!(current.cancelled.load(std::sync::atomic::Ordering::Acquire));
         assert!(matches!(
-            register_pending(&current, vec![":1.1".into()], Vec::new()),
+            register_pending(&current, Vec::new()),
             Err(super::SecretAgentError::UserCanceled(_))
         ));
         drop(current_guard);
