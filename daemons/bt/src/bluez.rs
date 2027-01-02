@@ -423,10 +423,8 @@ impl BluezBackend {
             ));
         }
         progress(Stage::PoweringOn);
+        self.is_not_held_off(adapter)?;
         let before = self.snapshot().await?;
-        if before.radio.hard_blocked {
-            return Err(hardware_switch());
-        }
         self.unblock_rfkill(&before, false)?;
         let asked = self
             .management
@@ -435,8 +433,18 @@ impl BluezBackend {
         asked.answered(set.backend_context("power adapter for Bluetooth device operation"))
     }
 
+    fn is_not_held_off(&self, adapter: &BluezAdapter) -> Result<()> {
+        if rfkill::is_hard_blocked(self.radio_switch.as_ref(), adapter.name()) {
+            return Err(hardware_switch());
+        }
+        Ok(())
+    }
+
     async fn set_one_adapter_power(&self, key: &str, powered: bool) -> Result<()> {
         let adapter = self.find_adapter(key).await?;
+        if powered {
+            self.is_not_held_off(&adapter)?;
+        }
         let asked = self.management.expect_power(&[key.to_owned()], powered);
         let set = adapter.set_powered(powered).await;
         asked.answered(set.backend_context("set adapter power"))?;
@@ -451,8 +459,10 @@ impl BluezBackend {
         if powered && before.radio.hard_blocked {
             return Err(hardware_switch());
         }
-        let adapters = self.adapters().await?;
+        let mut adapters = self.adapters().await?;
         if powered {
+            // One that a switch holds off stays off, and the others go on.
+            adapters.retain(|it| self.is_not_held_off(it).is_ok());
             self.unblock_rfkill(&before, adapters.is_empty())?;
         }
         let mut keys = Vec::new();

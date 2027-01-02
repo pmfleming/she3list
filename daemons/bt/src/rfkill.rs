@@ -80,10 +80,11 @@ pub fn set_bluetooth_soft_blocked(switch: Option<&RadioSwitch>, blocked: bool) -
         .context("write Bluetooth rfkill state")
 }
 
+/// Whether there is a radio, whether one is switched off, and whether all are held off.
 fn read_bluetooth_state(root: impl AsRef<Path>) -> io::Result<(bool, bool, bool)> {
     let mut present = false;
     let mut soft = false;
-    let mut hard = false;
+    let mut hard = true;
     let entries = match fs::read_dir(root) {
         Ok(entries) => entries,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok((false, false, false)),
@@ -96,9 +97,20 @@ fn read_bluetooth_state(root: impl AsRef<Path>) -> io::Result<(bool, bool, bool)
         }
         present = true;
         soft |= read_flag(&path.join("soft"))?;
-        hard |= read_flag(&path.join("hard"))?;
+        hard &= read_flag(&path.join("hard"))?;
     }
-    Ok((present, soft, hard))
+    Ok((present, soft, present && hard))
+}
+
+/// Whether a switch on the machine holds this adapter off. One that Linux has no switch for is
+/// not held off.
+pub fn is_hard_blocked(switch: Option<&RadioSwitch>, adapter_name: &str) -> bool {
+    let entries = switch.and_then(|switch| fs::read_dir(&switch.radios).ok());
+    entries.into_iter().flatten().flatten().any(|entry| {
+        let path = entry.path();
+        fs::read_to_string(path.join("name")).is_ok_and(|name| name.trim() == adapter_name)
+            && read_flag(&path.join("hard")).unwrap_or(false)
+    })
 }
 
 fn read_flag(path: &Path) -> io::Result<bool> {
@@ -107,7 +119,7 @@ fn read_flag(path: &Path) -> io::Result<bool> {
 
 #[cfg(test)]
 mod tests {
-    use super::read_bluetooth_state;
+    use super::{RadioSwitch, is_hard_blocked, radio_state, read_bluetooth_state};
     use std::fs;
 
     #[test]
@@ -117,7 +129,7 @@ mod tests {
         assert_eq!(read_bluetooth_state(root.path())?, (false, false, false));
         for (name, kind, soft, hard) in [
             ("a", "bluetooth\n", "1\n", "0\n"),
-            ("b", "bluetooth", "0", "1"),
+            ("b", "bluetooth", "0", "0"),
             ("wifi", "wlan", "1", "1"),
         ] {
             let path = root.path().join(name);
@@ -127,6 +139,11 @@ mod tests {
             }
         }
         fs::remove_file(root.path().join("wifi/soft"))?;
+        assert_eq!(read_bluetooth_state(root.path())?, (true, true, false));
+        // All are held off only when each of them is.
+        fs::write(root.path().join("a/hard"), "1")?;
+        assert_eq!(read_bluetooth_state(root.path())?, (true, true, false));
+        fs::write(root.path().join("b/hard"), "1")?;
         assert_eq!(read_bluetooth_state(root.path())?, (true, true, true));
         fs::remove_file(root.path().join("b/hard"))?;
         assert!(read_bluetooth_state(root.path()).is_err());
@@ -136,5 +153,34 @@ mod tests {
             (false, false, false)
         );
         Ok(())
+    }
+
+    /// One radio that is held off says nothing about the other.
+    #[test]
+    fn each_radio_has_a_switch_of_its_own() {
+        let root = tempfile::tempdir().unwrap();
+        let switch = RadioSwitch {
+            device: root.path().join("none"),
+            radios: root.path().into(),
+        };
+        for (number, adapter, hard) in [(0, "hci0", "1"), (1, "hci1", "0")] {
+            let path = root.path().join(format!("rfkill{number}"));
+            fs::create_dir(&path).unwrap();
+            for (field, value) in [
+                ("type", "bluetooth"),
+                ("name", adapter),
+                ("soft", "0"),
+                ("hard", hard),
+            ] {
+                fs::write(path.join(field), value).unwrap();
+            }
+        }
+        let now = radio_state(Some(&switch), 2, true);
+        assert!(!now.hard_blocked && now.operational, "{now:?}");
+        assert!(is_hard_blocked(Some(&switch), "hci0"));
+        assert!(!is_hard_blocked(Some(&switch), "hci1"));
+        assert!(!is_hard_blocked(Some(&switch), "hci2") && !is_hard_blocked(None, "hci0"));
+        fs::write(root.path().join("rfkill1/hard"), "1").unwrap();
+        assert!(radio_state(Some(&switch), 2, false).hard_blocked);
     }
 }

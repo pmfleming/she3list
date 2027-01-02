@@ -658,6 +658,65 @@ fn what_was_asked_before_a_stop_is_not_undone_by_the_next_start() {
         async |world| {
             *world.radio.connects.lock().unwrap() = bluez::Connects::Well;
             let mut daemon = Daemon::start(&world).await;
+/// A switch on the machine holds one radio off. That one cannot be switched on, and the other
+/// can.
+#[test]
+fn a_radio_that_a_switch_holds_off_stays_off() {
+    alone(
+        "a_radio_that_a_switch_holds_off_stays_off",
+        async |mut world| {
+            let radios = world.home.join("radios");
+            let sets = |number: u8, hard: &str| {
+                let radio = radios.join(format!("rfkill{number}"));
+                std::fs::create_dir_all(&radio).unwrap();
+                let name = format!("hci{number}\n");
+                for (file, text) in [
+                    ("type", "bluetooth\n"),
+                    ("name", &name),
+                    ("soft", "0\n"),
+                    ("hard", hard),
+                ] {
+                    std::fs::write(radio.join(file), text).unwrap();
+                }
+            };
+            sets(0, "0\n");
+            sets(1, "1\n");
+            let device = world.home.join("rfkill");
+            std::fs::write(&device, "").unwrap();
+            world.config.radio_switch = Some(RadioSwitch {
+                device,
+                radios: radios.clone(),
+            });
+            let mut daemon = Daemon::start(&world).await;
+            assert!(!daemon.snapshot.radio.hard_blocked);
+            let (study, adapters) = (daemon.study(), daemon.snapshot.adapters.clone());
+            let attic = adapters.iter().find(|it| it.key != study).unwrap();
+            let held_off = Err(Refused::Said(Trouble::HardwareSwitch));
+            let all = SetPowered {
+                adapter_key: None,
+                powered: true,
+            };
+            let mut asks = async |power: &SetPowered| {
+                let mut asked = daemon.caller.ask::<Power>(power).await.unwrap();
+                asked.answer().await.unwrap().map(|after| {
+                    let adapters = after.expect("the state after it").adapters;
+                    let on = adapters.into_iter().filter(|it| it.powered);
+                    on.map(|it| it.key).collect::<Vec<_>>()
+                })
+            };
+            assert_eq!(asks(&switch(&attic.key, true)).await, held_off);
+            assert_eq!(asks(&switch(&study, false)).await, Ok(vec![]));
+            assert_eq!(asks(&all).await, Ok(vec![study.clone()]));
+            assert_eq!(asks(&switch(&study, false)).await, Ok(vec![]));
+            sets(0, "1\n");
+            assert_eq!(asks(&all).await, held_off);
+            sets(0, "0\n");
+            assert_eq!(asks(&switch(&study, true)).await, Ok(vec![study.clone()]));
+            daemon.stop(&world).await;
+        },
+    );
+}
+
             let study = daemon.study();
             daemon.connects_the_lantern(&world).await;
             assert!(world.remembered().adapter_power[&study]);
