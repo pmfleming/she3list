@@ -455,10 +455,15 @@ impl Engine {
         }
     }
 
-    /// A field whose value was saved leads to another state. If the panel has opened it
-    /// again, it cannot take the value, and the engine stays there.
+    /// A field whose value was saved leads to another state. If it does something and the
+    /// panel has opened it again, the panel cannot take the value, and the engine stays there.
+    /// The value of any other field is kept already.
     pub(super) fn leads_on(&mut self, state: StateId, place: usize, drawing: u32) {
-        if drawing == self.drawing && self.edit.is_some() && is(self.field, place) {
+        let acts = match self.view.fields.get(place) {
+            Some(f) => f.acts,
+            None => false,
+        };
+        if acts && drawing == self.drawing && self.edit.is_some() && is(self.field, place) {
             return;
         }
         self.go(Goto::State(state));

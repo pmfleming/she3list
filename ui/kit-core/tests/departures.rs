@@ -893,6 +893,32 @@ fn an_old_text_that_nobody_typed_leads_nowhere() {
     }
 }
 
+/// Only a field that does something can be refused. The value of any other is kept before
+/// the panel hears of it, so to open the field again does not hold the engine back.
+#[test]
+fn a_field_that_does_nothing_leads_on_though_it_is_opened_again() {
+    for (acts, state) in [(false, StateId(3)), (true, StateId(1))] {
+        let draw = |at| {
+            let field = Field {
+                leads_to: Some(StateId(3)),
+                acts,
+                tab_keeps: true,
+                ..holding(65)
+            };
+            covered_by(at, field)
+        };
+        let mut open = start(panel(true, false), &draw);
+        type_b(&mut open, 1, &draw);
+        for input in saving() {
+            let mut e = open.clone();
+            let again = vec![Act::Edit(FIELD, true)];
+            let told = turn_doing(&mut e, 2, input, again, &draw);
+            assert!(told.contains(&Effect::Save(FIELD, text(66))), "{told:?}");
+            assert_eq!(e.state(), state, "acts: {acts}");
+        }
+    }
+}
+
 /// It closes too if the service is busy or the old text is wrong by now: there is
 /// nothing to save, and so nothing to wait for or to refuse.
 #[test]
