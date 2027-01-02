@@ -71,7 +71,8 @@ async fn a_pin_and_a_passkey_wait_for_one_that_is_right() {
         let field = field_name!("value");
         Refused::Invalid { field, rule }
     };
-    let (most, too_long) = ("é".repeat(16), "é".repeat(17));
+    // BlueZ counts bytes.
+    let (most, too_long) = ("é".repeat(8), format!("{}1", "é".repeat(8)));
     let length = |most| Rule::Length { least: 1, most };
     for (method, kind, refused, value, bluez_hears) in [
         (
@@ -81,6 +82,9 @@ async fn a_pin_and_a_passkey_wait_for_one_that_is_right() {
                 (None, Rule::Missing),
                 (Some(""), length(16)),
                 (Some(&*too_long), length(16)),
+                // BlueZ would get only what is before it.
+                (Some("12\x0034"), Rule::Form),
+                (Some("12\n4"), Rule::Form),
             ],
             &*most,
             &*most,

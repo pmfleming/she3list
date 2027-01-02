@@ -29,17 +29,20 @@ use crate::{board::forget_old, identity::DeviceIdentityRegistry};
 
 const PROMPT_TIMEOUT: Duration = Duration::from_secs(60);
 
+/// The number in its bytes.
+type Passkey = Secret<[u8; 4]>;
+
 /// Who in BlueZ waits for an answer.
 enum Waiting {
-    Pin(oneshot::Sender<ReqResult<String>>),
-    Passkey(oneshot::Sender<ReqResult<u32>>),
+    Pin(oneshot::Sender<ReqResult<Secret<String>>>),
+    Passkey(oneshot::Sender<ReqResult<Passkey>>),
     Unit(oneshot::Sender<ReqResult<()>>),
 }
 
 /// What an answer says, once it is found to fit.
 enum Reply {
-    Pin(String),
-    Passkey(u32),
+    Pin(Secret<String>),
+    Passkey(Passkey),
     Unit,
 }
 
@@ -76,19 +79,26 @@ impl Waiting {
     }
 }
 
-fn pin_value(value: &str) -> Result<String, Rule> {
-    match value.chars().count() {
-        1..=16 => Ok(value.to_owned()),
-        _ => Err(Rule::Length { least: 1, most: 16 }),
+/// BlueZ counts bytes, and takes what is before a NUL for the whole.
+fn pin_value(value: &str) -> Result<Secret<String>, Rule> {
+    if !(1..=16).contains(&value.len()) {
+        return Err(Rule::Length { least: 1, most: 16 });
     }
+    if value.contains(char::is_control) {
+        return Err(Rule::Form);
+    }
+    Ok(Secret::new(value.to_owned()))
 }
 
-fn passkey_value(value: &str) -> Result<u32, Rule> {
+fn passkey_value(value: &str) -> Result<Passkey, Rule> {
     if !value.bytes().all(|byte| byte.is_ascii_digit()) {
         return Err(Rule::Form);
     }
     match value.len() {
-        1..=6 => value.parse().map_err(|_| Rule::Form),
+        1..=6 => match value.parse::<u32>() {
+            Ok(number) => Ok(Secret::new(number.to_ne_bytes())),
+            Err(_) => Err(Rule::Form),
+        },
         _ => Err(Rule::Length { least: 1, most: 6 }),
     }
 }
@@ -388,9 +398,11 @@ macro_rules! pairing_callbacks {
 
 pairing_callbacks! {
     callback_pin(RequestPinCode) -> bluer::agent::RequestPinCodeFn |broker, request|
-        broker.ask(request.adapter, request.device, Asks::PinCode, Waiting::Pin).await;
+        broker.ask(request.adapter, request.device, Asks::PinCode, Waiting::Pin).await
+            .map(|pin| pin.reveal_secret().clone());
     callback_passkey(RequestPasskey) -> bluer::agent::RequestPasskeyFn |broker, request|
-        broker.ask(request.adapter, request.device, Asks::Passkey, Waiting::Passkey).await;
+        broker.ask(request.adapter, request.device, Asks::Passkey, Waiting::Passkey).await
+            .map(|passkey| u32::from_ne_bytes(*passkey.reveal_secret()));
     callback_confirmation(RequestConfirmation) -> bluer::agent::RequestConfirmationFn |broker, request|
         broker.ask(request.adapter, request.device,
             Asks::Confirmation { number: six_digits(request.passkey) }, Waiting::Unit).await;
@@ -511,10 +523,16 @@ mod tests {
 
     #[test]
     fn a_pin_and_a_passkey_follow_their_rules() {
-        let sixteen = "é".repeat(16);
+        let pin_value = |pin: &str| pin_value(pin).map(|pin| pin.reveal_secret().clone());
+        let passkey_value =
+            |it: &str| passkey_value(it).map(|it| u32::from_ne_bytes(*it.reveal_secret()));
+        let sixteen = "é".repeat(8);
         assert_eq!(pin_value(&sixteen), Ok(sixteen));
-        for wrong in [String::new(), "1".repeat(17)] {
+        for wrong in [String::new(), "1".repeat(17), "é".repeat(9)] {
             assert_eq!(pin_value(&wrong), Err(Rule::Length { least: 1, most: 16 }));
+        }
+        for wrong in ["12\x0034", "\0", "12\n", "\u{85}1"] {
+            assert_eq!(pin_value(wrong), Err(Rule::Form));
         }
         assert_eq!(passkey_value("000123"), Ok(123));
         for wrong in ["", "0000123"] {
@@ -556,7 +574,8 @@ mod tests {
         }
         assert!(!asking.is_finished());
         broker.respond(&yes(&prompt, Some("000123"))).unwrap();
-        assert_eq!(asking.await.unwrap(), Ok(123));
+        let heard = asking.await.unwrap().unwrap();
+        assert_eq!(u32::from_ne_bytes(*heard.reveal_secret()), 123);
 
         let (prompt, asking) = asked(&broker, Asks::PinCode, Waiting::Pin).await;
         // A no needs no value.
@@ -565,7 +584,7 @@ mod tests {
             ..yes(&prompt, None)
         };
         broker.respond(&no).unwrap();
-        assert_eq!(asking.await.unwrap(), Err(ReqError::Rejected));
+        assert_eq!(asking.await.unwrap().unwrap_err(), ReqError::Rejected);
         let ended: Vec<_> = broker.prompts().ended;
         let reasons: Vec<_> = ended.iter().map(|it| it.reason).collect();
         use PromptEnd::{Accepted, Rejected};

@@ -110,7 +110,7 @@ pub struct Prompt {
 /// What a prompt asks for or shows.
 #[derive(Debug, Serialize, Deserialize)]
 pub enum Asks {
-    /// Answer with a text of 1 to 16 characters.
+    /// Answer with a text of 1 to 16 bytes, without control characters.
     PinCode,
     /// Answer with a number of up to six digits.
     Passkey,

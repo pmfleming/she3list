@@ -244,7 +244,7 @@ pub struct RequestParams {
 pub struct PairingAnswer {
     pub request_id: String,
     pub accept: bool,
-    /// For the two kinds that ask for one: a PIN has 1 to 16 characters, a passkey 1 to 6
-    /// digits. If it is wrong, the prompt still waits.
+    /// For the two kinds that ask for one: a PIN has 1 to 16 bytes and no control
+    /// characters, a passkey 1 to 6 digits. If it is wrong, the prompt still waits.
     pub value: Option<Secret<String>>,
 }
