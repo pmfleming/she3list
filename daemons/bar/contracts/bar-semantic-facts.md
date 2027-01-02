@@ -40,9 +40,10 @@ fence stale observations independently of effect acknowledgements.
 owner before pause persistence, hold release or selection. A removed/unsupported
 target fails without changing automation/holds. The power service remains final
 authority if availability changes after that read. Existing manual override,
-automatic resume, cooperative holds and failure reconciliation remain supported, and
-any program of the same user can ask for them on the socket of `power-daemon`;
-cancellation is not rollback.
+automatic resume, cooperative holds and failure reconciliation remain supported.
+A program of the same user and of the same build can ask for them on the socket of
+`power-daemon`. Callers over D-Bus or the bridge, and programs of another build,
+are not supported any more. Cancellation is not rollback.
 
 ## Open acquisition-validity row (CQ-10 is partial)
 
