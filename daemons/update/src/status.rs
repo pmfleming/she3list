@@ -124,7 +124,8 @@ async fn report_inner(config: &Config) -> Result<Report> {
     let builds = crate::building::chosen(config)
         .inspect_err(|error| eprintln!("When to build cannot be read: {error:#}"))
         .ok();
-    let supply = crate::building::supply(config, &runner).await;
+    // It is read again and again, so the journal hears of it only where something is decided.
+    let (supply, _) = crate::building::supply(config, &runner).await;
     Ok(Report {
         observed_at: now(),
         system: system(config, approval.ok().flatten().as_ref())?,
@@ -139,8 +140,8 @@ async fn report_inner(config: &Config) -> Result<Report> {
         configuration: config.flake_directory.to_string_lossy().into_owned(),
         applications,
         builds,
-        power: supply.power,
-        battery: supply.battery,
+        power: supply.power(),
+        battery: supply.battery(),
     })
 }
 fn system(config: &Config, approval: Option<&Approval>) -> Result<SystemState> {

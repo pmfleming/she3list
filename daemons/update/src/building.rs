@@ -5,6 +5,7 @@ use crate::{
     process::{CommandFailure, Runner},
 };
 use anyhow::{Context, Result};
+use std::sync::atomic::{AtomicBool, Ordering};
 use update_api::building::{Battery, BuildSettings, Power, PowerWarning};
 
 /// Who wants a build.
@@ -29,8 +30,31 @@ pub enum NoBuild {
 /// What the computer runs on now.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Supply {
-    pub power: Power,
-    pub battery: Battery,
+    power: Power,
+    battery: Battery,
+}
+
+impl Supply {
+    /// **Who cannot be asked is taken for the battery.** UPower alone says when a battery is
+    /// low, so without it nobody can build on one safely, and mains power is not believed
+    /// where UPower is silent: then the power is not known, which [`may_build`] takes for the
+    /// battery.
+    #[must_use]
+    pub fn new(power: Power, battery: Battery) -> Self {
+        let power = match (power, battery) {
+            (Power::Mains, Battery::Unknown) => Power::Unknown,
+            (power, _) => power,
+        };
+        Self { power, battery }
+    }
+    #[must_use]
+    pub fn power(self) -> Power {
+        self.power
+    }
+    #[must_use]
+    pub fn battery(self) -> Battery {
+        self.battery
+    }
 }
 
 /// **The one place that says when there may be a build.** Everybody who builds asks here.
@@ -54,19 +78,39 @@ pub fn may_build(wanted: Wanted, chosen: BuildSettings, now: Supply) -> Result<(
     Err(NoBuild::NotOnMains)
 }
 
-pub async fn supply(config: &Config, runner: &Runner) -> Supply {
+/// What the computer runs on, and why that is not known where it is not.
+pub async fn supply(config: &Config, runner: &Runner) -> (Supply, Option<anyhow::Error>) {
     let (power, battery) = tokio::join!(power(runner), battery::level(config));
-    Supply { power, battery }
+    let supply = Supply::new(
+        *power.as_ref().unwrap_or(&Power::Unknown),
+        *battery.as_ref().unwrap_or(&Battery::Unknown),
+    );
+    (supply, battery.err().or(power.err()))
 }
 
 /// As systemd sees it, so that a computer without a battery is on mains power.
-pub async fn power(runner: &Runner) -> Power {
+pub async fn power(runner: &Runner) -> Result<Power> {
     match runner.run::<&str>("systemd-ac-power", &[]).await {
-        Ok(_) => Power::Mains,
+        Ok(_) => Ok(Power::Mains),
         Err(error) => match error.downcast_ref::<CommandFailure>() {
-            Some(CommandFailure { code: Some(1), .. }) => Power::Battery,
-            _ => Power::Unknown,
+            Some(CommandFailure { code: Some(1), .. }) => Ok(Power::Battery),
+            _ => Err(error.context("systemd does not say what the computer runs on")),
         },
+    }
+}
+
+/// Tells the journal when nobody says what the computer runs on, and when that is over: once
+/// for each change, wherever in this program it is asked and however often.
+pub fn tell(silent: Option<&anyhow::Error>) {
+    static SILENT: AtomicBool = AtomicBool::new(false);
+    let was_silent = SILENT.swap(silent.is_some(), Ordering::SeqCst);
+    match silent {
+        Some(error) if !was_silent => tracing::warn!(
+            error = format!("{error:#}"),
+            "what the computer runs on is not known, so it counts as the battery"
+        ),
+        None if was_silent => tracing::warn!("what the computer runs on is known again"),
+        _ => {}
     }
 }
 
@@ -106,7 +150,7 @@ mod tests {
         }
     }
     fn on(power: Power, battery: Battery) -> Supply {
-        Supply { power, battery }
+        Supply::new(power, battery)
     }
 
     #[test]
@@ -116,12 +160,10 @@ mod tests {
             let off = chosen(in_background, false);
             let allowed = chosen(in_background, true);
             for wanted in [NOT_WARNED, WARNED] {
-                for battery in [Enough, Low, Unknown] {
+                for battery in [Enough, Low] {
                     for setting in [off, allowed] {
-                        assert_eq!(
-                            may_build(wanted, setting, on(Power::Mains, battery)),
-                            Ok(())
-                        );
+                        let now = on(Power::Mains, battery);
+                        assert_eq!(may_build(wanted, setting, now), Ok(()));
                     }
                 }
                 for power in [Power::Battery, Power::Unknown] {
@@ -131,8 +173,15 @@ mod tests {
                     }
                 }
             }
-            for power in [Power::Battery, Power::Unknown] {
-                for battery in [Enough, Unknown] {
+            // Mains power that UPower says nothing of is one of them.
+            for (power, battery) in [
+                (Power::Battery, Enough),
+                (Power::Battery, Unknown),
+                (Power::Unknown, Enough),
+                (Power::Unknown, Unknown),
+                (Power::Mains, Unknown),
+            ] {
+                {
                     let now = on(power, battery);
                     assert_eq!(may_build(NOT_WARNED, allowed, now), Ok(()));
                     let warned_first = Err(NoBuild::NotOnMains);
@@ -153,7 +202,7 @@ mod tests {
                     assert_eq!(by_itself(setting, now), Err(NoBuild::NotChosen));
                 }
                 let expected = |on_battery: bool| match (power, battery) {
-                    (Power::Mains, _) => Ok(()),
+                    (Power::Mains, Battery::Enough | Battery::Low) => Ok(()),
                     (_, Battery::Low) => Err(NoBuild::BatteryLow),
                     _ if on_battery => Ok(()),
                     _ => Err(NoBuild::NotOnMains),

@@ -197,30 +197,39 @@ fn the_installed_programs_answer_nobody_when_they_are_not_root() {
     }
 }
 
+/// What a press on "Update" is answered, without a warning shown before, and what the program
+/// says in the journal.
+pub(super) fn press(f: &Fixture, plan: &str) -> (Result<(), NotStarted>, String) {
+    let action = Action::Update {
+        plan: plan.into(),
+        warning: PowerWarning::NotShown,
+    };
+    let (stream, mut child) = start(f, ACTIONS);
+    let mut root = over(UpdateActions, stream);
+    let answer = root
+        .call::<Begin>(&action, PATIENCE)
+        .map_err(|why| match why {
+            NoAnswer::Refused(socket::Refused::Said(why)) => why,
+            why => panic!("it was not refused in words: {why}"),
+        });
+    drop(root);
+    let mut journal = String::new();
+    let mut said = child.stderr.take().unwrap();
+    said.read_to_string(&mut journal).unwrap();
+    ends(child);
+    (answer, journal)
+}
+
 /// Where the ledger cannot be read nobody knows that the person builds on battery. Then they
 /// are warned as if they did not, and the journal says why.
 #[tokio::test]
 async fn a_choice_that_cannot_be_read_is_taken_for_no_and_the_journal_says_so() {
-    let f = super::update::approved().await;
+    let (f, _upower) = super::update::on_mains().await;
     f.effect("systemctl", "systemctl");
     f.mark("on-battery");
-    let press = Action::Update {
-        plan: super::update::plan(&f),
-        warning: PowerWarning::NotShown,
-    };
     update_worker::building::choose(&f.config, CHOSEN).unwrap();
-    let asked = |f: &Fixture| {
-        let (stream, mut child) = start(f, ACTIONS);
-        let mut root = over(UpdateActions, stream);
-        let answer = root.call::<Begin>(&press, PATIENCE);
-        drop(root);
-        let mut journal = String::new();
-        let mut said = child.stderr.take().unwrap();
-        said.read_to_string(&mut journal).unwrap();
-        ends(child);
-        (answer, journal)
-    };
-    let (answer, journal) = asked(&f);
+    let plan = super::update::plan(&f);
+    let (answer, journal) = press(&f, &plan);
     answer.unwrap();
     assert!(!journal.contains("cannot be read"), "{journal}");
 
@@ -228,12 +237,9 @@ async fn a_choice_that_cannot_be_read_is_taken_for_no_and_the_journal_says_so() 
     let ledger = f.config.state_directory.join("updates-turso-v1.db");
     std::fs::set_permissions(&ledger, std::fs::Permissions::from_mode(0o666)).unwrap();
     let calls = f.calls().len();
-    let (answer, journal) = asked(&f);
-    let NoAnswer::Refused(socket::Refused::Said(why)) = answer.unwrap_err() else {
-        panic!("it was not refused in words");
-    };
+    let (answer, journal) = press(&f, &plan);
     let power = Power::Battery;
-    assert_eq!(why, NotStarted::NotOnMains { power });
+    assert_eq!(answer, Err(NotStarted::NotOnMains { power }));
     assert_eq!(f.calls().len(), calls, "something was started");
     for part in ["whether to build on battery cannot be read", "Untrusted"] {
         assert!(journal.contains(part), "{journal}");

@@ -13,6 +13,12 @@ let
     onSuccess = [ "nixos-update-build.service" ];
     onFailure = [ "nixos-update-build.service" ];
   };
+  build = systemdLib.nixBuildService {
+    ExecStart = "${cfg.package}/bin/update-worker build-pending";
+    StateDirectory = "nixos-delayed-updates-v2";
+    # Above the worker's own 6 h deadline and its 2 s TERM grace.
+    TimeoutStartSec = "6h 5min";
+  };
 in
 {
   options.services.update-daemon = {
@@ -78,15 +84,16 @@ in
     services.udev.extraRules = ''
       ACTION=="add|change", SUBSYSTEM=="power_supply", ATTR{online}=="1", RUN+="${pkgs.systemd}/bin/systemctl start --no-block nixos-update-build.service"
     '';
+    # Nothing is built on mains power before UPower says how the battery is, so it is there, and
+    # its start is another reason to look again. Where it is not, the unit begins all the same.
+    services.upower.enable = lib.mkDefault true;
     systemd.services.nixos-update-build =
-      systemdLib.nixBuildService {
-        ExecStart = "${cfg.package}/bin/update-worker build-pending";
-        StateDirectory = "nixos-delayed-updates-v2";
-        # Above the worker's own 6 h deadline and its 2 s TERM grace.
-        TimeoutStartSec = "6h 5min";
-      }
+      build
       // {
         description = "Build the pending updates without installing them";
+        wants = build.wants ++ [ "upower.service" ];
+        after = build.after ++ [ "upower.service" ];
+        wantedBy = [ "upower.service" ];
         # A charger can come and go many times in a row.
         unitConfig.StartLimitIntervalSec = 0;
       };

@@ -19,6 +19,7 @@ pub enum Power {
     /// Also where there is no battery.
     Mains,
     Battery,
+    /// Nobody says it, or UPower says nothing of the battery. It is taken for the battery.
     Unknown,
 }
 
@@ -29,7 +30,8 @@ pub enum Battery {
     Enough,
     /// Nothing is built on it, and a build that runs on it is stopped.
     Low,
-    /// Nobody could be asked. A build is not stopped for that.
+    /// UPower does not answer. Mains power counts as [`Power::Unknown`] then. A build that runs
+    /// is not stopped for that.
     Unknown,
 }
 

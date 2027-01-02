@@ -4,7 +4,7 @@
 //! together. Root asks UPower itself. While a build runs, its own process listens, so that
 //! nothing has to find the build in order to stop it.
 use crate::{building, config::Config, process::Runner};
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use futures_util::StreamExt as _;
 use std::time::Duration;
 use tokio::time::{sleep, timeout};
@@ -16,21 +16,37 @@ const UPOWER: &str = "org.freedesktop.UPower";
 const DEVICE: &str = "/org/freedesktop/UPower/devices/DisplayDevice";
 const INTERFACE: &str = "org.freedesktop.UPower.Device";
 const LEVEL: &str = "WarningLevel";
+const SILENT: &str = "UPower does not answer";
 /// For one answer of UPower.
 const PATIENCE: Duration = Duration::from_secs(1);
 /// UPower tells each change. This is for when it was started again or was not there.
-const AGAIN: Duration = Duration::from_secs(60);
+pub const AGAIN: Duration = Duration::from_secs(60);
 
-pub async fn level(config: &Config) -> Battery {
+/// An error where UPower does not say it.
+pub async fn level(config: &Config) -> Result<Battery> {
     let asked = timeout(PATIENCE, async {
         let connection = connect(config).await?;
         read(&properties(&connection).await?).await
     });
-    let read = asked.await.context("UPower says nothing in time").flatten();
-    read.unwrap_or_else(|error| {
-        tracing::debug!(error = format!("{error:#}"), "the battery is not known");
-        Battery::Unknown
-    })
+    asked.await.context(SILENT)?.context(SILENT)
+}
+
+/// Waits until UPower says something, and no longer than [`AGAIN`].
+pub async fn answers(config: &Config) {
+    let asking = async {
+        let connection = connect(config).await?;
+        let properties = properties(&connection).await?;
+        // From here on it is not missed when it comes.
+        let mut owners = properties.inner().receive_owner_changed().await?;
+        while !matches!(timeout(PATIENCE, read(&properties)).await, Ok(Ok(_))) {
+            owners.next().await.context("The bus is gone")?;
+        }
+        anyhow::Ok(())
+    };
+    tokio::select! {
+        Ok(()) = asking => {}
+        () = sleep(AGAIN) => {}
+    }
 }
 
 /// Does `work`, and interrupts it when the battery becomes low while the computer runs on it.
@@ -54,14 +70,13 @@ pub async fn while_it_lasts<T>(
 }
 
 /// Ready when the computer runs on its battery and that is low.
+///
+/// Where UPower says nothing the build goes on. That is no reason to begin one, but nobody
+/// says either that the battery is low, and only that ends what is being built.
 async fn low(config: &Config, runner: &Runner) {
-    loop {
-        if let Err(error) = watch(config, runner).await {
-            tracing::debug!(error = format!("{error:#}"), "the battery is not known");
-            sleep(AGAIN).await;
-            continue;
-        }
-        return;
+    while let Err(error) = watch(config, runner).await {
+        building::tell(Some(&error));
+        answers(config).await;
     }
 }
 
@@ -71,21 +86,23 @@ async fn watch(config: &Config, runner: &Runner) -> Result<()> {
         let properties = properties(&connection).await?;
         // From here on no change is missed, and then it is read for the first time.
         let changes = properties.receive_properties_changed().await?;
-        anyhow::Ok((properties, changes))
+        let owners = properties.inner().receive_owner_changed().await?;
+        anyhow::Ok((properties, changes, owners))
     };
     let connecting = timeout(PATIENCE, connecting).await;
-    let (properties, mut changes) = connecting.context("UPower says nothing in time")??;
+    let (properties, mut changes, mut owners) = connecting.context(SILENT)?.context(SILENT)?;
     loop {
         let level = timeout(PATIENCE, read(&properties)).await;
+        let level = level.context(SILENT)?.context(SILENT)?;
+        building::tell(None);
         // UPower says "low" only of a battery that is being used. What systemd says counts
         // too, as it does where a build is begun.
-        if level.context("UPower says nothing in time")?? == Battery::Low
-            && building::power(runner).await != Power::Mains
-        {
+        if level == Battery::Low && !matches!(building::power(runner).await, Ok(Power::Mains)) {
             return Ok(());
         }
         tokio::select! {
             change = changes.next() => drop(change.context("The bus is gone")?),
+            owner = owners.next() => drop(owner.context("The bus is gone")?),
             () = sleep(AGAIN) => {}
         }
     }
@@ -107,15 +124,16 @@ async fn properties(connection: &zbus::Connection) -> zbus::Result<PropertiesPro
 async fn read(properties: &PropertiesProxy<'_>) -> Result<Battery> {
     let interface = InterfaceName::from_static_str_unchecked(INTERFACE);
     let level = properties.get(interface, LEVEL).await?;
-    Ok(meaning(u32::try_from(level)?))
+    meaning(u32::try_from(level)?)
 }
 
 /// The numbers of UPower: 1 is none, 2 is "discharging" and only for a UPS, and then low,
 /// critical, and so low that the computer is about to turn itself off.
-fn meaning(level: u32) -> Battery {
+fn meaning(level: u32) -> Result<Battery> {
     match level {
-        1 | 2 => Battery::Enough,
-        3..=5 => Battery::Low,
-        _ => Battery::Unknown,
+        1 | 2 => Ok(Battery::Enough),
+        3..=5 => Ok(Battery::Low),
+        // 0 is UPower's own word for "unknown".
+        other => bail!("UPower does not know how the battery is ({other})"),
     }
 }
