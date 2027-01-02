@@ -123,6 +123,8 @@ mod tests {
                 "RestartMaxDelaySec = 30;"
             ]
         );
+        // Without it systemd does not hear of a healthy minute.
+        assert_eq!(says("NotifyAccess"), ["NotifyAccess = \"main\";"]);
     }
 
     #[test]

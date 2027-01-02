@@ -119,4 +119,6 @@ fn the_unit_starts_it_again_for_as_long_as_it_takes() {
             "RestartMaxDelaySec=30"
         ]
     );
+    // Without it systemd does not hear of a healthy minute.
+    assert_eq!(says(service, "NotifyAccess"), ["NotifyAccess=main"]);
 }

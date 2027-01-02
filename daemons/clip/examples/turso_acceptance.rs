@@ -100,6 +100,10 @@ pub fn inspect_package(root: &Path) -> Result<PathBuf> {
         "the unit gives up"
     );
     ensure!(
+        says(service, "NotifyAccess") == ["NotifyAccess=main"],
+        "systemd does not hear of a healthy minute"
+    );
+    ensure!(
         says(service, "Restart")
             == [
                 "Restart=on-failure",

@@ -42,9 +42,17 @@ let
     && unit.serviceConfig.RestartSec == 2
     && unit.serviceConfig.RestartSteps == 4
     && unit.serviceConfig.RestartMaxDelaySec == 30;
+  # Systemd hears of a healthy minute, after which the waits begin again.
+  isHeard = unit: unit.serviceConfig.NotifyAccess == "main";
   sessionServices = builtins.attrNames (import ./service-specs.nix) ++ [ "hypridle" ];
 in
-assert builtins.all (name: comesBack session.systemd.user.services.${name}) sessionServices;
+assert builtins.all (
+  name:
+  let
+    unit = session.systemd.user.services.${name};
+  in
+  comesBack unit && isHeard unit
+) sessionServices;
 assert
   session.systemd.user.services.bar-daemon.serviceConfig.BusName == "org.laufan.BarStatusDaemon";
 assert builtins.elem "BAR_DAEMON_DISPLAY_CONTROL=1"
@@ -106,7 +114,7 @@ pkgs.runCommand "bar-daemon-module-contract" { } ''
   for name in bar-daemon notification-daemon power-daemon compositor-daemon activity-daemon; do
     test -x "$runtime/bin/$name"
     test -f "$runtime/share/systemd/user/$name.service"
-    for setting in StartLimitIntervalSec=0 Restart=on-failure RestartSec=2 RestartSteps=4 RestartMaxDelaySec=30; do
+    for setting in StartLimitIntervalSec=0 Restart=on-failure RestartSec=2 RestartSteps=4 RestartMaxDelaySec=30 NotifyAccess=main; do
       grep -qx "$setting" "$runtime/share/systemd/user/$name.service"
     done
   done

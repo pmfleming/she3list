@@ -111,8 +111,22 @@ the session starts it. Somebody who calls or starts a service while it waits doe
 not wait with it: systemd starts it at once.
 
 systemd counts the restarts until the service is stopped, started by hand after a stop, or
-`systemctl --user reset-failed` is used. A long healthy run does not set the count back: after
-four restarts in one session, each later one comes after 30 seconds.
+`systemctl --user reset-failed` is used. A long healthy run does not set the count back by
+itself, so the daemon asks for it: once it has run for a minute, it sends `RESTART_RESET=1` to
+the notify socket, and the next failure waits 2 seconds again. `Shutdown::wait` of the
+framework does that for every daemon that waits there for its end. It takes a line in
+`[Service]`, without which systemd gives the daemon no notify socket, and systemd 258:
+
+```ini
+NotifyAccess=main
+```
+
+Two of these services have the line but do not send the message yet: `update-daemon`, which
+waits for its end in code of its own, and the idle service, which is hypridle with a message
+of its own for the start.
+
+A program that a daemon starts inherits `NOTIFY_SOCKET`. `app-daemon` takes it away from the
+applications it starts.
 
 Not like this are the jobs of `storage` and `update`, which end by themselves, and
 `storage-daemon`, which has no `Restart` and runs when it is called. The services of the system

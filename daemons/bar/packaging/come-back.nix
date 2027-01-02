@@ -6,5 +6,7 @@
     RestartSec = 2;
     RestartSteps = 4;
     RestartMaxDelaySec = 30;
+    # For the message after a healthy minute, with which the waits begin again at 2 seconds.
+    NotifyAccess = "main";
   };
 }
