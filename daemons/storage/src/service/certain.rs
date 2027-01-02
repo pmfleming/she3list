@@ -8,7 +8,10 @@ use crate::{
     model::{Kind, Policy, Snapshot, now},
     state::{Kept, made as state},
 };
-use shelllist_daemon_core::socket::Refused;
+use shelllist_daemon_core::{
+    field_name,
+    socket::{Refused, Rule},
+};
 use std::{fs, path::Path, sync::Arc};
 use storage_api::{
     model::{BegunBy, Doing},
@@ -279,6 +282,35 @@ async fn it_is_too_late_to_cancel_once_the_inventory_is_being_saved() {
         let inventory = storage.inventory().unwrap();
         assert_eq!(inventory.complete, !cancelled, "after {wait}");
     }
+}
+
+#[tokio::test]
+async fn a_pin_that_is_a_link_is_kept_as_what_it_leads_to() {
+    let (_temp, config) = fixture();
+    let profile = profile(&config);
+    let (link, lost) = (config.home.join("link"), config.home.join("lost"));
+    let project = config.workspace_roots[0].join("p");
+    std::os::unix::fs::symlink(&project, &link).unwrap();
+    std::os::unix::fs::symlink("nowhere", &lost).unwrap();
+    let pinned = |path: &Path| Policy {
+        excluded_projects: vec![path.into()],
+        ..armed()
+    };
+    let storage = Storage::with_clock(config.clone(), next_month).unwrap();
+    assert_eq!(storage.set_policy(pinned(&link)), Ok(pinned(&project)));
+    // What does not exist yet is kept as it is written, behind what does.
+    let later = storage.set_policy(pinned(&link.join("not/yet")));
+    assert_eq!(later, Ok(pinned(&project.join("not/yet"))));
+    let (field, rule) = (field_name!("excluded_projects"), Rule::Form);
+    let refused = storage.set_policy(pinned(&lost));
+    assert_eq!(refused, Err(Refused::Invalid { field, rule }));
+    storage.set_policy(pinned(&link)).unwrap();
+    for _ in 0..3 {
+        storage.look(true);
+        settled(&storage).await;
+    }
+    storage.clean_at_the_end();
+    assert!(artifact(&profile));
 }
 
 #[test]

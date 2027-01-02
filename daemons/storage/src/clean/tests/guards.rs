@@ -281,6 +281,33 @@ fn a_cache_on_another_mount_goes_by_way_of_a_folder_beside_it() {
 }
 
 #[test]
+fn a_pin_keeps_what_it_leads_to_however_it_is_written() {
+    use std::os::unix::fs::symlink;
+    let at = now() + 31 * DAY;
+    let keep = |pin: PathBuf, config: &Config| Config {
+        policy: Policy {
+            excluded_projects: vec![pin],
+            ..config.policy.clone()
+        },
+        ..config.clone()
+    };
+    for inside in [
+        "Projects",
+        "Projects/web",
+        "Projects/web/node_modules/pkg/lib",
+    ] {
+        let (_temp, config, modules) = node_modules();
+        let link = config.home.join("link");
+        symlink(config.home.join(inside), &link).unwrap();
+        let snapshot = measured(&config, at, &idle);
+        assert!(snapshot.candidates[0].eligible);
+        let run = run_all(&keep(link, &config), &snapshot, at);
+        assert_eq!((run.removed, run.skipped), (0, 1), "{inside}: {run:?}");
+        assert_eq!(files(&modules), 4, "{inside}");
+    }
+}
+
+#[test]
 fn a_cache_that_holds_something_pinned_is_left_out_whole() {
     let pinned = |config: &Config, path: &Path| Config {
         policy: Policy {

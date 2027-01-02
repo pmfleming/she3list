@@ -1,8 +1,8 @@
 use crate::{
     caches,
     model::{
-        Candidate, Config, GIB, Kind, NOTHING_LEFT, Policy, Reason, Report as _, Run, Snapshot,
-        Trigger, now, on_request, replan, revision, seconds, spare, valid,
+        Candidate, Config, GIB, Kind, NOTHING_LEFT, Pins, Policy, Reason, Report as _, Run,
+        Snapshot, Trigger, now, on_request, replan, revision, seconds, spare, valid,
     },
     scan,
     state::{self, Kept, Owner},
@@ -370,6 +370,8 @@ struct Pass<'a> {
     run: Run,
     checkpoint: Checkpoint<'a>,
     vault: Vault,
+    // What the owner keeps, where that is now.
+    pins: Pins,
     // Which units each band of the cleaned snapshot holds, when saved.
     membership: Option<Membership>,
 }
@@ -406,6 +408,7 @@ impl<'a> Pass<'a> {
                 failed: false,
             },
             vault,
+            pins: Pins::of(policy),
             membership: None,
         };
         if let Err(error) = state::recover(holder) {
@@ -551,7 +554,7 @@ impl<'a> Pass<'a> {
     }
     fn clean(&mut self, candidate: &Candidate) {
         let path = &candidate.path;
-        if !caches::recognized(self.config, candidate) || self.policy.pins(path) {
+        if !caches::recognized(self.config, candidate) || self.pins.hold(path) {
             self.run.skipped += 1;
             self.run
                 .note(format!("Preserved unrecognized path {}", path.display()));

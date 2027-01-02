@@ -14,7 +14,9 @@
 //     at the start does not know how that ended, and waits.
 // A mark is an empty file, which has room also on a full disk.
 use crate::{
-    model::{Config, Policy, Report as _, Run, Snapshot, attended_only, now, now_ms, valid},
+    model::{
+        Config, Policy, Report as _, Run, Snapshot, attended_only, now, now_ms, resolved, valid,
+    },
     units::Membership,
 };
 use anyhow::{Context, Result, ensure};
@@ -508,7 +510,12 @@ pub(crate) fn policy(holder: &Owner) -> Standing {
     let Numbered { generation, policy } = saved.unwrap_or_else(|| Numbered {
         // None has this number that was saved, and no plan of one.
         generation: 0,
-        policy: attended_only(&holder.config.policy),
+        policy: Policy {
+            excluded_projects: (holder.config.policy.excluded_projects.iter())
+                .map(|path| resolved(path).unwrap_or_else(|_| path.clone()))
+                .collect(),
+            ..attended_only(&holder.config.policy)
+        },
     });
     Standing {
         policy: match &doubt {

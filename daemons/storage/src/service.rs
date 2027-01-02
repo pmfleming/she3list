@@ -4,7 +4,8 @@ use crate::{
     clean::{self, Cleanup, Owners},
     course::{Course, Deadline},
     model::{
-        Config, Inventory, Policy, Run, Snapshot, Trigger, now, plan, replan, revision, seconds,
+        Config, Inventory, Policy, Run, Snapshot, Trigger, now, plan, replan, resolved, revision,
+        seconds,
     },
     scan,
     state::{self, Owner, Standing},
@@ -363,6 +364,7 @@ impl Storage {
     }
     pub(crate) fn set_policy(&self, policy: Policy) -> Answer<Policy, Busy> {
         policy.check()?;
+        let policy = where_it_leads(policy)?;
         let mut view = self.view();
         view.free(Busy::Running)?;
         let standing = state::policy(&self.holder);
@@ -633,6 +635,21 @@ impl Storage {
     }
 }
 
+// What is kept is where a path leads to, so a link to it keeps it too.
+fn where_it_leads(policy: Policy) -> Answer<Policy, Busy> {
+    let paths = policy.excluded_projects.iter().map(|path| resolved(path));
+    match paths.collect() {
+        Ok(excluded_projects) => Ok(Policy {
+            excluded_projects,
+            ..policy
+        }),
+        Err(_) => {
+            let field = field_name!("excluded_projects");
+            let rule = Rule::Form;
+            Err(Refused::Invalid { field, rule })
+        }
+    }
+}
 // Whom a request names, when what it names keeps the rules.
 fn valid_owners(owners: Option<Vec<PathBuf>>) -> Answer<Option<Vec<PathBuf>>, NotCleaned> {
     let rule = match owners.as_deref() {

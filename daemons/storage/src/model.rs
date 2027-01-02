@@ -4,6 +4,7 @@ use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 use shelllist_daemon_core::socket::{Never, Refused};
 use std::{
+    collections::HashSet,
     path::{Component, Path, PathBuf},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
@@ -108,6 +109,57 @@ impl Config {
             .iter()
             .any(|root| path.starts_with(root) && path != root)
     }
+}
+// Where a path leads to: what there is of it without symlinks, and then the rest.
+pub(crate) fn resolved(path: &Path) -> std::io::Result<PathBuf> {
+    for existing in path.ancestors() {
+        match std::fs::canonicalize(existing) {
+            Ok(real) => {
+                let rest = path.strip_prefix(existing).unwrap_or(Path::new(""));
+                let whole = real.join(rest);
+                return Ok(whole.components().as_path().into());
+            }
+            // A link that leads nowhere is not a place that does not exist yet.
+            Err(error)
+                if error.kind() == std::io::ErrorKind::NotFound
+                    && std::fs::symlink_metadata(existing).is_err() => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Err(std::io::ErrorKind::NotFound.into())
+}
+// What the owner keeps, found where it is now: a pin may be a link, or a place that is
+// mounted somewhere else too.
+pub(crate) struct Pins {
+    paths: Vec<PathBuf>,
+    // The pinned places, and everything that they are in.
+    pinned: HashSet<(u64, u64)>,
+    around: HashSet<(u64, u64)>,
+}
+impl Pins {
+    pub(crate) fn of(policy: &Policy) -> Self {
+        let mut paths = policy.excluded_projects.clone();
+        paths.extend(
+            (policy.excluded_projects.iter()).filter_map(|path| std::fs::canonicalize(path).ok()),
+        );
+        let places = |paths: &mut dyn Iterator<Item = &Path>| paths.filter_map(place).collect();
+        Self {
+            pinned: places(&mut paths.iter().map(PathBuf::as_path)),
+            around: places(&mut paths.iter().flat_map(|path| path.ancestors())),
+            paths,
+        }
+    }
+    // Whether removing `path` would take something that is kept.
+    pub(crate) fn hold(&self, path: &Path) -> bool {
+        (self.paths.iter()).any(|kept| path.starts_with(kept) || kept.starts_with(path))
+            || place(path).is_some_and(|it| self.around.contains(&it))
+            || (path.ancestors().filter_map(place)).any(|it| self.pinned.contains(&it))
+    }
+}
+fn place(path: &Path) -> Option<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt as _;
+    let meta = std::fs::metadata(path).ok()?;
+    Some((meta.dev(), meta.ino()))
 }
 // A policy from a file holds to the limits a caller's has to hold to.
 pub(crate) fn valid(policy: &Policy) -> Result<()> {
