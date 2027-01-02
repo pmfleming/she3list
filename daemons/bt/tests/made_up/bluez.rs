@@ -53,8 +53,16 @@ pub struct Held {
     /// The calls that were answered, in this order.
     pub answered: Arc<Mutex<Vec<String>>>,
     refused: Arc<Mutex<Vec<&'static str>>>,
+    /// Those that are not answered yet.
+    waiting: Arc<Mutex<Vec<String>>>,
+    /// The calls that are answered all the same.
+    let_through: Arc<Mutex<Vec<&'static str>>>,
     released: Arc<tokio::sync::Notify>,
 }
+
+/// What comes over the connection of the pairing agent, and so behind what the daemon says on
+/// its other one.
+pub const LATE_CANCEL: &str = "CancelPairing, and late";
 
 #[allow(dead_code)] // Only the in-process test holds any.
 impl Held {
@@ -67,6 +75,28 @@ impl Held {
     }
     pub fn refuse_nothing(&self) {
         lock(&self.refused).clear();
+    }
+    fn may(&self, method: &str) -> Result<(), Error> {
+        if lock(&self.refused).contains(&method) {
+            return Err(Error::Failed("made up".into()));
+        }
+        Ok(())
+    }
+    /// How many calls of it are not answered yet.
+    pub fn waiting(&self, method: &str) -> usize {
+        lock(&self.waiting)
+            .iter()
+            .filter(|it| *it == method)
+            .count()
+    }
+    /// How many calls of it there were that had to wait.
+    pub fn count(&self, method: &str) -> usize {
+        lock(&self.calls).iter().filter(|it| *it == method).count()
+    }
+    /// Answers one call, and holds the next ones.
+    pub fn answer_one(&self, method: &'static str) {
+        lock(&self.let_through).push(method);
+        self.released.notify_waiters();
     }
     /// From now on every call is answered, but not those from before.
     pub fn forget(&self) {
@@ -92,15 +122,26 @@ impl Held {
         let mut arrived = false;
         loop {
             let released = self.released.notified();
-            if !lock(&self.methods).contains(&method) {
+            let through = arrived && self.takes_its_turn(method);
+            if through || !lock(&self.methods).contains(&method) {
                 lock(&self.answered).push(method.into());
+                let mut waiting = lock(&self.waiting);
+                if arrived && let Some(place) = waiting.iter().position(|it| it == method) {
+                    waiting.remove(place);
+                }
                 return;
             }
             if !std::mem::replace(&mut arrived, true) {
                 lock(&self.calls).push(method.into());
+                lock(&self.waiting).push(method.into());
             }
             released.await;
         }
+    }
+    fn takes_its_turn(&self, method: &str) -> bool {
+        let mut through = lock(&self.let_through);
+        let place = through.iter().position(|it| *it == method);
+        place.map(|place| through.remove(place)).is_some()
     }
 }
 
@@ -162,6 +203,8 @@ impl Adapter {
         device: OwnedObjectPath,
         #[zbus(object_server)] server: &zbus::ObjectServer,
     ) -> Result<(), Error> {
+        self.held.pass("RemoveDevice").await;
+        self.held.may("RemoveDevice")?;
         server.remove::<Device, _>(device).await?;
         Ok(())
     }
@@ -294,8 +337,7 @@ impl Device {
         }
         lock(&self.link).connected = true;
         Ok(self.connected_changed(emitter).await?)
-    }
-    pub async fn heard(&self, emitter: &SignalEmitter<'_>) {
+    }    pub async fn heard(&self, emitter: &SignalEmitter<'_>) {
         let rssi = std::collections::HashMap::from([("RSSI", zbus::Variant::from(self.rssi))]);
         let interface = "org.bluez.Device1".try_into().unwrap();
         fdo::Properties::properties_changed(emitter, interface, rssi, (&[]).into())
@@ -320,8 +362,16 @@ impl Device {
         lock(&self.link).paired = true;
         Ok(self.paired_changed(&emitter).await?)
     }
-    async fn cancel_pairing(&self) -> Result<(), Error> {
-        self.radio.held.pass("CancelPairing").await;
+    async fn cancel_pairing(&self, #[zbus(header)] header: Header<'_>) -> Result<(), Error> {
+        let agent = lock(&self.radio.agent).clone().map(|(name, _)| name);
+        let of_agent = header.sender().map(|it| it.to_string()) == agent;
+        let method = if of_agent {
+            LATE_CANCEL
+        } else {
+            "CancelPairing"
+        };
+        self.radio.held.pass(method).await;
+        self.radio.held.may("CancelPairing")?;
         let pairing = lock(&self.link).pairing.clone();
         let pairing = pairing.ok_or_else(|| Error::DoesNotExist("made up".into()))?;
         pairing.notify_one();

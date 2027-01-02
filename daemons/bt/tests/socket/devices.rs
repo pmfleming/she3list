@@ -16,7 +16,7 @@ use shelllist_daemon_core::socket::{Ended, Event, Refused};
 
 use super::{
     ATTIC, BELL, Caller, KEYBOARD, LANTERN, NOBODY, Story, answer, ask,
-    bluez::{Connects, Error},
+    bluez::{self, Connects, Error},
     device, peer, until,
 };
 
@@ -486,4 +486,34 @@ async fn a_pairing_ends_with_its_connection_before_another_one_begins() {
         let last = asked.then().until(over).await.unwrap();
         assert_eq!(last.stage, Stage::Completed);
     }
+}
+
+/// BlueZ does not end a pairing that was given up, and the device is free after five seconds.
+/// What the daemon had to say about that one does not hit the next one.
+#[tokio::test]
+async fn a_pairing_after_one_that_was_left_is_not_cancelled() {
+    let mut story = Story::begins().await;
+    let keyboard = story.finds(KEYBOARD).await;
+    let pair = with(&keyboard, DeviceOperation::PAIR);
+    let held = story.radio.held.clone();
+    held.hold("Pair");
+    held.hold(bluez::LATE_CANCEL);
+    held.refuse("CancelPairing");
+    let mut asked = story.caller.ask::<OperateDevice>(&pair).await.unwrap();
+    let request_id = asked.answer().await.unwrap().unwrap().request_id;
+    story.is_held("Pair").await;
+    let which = RequestParams { request_id };
+    let left = ask::<CancelOperation>(&mut story.caller, &which).await;
+    assert_eq!(left.stage, Stage::Cancelled);
+
+    held.refuse_nothing();
+    let mut asked = story.caller.ask::<OperateDevice>(&pair).await.unwrap();
+    asked.answer().await.unwrap().unwrap();
+    until("the next pairing", async || held.count("Pair") == 2).await;
+    held.answer(bluez::LATE_CANCEL);
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    held.answer("Pair");
+    let over = |it: &Operation| it.stage.is_over();
+    let last = asked.then().until(over).await.unwrap();
+    assert_eq!(last.stage, Stage::Completed);
 }

@@ -2,7 +2,12 @@
 //!
 //! Each has a task of its own. So one that is given up is not only told to end: the task waits
 //! until BlueZ has answered, and nothing else is begun with the device before that.
-use std::{collections::HashMap, pin::pin, sync::Mutex, time::Duration};
+use std::{
+    collections::HashMap,
+    pin::{Pin, pin},
+    sync::Mutex,
+    time::Duration,
+};
 
 use anyhow::Result;
 use bt_api::refusals::Trouble;
@@ -40,10 +45,24 @@ impl Pairings {
         self.running().insert(device_key.to_owned(), ended);
         let bus = bus.clone();
         tasks.spawn("bluez-pairing", async move {
-            let _running = running;
-            if let Some(answer) = pair_or_cancel(&bus, &device, given_up).await {
-                let _ = answers.send(answer);
+            // BlueZ asks the agent of whoever wants the pairing, and that is on the connection of
+            // BlueR. So it is the one to ask for it.
+            let mut pairing = pin!(device.pair());
+            tokio::select! {
+                answer = &mut pairing => {
+                    let _ = answers.send(answer);
+                    return;
+                }
+                _ = given_up => {}
             }
+            if cancelled(&bus, &device, pairing.as_mut()).await {
+                return;
+            }
+            tracing::warn!("BlueZ did not end a pairing that was given up; leaving it");
+            // The device is free. To drop `pairing` now would have BlueR cancel once more, and by
+            // then that may be the next one. So it stays until BlueZ has answered it.
+            drop(running);
+            let _ = pairing.await;
         });
         match timeout(LIMIT, answer).await {
             Ok(Ok(answer)) => bluez_result(answer, "pair Bluetooth device"),
@@ -72,19 +91,14 @@ impl Pairings {
     }
 }
 
-/// The answer of BlueZ. `None`: nobody wanted it any more.
-async fn pair_or_cancel(
+/// Tells BlueZ to end `pairing` until it does, and whether it did in time.
+async fn cancelled(
     bus: &zbus::Connection,
     device: &BluezDevice,
-    given_up: oneshot::Receiver<()>,
-) -> Option<bluer::Result<()>> {
-    let mut pairing = pin!(device.pair());
-    tokio::select! {
-        answer = &mut pairing => return Some(answer),
-        _ = given_up => {}
-    }
+    mut pairing: Pin<&mut impl Future<Output = bluer::Result<()>>>,
+) -> bool {
     let path = path_of_device(device.adapter_name(), device.address());
-    let cancelled = timeout(CANCEL_LIMIT, async {
+    let ended = timeout(CANCEL_LIMIT, async {
         loop {
             let cancel = async {
                 let interface = Some("org.bluez.Device1");
@@ -100,9 +114,5 @@ async fn pair_or_cancel(
             }
         }
     });
-    if cancelled.await.is_err() {
-        // BlueR tells it once more when `pairing` goes.
-        tracing::warn!("BlueZ did not end a pairing that was given up; leaving it");
-    }
-    None
+    ended.await.is_ok()
 }
