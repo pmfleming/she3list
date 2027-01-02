@@ -45,6 +45,8 @@ const QUESTIONS_HAVE: Duration = Duration::from_secs(3);
 const WORK_HAS: Duration = Duration::from_secs(14);
 /// The answers are written by then, after which nobody is connected any more.
 const ANSWERS_HAVE: Duration = Duration::from_secs(1);
+/// What a caller leaves behind is released by then, and otherwise goes on beside the rest.
+const RELEASE_HAS: Duration = Duration::from_secs(1);
 /// The history is closed then, whoever still holds it.
 const HISTORY_IS_HELD: Duration = Duration::from_secs(20);
 /// And then the daemon goes, closed or not. The next start recovers what was written.
@@ -269,6 +271,7 @@ async fn serve(
     let daemon = Arc::new(ClipDaemon::new(api.clone(), ending.clone()));
     let limits = FrameLimits {
         closing: WORK_HAS + ANSWERS_HAVE,
+        cleanup: RELEASE_HAS,
         ..FrameLimits::default()
     };
     let serving = async {

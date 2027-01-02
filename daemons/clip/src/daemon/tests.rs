@@ -199,6 +199,22 @@ async fn a_daemon_that_stops_gives_the_answer_that_it_owes() {
     daemon.await.unwrap().unwrap();
 }
 
+/// What a caller has begun and left cannot hold the end, also if it cannot be ended.
+#[tokio::test]
+async fn what_a_caller_leaves_behind_does_not_keep_the_daemon_from_its_end() {
+    let (_finish, mut backend) = work(1);
+    let gate = DetailsGate::new(0);
+    backend.hooks.cancel_gate = Some(gate.clone());
+    let running = Running::start(backend).await;
+    let mut peer = running.peer().await;
+    peer.call::<Interactive>(&REGION).await.unwrap().unwrap();
+    let told = tokio::time::Instant::now();
+    running.stop().await;
+    gate.entered.notified().await;
+    let took = told.elapsed();
+    assert!(took < Duration::from_secs(5), "{took:?}");
+}
+
 /// Nobody waits for the answer, but the edit is not cut off.
 #[tokio::test]
 async fn a_daemon_that_stops_finishes_what_somebody_who_is_gone_has_asked() {
@@ -246,9 +262,11 @@ fn the_daemon_leaves_before_systemd_kills_it() {
     let killed = killed.and_then(|it| it.strip_suffix('s')).unwrap();
     let killed = Duration::from_secs(killed.parse().unwrap());
     assert!(super::CAPTURE_IS_FIRST < super::WORK_HAS);
+    let write = Duration::from_secs(2);
+    assert!(super::LAST_COPIES_HAVE + write <= super::WORK_HAS + super::ANSWERS_HAVE);
     // The connections count from when the door is closed, which waits for the capture.
     let closed = super::CAPTURE_IS_FIRST + super::WORK_HAS + super::ANSWERS_HAVE;
-    assert!(closed < super::HISTORY_IS_HELD);
+    assert!(closed + super::RELEASE_HAS < super::HISTORY_IS_HELD);
     assert!(super::HISTORY_IS_HELD < super::LEAVES);
     assert!(super::LEAVES + Duration::from_secs(4) <= killed);
 }

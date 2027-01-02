@@ -40,6 +40,7 @@ pub(crate) struct TestHooks {
     pub query_gate: Option<Arc<DetailsGate>>,
     pub operation_gate: Option<Arc<DetailsGate>>,
     pub replace_gate: Option<Arc<DetailsGate>>,
+    pub cancel_gate: Option<Arc<DetailsGate>>,
     operations: Option<Arc<TestOperations>>,
 }
 
@@ -430,6 +431,8 @@ impl ClipboardBackend for FakeBackend {
     }
 
     async fn cancel_operation(&self, _operation_id: &str) -> BackendResult<bool> {
+        #[cfg(test)]
+        DetailsGate::pass(self.hooks.cancel_gate.as_ref()).await;
         #[cfg(test)]
         if let Some(operations) = &self.hooks.operations {
             return operations.backend.cancel_operation(_operation_id).await;
