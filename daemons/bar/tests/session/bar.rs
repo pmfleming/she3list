@@ -5,19 +5,23 @@
 #[path = "bar/desktop.rs"]
 mod desktop;
 
-use std::path::Path;
+use std::{path::Path, time::Duration};
 
 use anyhow::{Context as _, Result};
-use bar_api::status::{
-    self, BarDaemon, HardwareChanged, Snapshot, Step,
-    audio::{self, AudioChanged, MuteRequest, NotAdjusted},
-    brightness::{self, BrightnessChanged, NotSet, PercentRequest},
-    media::{
-        self, Action, Choice, Choose, MOST_ART, MOST_PLAYERS, MediaChanged, MediaControlMode,
-        ModeRequest, NotChosen, NotOperated, Operate, Operated, Operation, PlaybackStatus, SetMode,
+use bar_api::{
+    published::Published,
+    status::{
+        self, BarDaemon, HardwareChanged, Snapshot, Step,
+        audio::{self, AudioChanged, MuteRequest, NotAdjusted},
+        brightness::{self, BrightnessChanged, NotSet, PercentRequest},
+        media::{
+            self, Action, Choice, Choose, MOST_ART, MOST_PLAYERS, MediaChanged, MediaControlMode,
+            MediaState, ModeRequest, NotChosen, NotOperated, Operate, Operated, Operation,
+            PlaybackStatus, SetMode,
+        },
+        search::{self, Catalog, Item, Keep, MOST_BYTES, MOST_ITEMS, Name, NotRanked, Query, Rank},
+        theme::{self, Colour, ThemeChanged, ThemeRequest},
     },
-    search::{self, Catalog, Item, Keep, MOST_BYTES, MOST_ITEMS, Name, NotRanked, Query, Rank},
-    theme::{self, Colour, ThemeChanged, ThemeRequest},
 };
 use shelllist_daemon_core::{
     api::Call as _,
@@ -26,7 +30,7 @@ use shelllist_daemon_core::{
 };
 use tokio::{process::Child, time::timeout};
 
-use crate::support::{self, Session, falls_behind, no, peer::PATIENCE, terminate};
+use crate::support::{self, Session, falls_behind, no, peer::PATIENCE, terminate, within};
 use desktop::{Desktop, FIRST, SECOND};
 
 type Peer = support::peer::Peer<BarDaemon>;
@@ -393,12 +397,23 @@ async fn the_largest_answer_arrives() -> Result<()> {
     let mut daemon = start(&session)?;
     let mut peer = session.peer(BarDaemon).await?;
     let mut states = peer.watch::<MediaChanged>(&()).await?;
-    // They come one after the other, and the last ones push out the one that has no picture.
-    let told = states.until(|it| {
-        it.players.len() == most && it.players.last().is_some_and(|it| it.art_url == picture)
-    });
-    let told = told.await?;
-    assert_eq!(told.active_player.as_deref(), Some(FIRST));
+    // The last ones push out the one that has no picture.
+    let all_are_there = |it: &Published<MediaState>| {
+        it.active_player.as_deref() == Some(FIRST)
+            && it.players.len() == most
+            && it.players.last().is_some_and(|it| it.art_url == picture)
+    };
+    within(async || {
+        let told = states.state();
+        if let Ok(told) = timeout(Duration::from_secs(5), told).await {
+            return Ok(Some(told?).filter(all_are_there));
+        }
+        let heard = peer.call::<Snapshot>(&()).await?.map_err(no)?.media;
+        let is_heard = |bus: &str| heard.players.iter().any(|it| it.id == bus);
+        desktop.speak_up(is_heard).await?;
+        Ok(None)
+    })
+    .await?;
     let answer = peer.call::<Snapshot>(&()).await?;
     assert!(Snapshot::write_answer(&answer)?.length() > 30 * MOST_ART);
     let players = answer.map_err(no)?.media.state.players;

@@ -532,7 +532,7 @@ async fn the_command_for_a_key_asks_the_daemon() -> Result<()> {
 async fn whoever_falls_behind_hears_what_it_missed_and_then_the_whole_state() -> Result<()> {
     let session = Session::new().await?;
     let desktop = Desktop::serve(&session).await?;
-    let title = "x".repeat(60_000);
+    let title = "x".repeat(200_000);
     desktop.rename(&title);
     let mut daemon = start(&session, false)?;
     let peer = ready(&session).await?;

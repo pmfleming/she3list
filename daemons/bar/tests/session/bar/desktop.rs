@@ -113,7 +113,8 @@ async fn play(
 }
 
 pub struct Desktop {
-    players: Vec<zbus::Connection>,
+    /// Each with its name on the bus.
+    players: Vec<(String, zbus::Connection)>,
     pub done: Done,
     root: PathBuf,
 }
@@ -132,7 +133,7 @@ impl Desktop {
                 done: Arc::clone(&done),
                 picture: String::new(),
             };
-            players.push(play(session, bus, name, player).await?);
+            players.push((bus.into(), play(session, bus, name, player).await?));
         }
         let desktop = Self {
             players,
@@ -164,8 +165,24 @@ impl Desktop {
                 picture: picture.into(),
             };
             let bus = format!("org.mpris.MediaPlayer2.more{number}");
-            self.players
-                .push(play(session, &bus, "More", player).await?);
+            let player = play(session, &bus, "More", player).await?;
+            self.players.push((bus, player));
+        }
+        Ok(())
+    }
+
+    /// The players that are not `heard` say that something changed. On a busy machine one answers
+    /// so late that the daemon goes on without it, until it hears of it again.
+    pub async fn speak_up(&self, heard: impl Fn(&str) -> bool) -> Result<()> {
+        for (bus, player) in &self.players {
+            if !heard(bus) {
+                let server = player.object_server();
+                let shown = server
+                    .interface::<_, Player>("/org/mpris/MediaPlayer2")
+                    .await?;
+                let emitter = shown.signal_emitter();
+                shown.get().await.playback_status_changed(emitter).await?;
+            }
         }
         Ok(())
     }

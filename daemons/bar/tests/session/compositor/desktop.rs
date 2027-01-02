@@ -25,6 +25,8 @@ pub const SIGNATURE: &str = "test";
 struct Screen {
     monitors: Value,
     workspaces: Value,
+    /// `workspaces` as it is told. To write a long title takes a test longer than the daemon waits.
+    told_workspaces: String,
     windows: Value,
     options: Map<String, Value>,
 }
@@ -72,6 +74,7 @@ impl Screen {
                 "activeWorkspace": {"id": 1, "name": "1"}, "specialWorkspace": {"id": 0, "name": ""},
             }]),
             workspaces: json!([workspace(1)]),
+            told_workspaces: json!([workspace(1)]).to_string(),
             windows: json!([]),
             options: options
                 .map(|(key, value)| (key.into(), value))
@@ -98,7 +101,7 @@ impl Screen {
     fn read(&self, request: &str) -> String {
         match request {
             "j/monitors" | "j/monitors all" => self.monitors.to_string(),
-            "j/workspaces" => self.workspaces.to_string(),
+            "j/workspaces" => self.told_workspaces.clone(),
             "j/clients" => self.windows.to_string(),
             "j/activewindow" => "{}".into(),
             "j/workspacerules" => "[]".into(),
@@ -114,6 +117,7 @@ impl Screen {
         let all = self.workspaces.as_array_mut().unwrap();
         if all.iter().all(|it| it["id"] != id) {
             all.push(workspace(id));
+            self.told_workspaces = self.workspaces.to_string();
         }
     }
 
@@ -309,6 +313,7 @@ impl Desktop {
         for workspace in screen.workspaces.as_array_mut().unwrap() {
             workspace["lastwindowtitle"] = title.into();
         }
+        screen.told_workspaces = screen.workspaces.to_string();
         drop(screen);
         let _ = self.events.send("windowtitle>>0x1\n".into());
     }

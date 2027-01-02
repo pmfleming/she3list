@@ -147,7 +147,7 @@ const CHANGES: usize = 24;
 /// of every change meanwhile.
 ///
 /// Many answers of `C` wait for the slow caller before all that. One that reads nothing at all for
-/// 5 seconds is let go, so on a slow machine it takes some of them every 2 seconds.
+/// 5 seconds is let go, so on a slow machine it takes some of them every 3 seconds.
 pub async fn falls_behind<D, C, W, T>(
     session: &Session,
     daemon: D,
@@ -168,8 +168,16 @@ where
     let bytes = C::write_answer(&other.call::<C>(&()).await?)?.length();
     ensure!(bytes > 30 * 1024, "{bytes} bytes do not fill the socket");
     slow.hang();
-    for _ in 0..60 {
-        slow.ask::<C>(&()).await?;
+    // As many at once as a connection has room for, and the same again when they are done.
+    for _ in 0..2 {
+        for _ in 0..60 {
+            slow.ask::<C>(&()).await?;
+        }
+        ensure!(
+            other.call::<C>(&()).await?.is_ok(),
+            "{} is refused",
+            C::NAME
+        );
     }
     let changes = async {
         for number in 0..CHANGES {
@@ -182,7 +190,7 @@ where
     };
     let sips = async {
         loop {
-            sleep(Duration::from_secs(2)).await;
+            sleep(Duration::from_secs(3)).await;
             slow.sip();
         }
     };
