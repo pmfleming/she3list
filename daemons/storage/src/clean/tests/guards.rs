@@ -129,7 +129,7 @@ fn what_is_moved_out_of_a_cache_before_it_goes_is_left_alone() {
 
 // Runs a test of this file again where it may mount something. It is this user's own
 // little world: nobody else sees what is mounted there. True inside of it.
-fn where_mounts_are_private(test: &str) -> bool {
+pub(super) fn where_mounts_are_private(test: &str) -> bool {
     const INSIDE: &str = "STORAGE_TEST_MOUNTS";
     if std::env::var_os(INSIDE).is_some() {
         return true;
@@ -147,7 +147,7 @@ fn where_mounts_are_private(test: &str) -> bool {
         println!("SKIPPED {test}: nothing can be mounted here, as in the sandbox of Nix");
         return false;
     }
-    let name = format!("clean::tests::guards::{test}");
+    let name = format!("clean::tests::{test}");
     let output = world()
         .arg(std::env::current_exe().unwrap())
         .args(["--exact", &name, "--nocapture"])
@@ -162,7 +162,7 @@ fn where_mounts_are_private(test: &str) -> bool {
     );
     false
 }
-fn mount(what: &[&str], at: &Path) {
+pub(super) fn mount(what: &[&str], at: &Path) {
     let mut command = std::process::Command::new("mount");
     let output = command.args(what).arg(at).output().unwrap();
     assert!(output.status.success(), "{output:?}");
@@ -179,7 +179,7 @@ fn treasure(config: &Config) -> PathBuf {
 
 #[test]
 fn what_is_mounted_in_a_cache_is_not_the_cache() {
-    if !where_mounts_are_private("what_is_mounted_in_a_cache_is_not_the_cache") {
+    if !where_mounts_are_private("guards::what_is_mounted_in_a_cache_is_not_the_cache") {
         return;
     }
     let at = now() + 31 * DAY;
@@ -245,7 +245,9 @@ fn run_all(config: &Config, snapshot: &Snapshot, at: u64) -> Run {
 
 #[test]
 fn a_cache_on_another_mount_goes_by_way_of_a_folder_beside_it() {
-    if !where_mounts_are_private("a_cache_on_another_mount_goes_by_way_of_a_folder_beside_it") {
+    if !where_mounts_are_private(
+        "guards::a_cache_on_another_mount_goes_by_way_of_a_folder_beside_it",
+    ) {
         return;
     }
     let at = now() + 31 * DAY;
@@ -360,7 +362,7 @@ fn a_cache_that_holds_something_pinned_is_left_out_whole() {
 
 #[test]
 fn a_file_that_is_mounted_in_a_cache_keeps_all_of_it() {
-    if !where_mounts_are_private("a_file_that_is_mounted_in_a_cache_keeps_all_of_it") {
+    if !where_mounts_are_private("guards::a_file_that_is_mounted_in_a_cache_keeps_all_of_it") {
         return;
     }
     let at = now() + 31 * DAY;
@@ -402,7 +404,7 @@ fn a_file_that_is_mounted_in_a_cache_keeps_all_of_it() {
 
 #[test]
 fn what_is_on_a_disk_that_is_away_for_a_while_is_known_when_it_comes_back() {
-    let test = "what_is_on_a_disk_that_is_away_for_a_while_is_known_when_it_comes_back";
+    let test = "guards::what_is_on_a_disk_that_is_away_for_a_while_is_known_when_it_comes_back";
     if !where_mounts_are_private(test) {
         return;
     }

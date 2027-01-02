@@ -350,5 +350,6 @@ mod guards;
 mod left;
 mod locks;
 mod pressure;
+mod room;
 mod sessions;
 mod stopped;

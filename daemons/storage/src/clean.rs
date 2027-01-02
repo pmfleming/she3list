@@ -17,6 +17,7 @@ use std::{
 };
 
 mod remove;
+mod reserve;
 mod vault;
 use remove::SLICE;
 #[cfg(test)]
@@ -575,6 +576,7 @@ impl<'a> Pass<'a> {
             self.clean_whole(candidate);
         }
         self.run.cancelled |= self.stop();
+        self.vault.keep_room();
         self.save_progress();
     }
     fn clean_whole(&mut self, candidate: &Candidate) {

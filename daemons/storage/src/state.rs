@@ -43,6 +43,8 @@ const MARK: &str = "she3list-storage-format";
 const OLDER_MARK: &str = "generation-";
 // What is on its way out of a cache. See `clean::vault`.
 const REMOVALS: &str = "removals";
+// Room for the record of a removal. See `clean::reserve`.
+const RESERVE: &str = "reserve";
 // A policy is being saved, or something else is in doubt. What it says is why.
 const DOUBT: &str = "policy.in-doubt";
 // Something that the daemon has begun by itself goes on.
@@ -133,6 +135,9 @@ impl Owner {
     }
     pub(crate) fn removals(&self) -> PathBuf {
         self.at(REMOVALS)
+    }
+    pub(crate) fn reserve(&self) -> PathBuf {
+        self.at(RESERVE)
     }
     fn doubt(&self) -> Option<String> {
         let doubt = self.doubt.lock().unwrap_or_else(PoisonError::into_inner);

@@ -9,6 +9,7 @@
 //   <n>.held  moved and not compared yet. It is not deleted: after a crash it goes back
 //   <n>.gone  compared. It is deleted, by a later cleanup too, if that one may
 //   <n>.upto  a link to the folder in it where its deletion was stopped. Its ctime says when
+use super::reserve::Reserve;
 use crate::{
     model::{Kind, Pins, now, on_request},
     state::Owner,
@@ -388,9 +389,7 @@ impl Place {
             );
             Ok(())
         };
-        write()
-            .inspect_err(|_| self.forget(stem))
-            .context("What it is cannot be written down")
+        write().inspect_err(|_| self.forget(stem))
     }
     fn forget(&self, stem: &str) {
         for state in [UPTO, FROM, IN, OF] {
@@ -646,6 +645,7 @@ pub(super) struct Vault {
     places: Vec<Place>,
     // Folders beside a cache whose disk is not there now.
     away: Vec<PathBuf>,
+    reserve: Reserve,
     id: String,
     count: usize,
 }
@@ -665,12 +665,19 @@ impl Vault {
                 Err(path) => away.push(path),
             }
         }
+        let reserve = Reserve::of(holder);
+        reserve.make();
         Ok(Self {
             places,
             away,
+            reserve,
             id: id.into(),
             count: 0,
         })
+    }
+    // Once something has gone there may be room again for what is kept.
+    pub(super) fn keep_room(&self) {
+        self.reserve.make();
     }
     // The folder on `mount`: the one in the state folder if that is where it is, since a
     // move never goes from one mount to another. Else one in `near`.
@@ -684,7 +691,11 @@ impl Vault {
             "It is on a mount of its own"
         );
         let name = format!("{ELSEWHERE}{}", self.id);
-        mkdirat(&folder, &name, Mode::RWXU)?;
+        // Its disk may be another one than that of the state, and then what is kept here is no
+        // room there.
+        (self.reserve)
+            .with_room(|| Ok(mkdirat(&folder, &name, Mode::RWXU)?))
+            .context("No place for the removal")?;
         let made = self.record(&folder, near.join(&name));
         if made.is_err() {
             let _ = unlinkat(&folder, &name, AtFlags::REMOVEDIR);
@@ -699,7 +710,7 @@ impl Vault {
         let home = &self.places[0].folder;
         let (ours, parent) = (Seen::of(&folder)?, Seen::of(parent)?);
         let record = OsString::from(format!("at-{}-{}", identity(&ours), identity(&parent)));
-        symlinkat(&path, home, &record)?;
+        (self.reserve).with_room(|| Ok(symlinkat(&path, home, &record)?))?;
         home.sync_all()?;
         Place::new(folder, path, Some(record))
     }
@@ -721,9 +732,21 @@ impl Vault {
         self.count += 1;
         let (taken, place) = (Taken { place, stem }, &self.places[place]);
         let stem = taken.stem.as_str();
-        place.write_down(stem, record)?;
+        (self.reserve)
+            .with_room(|| place.write_down(stem, record))
+            .context("What it is cannot be written down")?;
         let (held, flags) = (name(stem, HELD), RenameFlags::NOREPLACE);
-        if let Err(error) = renameat_with(&parent, original, &place.folder, held, flags) {
+        let held = held.as_str();
+        let go = || {
+            Ok(renameat_with(
+                &parent,
+                original,
+                &place.folder,
+                held,
+                flags,
+            )?)
+        };
+        if let Err(error) = self.reserve.with_room(go) {
             place.forget(stem);
             return Err(error).context("Artifact cannot be moved");
         }
@@ -884,6 +907,7 @@ const MOST_LEFTOVERS: usize = 64;
 impl Drop for Vault {
     // Nothing of ours stays beside a cache once it is empty.
     fn drop(&mut self) {
+        self.reserve.make();
         let home = &self.places[0].folder;
         for place in &self.places[1..] {
             let parent = place.path.parent().map(directory);
