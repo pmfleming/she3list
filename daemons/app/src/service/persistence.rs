@@ -179,7 +179,7 @@ impl ApplicationService {
                 history.opened(ASKED_WAIT),
             );
             let turn = history.answering().await;
-            self.settle_question().await;
+            self.look_at_history().await;
             let Some(open) = self.told_question() else {
                 return Err(Refused::Said(self.no_question(question)));
             };
@@ -192,7 +192,7 @@ impl ApplicationService {
             let Look::Unreadable(found) = history.look() else {
                 continue;
             };
-            tracing::warn!(why = ?found.why, "the person gives the history up, and it begins empty");
+            tracing::warn!(why = ?found.why, "the person has chosen to begin an empty history");
             return match history.give_up(found.found_ms, &turn).await {
                 Ok(true) => Ok(()),
                 Ok(false) => Err(Refused::Said(NotAnswered::Readable)),
@@ -253,9 +253,8 @@ impl ApplicationService {
         Ok(())
     }
 
-    /// Find out whether there is a question about the history, and write down what the next start
-    /// has to know of it. `false`: try again later.
-    async fn settle_question(&self) -> bool {
+    /// Find out whether there is a question about the history. `false`: try again later.
+    async fn look_at_history(&self) -> bool {
         let (preferences, history) = (&self.databases.preferences, &self.databases.history);
         let mut known = self.history_question.known.lock().await;
         let known = &mut *known;
@@ -293,16 +292,27 @@ impl ApplicationService {
         };
         let told = self.history_question.told.lock();
         *told.unwrap_or_else(std::sync::PoisonError::into_inner) = now;
-        let Some(ready) = ready.ok().filter(|_| known.stored != known.open) else {
+        true
+    }
+
+    /// Write down what the next start has to know of the question. `false`: try again later.
+    async fn store_question(&self) -> bool {
+        let preferences = &self.databases.preferences;
+        let mut known = self.history_question.known.lock().await;
+        let Ok(ready) = preferences.ready() else {
             return true;
         };
+        // What another opening has is read first.
+        if known.read_from != ready.opening() || known.stored == known.open {
+            return true;
+        }
         known.read_from = 0;
         if let Err(error) = question::keep(preferences, &ready, known.open.as_ref()).await {
             tracing::warn!(%error, "the question about the history could not be written down");
             return false;
         }
         known.read_from = ready.opening();
-        known.stored.clone_from(&known.open);
+        known.stored = known.open.clone();
         true
     }
 
@@ -319,7 +329,7 @@ impl ApplicationService {
     pub(super) async fn settle_persistence(&self) -> bool {
         self.databases.preferences.unfence();
         self.databases.history.unfence();
-        let settled = self.settle_question().await;
+        let looked = self.look_at_history().await;
         self.persistence_changes.send_if_modified(|last| {
             // In here, so that of two who tell it the last one has looked last.
             let state = self.kept();
@@ -327,6 +337,8 @@ impl ApplicationService {
             *last = state;
             changed
         });
+        // Nobody waits for the disk to hear of it.
+        let settled = self.store_question().await && looked;
         if self.databases.preferences.ready().is_err() {
             return settled;
         }

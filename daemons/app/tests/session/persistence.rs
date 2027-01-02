@@ -473,7 +473,9 @@ async fn a_person_begins_an_empty_history_over_the_socket() -> Result<()> {
     let history = session.state_path("she3list/she3list.apphistory.db");
     ensure!(!fs::read(history)?.starts_with(b"not a database"));
     assert_eq!(points(&mut peer).await?, []);
-    ensure!(fs::read_to_string(&journal)?.contains("the person gives the history up"));
+    ensure!(
+        fs::read_to_string(&journal)?.contains("the person has chosen to begin an empty history")
+    );
     let late = answer_history(&mut peer, &asked, HistoryAnswer::Wait).await?;
     assert_eq!(late, Err(Refused::Said(NotAnswered::BegunEmpty)));
     session.terminate().await
