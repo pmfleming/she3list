@@ -25,12 +25,14 @@ static std::string heard(int fd) {
 }
 
 static bool ready(const char* address) {
-    g_shelllistNotify.clear();
     setenv("NOTIFY_SOCKET", address, 1);
-    const bool told = shelllistNotifyReady();
+    shelllistTakeNotifySocket();
+    // From here on, and not only when it is ready.
     assert(!getenv("NOTIFY_SOCKET"));
     assert(system("test -z \"${NOTIFY_SOCKET+set}\"") == 0);
-    return told;
+    g_shelllistReady.reset();
+    assert(shelllistNotifyWell() == 0);
+    return shelllistNotifyReady();
 }
 
 int main() {
@@ -41,14 +43,14 @@ int main() {
     assert(ready(""));
     for (const char* bad : {"notify", "./notify", "@", "vsock:2:1"})
         assert(!ready(bad));
-    assert(shelllistNotifyWell(g_shelllistReady + 1h) == 0);
+    assert(shelllistNotifyWell(std::chrono::steady_clock::now() + 1h) == 0);
     assert(heard(socket) == "nothing");
 
     const std::string name = "@hypridle-ready-test-" + std::to_string(getpid());
     const int abstract = listen(name);
     assert(ready(name.c_str()));
     assert(heard(abstract).starts_with("READY=1\n"));
-    const auto begun = g_shelllistReady;
+    const auto begun = *g_shelllistReady;
     assert(shelllistNotifyWell(begun + 59s) == 0 && heard(abstract) == "nothing");
 
     // While the queue is full it goes on, and tells it later.
@@ -65,6 +67,6 @@ int main() {
     // A systemd that is gone is an error once, and then it is left alone.
     assert(ready(name.c_str()));
     close(abstract);
-    assert(shelllistNotifyWell(g_shelllistReady + 60s) == ECONNREFUSED);
-    assert(shelllistNotifyWell(g_shelllistReady + 65s) == 0);
+    assert(shelllistNotifyWell(*g_shelllistReady + 60s) == ECONNREFUSED);
+    assert(shelllistNotifyWell(*g_shelllistReady + 65s) == 0);
 }

@@ -6,6 +6,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <cstddef>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <sys/socket.h>
@@ -17,10 +18,19 @@ inline bool shelllistManagedConfig() {
     return value && std::strcmp(value, "1") == 0;
 }
 
-// The notify socket of this process, from when it has said that it is ready until it
-// has said that it runs well. Empty before and after, and when it was given none.
+// The notify socket of this process, from its start until it has said that it runs well.
+// Empty after that, and when it was given none.
 inline std::string g_shelllistNotify;
-inline std::chrono::steady_clock::time_point g_shelllistReady;
+// Since when it is ready.
+inline std::optional<std::chrono::steady_clock::time_point> g_shelllistReady;
+
+// The first thing that hypridle does, before it listens for anything that starts a program:
+// what it starts must not speak to systemd in its name.
+inline void shelllistTakeNotifySocket() {
+    const char* given = std::getenv("NOTIFY_SOCKET");
+    g_shelllistNotify = given ? given : "";
+    unsetenv("NOTIFY_SOCKET");
+}
 
 // Only an absolute path and an abstract name are an address. 0, or the error.
 inline int shelllistTell(const std::string& path, std::string_view message, int flags) {
@@ -44,15 +54,10 @@ inline int shelllistTell(const std::string& path, std::string_view message, int 
 }
 
 inline bool shelllistNotifyReady() {
-    const char* given = std::getenv("NOTIFY_SOCKET");
-    const std::string path = given ? given : "";
-    // What hypridle starts from now on must not speak to systemd in its name.
-    unsetenv("NOTIFY_SOCKET");
-    if (path.empty())
+    if (g_shelllistNotify.empty())
         return true; // Running manually, outside a notify-type unit.
-    if (shelllistTell(path, "READY=1\nSTATUS=Idle listeners and session integration initialized", 0))
+    if (shelllistTell(g_shelllistNotify, "READY=1\nSTATUS=Idle listeners and session integration initialized", 0))
         return false;
-    g_shelllistNotify = path;
     g_shelllistReady = std::chrono::steady_clock::now();
     return true;
 }
@@ -62,7 +67,7 @@ inline bool shelllistNotifyReady() {
 // holds up: while the queue of systemd is full, the next call tries again. The error, if it
 // could not be told.
 inline int shelllistNotifyWell(std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now()) {
-    if (g_shelllistNotify.empty() || now - g_shelllistReady < std::chrono::seconds(60))
+    if (g_shelllistNotify.empty() || !g_shelllistReady || now - *g_shelllistReady < std::chrono::seconds(60))
         return 0;
     const int error = shelllistTell(g_shelllistNotify, "RESTART_RESET=1", MSG_DONTWAIT);
     if (error == EAGAIN)

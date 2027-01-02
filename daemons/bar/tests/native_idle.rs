@@ -28,6 +28,8 @@ use protocol::{
 };
 type Listeners = Arc<Mutex<Vec<(u32, Notification)>>>;
 struct Compositor(Listeners);
+/// The time of a listener, in milliseconds, whose user is idle from the first moment.
+const EARLY: u32 = 789_000;
 impl GlobalDispatch<Notifier, ()> for Compositor {
     fn bind(
         _: &mut Self,
@@ -77,7 +79,12 @@ impl Dispatch<Notifier, ()> for Compositor {
         if let ext_idle_notifier_v1::Request::GetIdleNotification { id, timeout, .. }
         | ext_idle_notifier_v1::Request::GetInputIdleNotification { id, timeout, .. } = request
         {
-            state.0.lock().unwrap().push((timeout, data.init(id, ())));
+            let notification = data.init(id, ());
+            if timeout == EARLY {
+                // So it is heard while hypridle still starts.
+                notification.idled();
+            }
+            state.0.lock().unwrap().push((timeout, notification));
         }
     }
 }
@@ -132,6 +139,19 @@ fn notification(listeners: &Listeners, timeout: u32) -> Notification {
         .unwrap()
         .1
         .clone()
+}
+
+/// What a program that hypridle has started wrote.
+async fn written(path: &std::path::Path) -> String {
+    let told = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            match std::fs::read_to_string(path) {
+                Ok(told) if told.ends_with('\n') => break told,
+                _ => tokio::time::sleep(Duration::from_millis(10)).await,
+            }
+        }
+    });
+    told.await.expect("the callback ran")
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -195,18 +215,26 @@ async fn native_control_preserves_cookies_and_base_listeners_and_cancels_activit
         }
     }));
     let config = dir.path().join("hypridle.conf");
-    std::fs::write(&config, "general {\n inhibit_sleep = 0\n}\nlistener {\n timeout = 123\n on-timeout = true\n}\nlistener {\n timeout = 456\n on-timeout = true\n}\n").unwrap();
+    let early = dir.path().join("early");
+    let rules = "general {\n inhibit_sleep = 0\n}\nlistener {\n timeout = 123\n on-timeout = true\n}\nlistener {\n timeout = 456\n on-timeout = true\n}\n";
+    let rule = format!(
+        "listener {{\n timeout = 789\n on-timeout = {}\n}}\n",
+        early.display()
+    );
+    std::fs::write(&config, [rules, &rule].concat()).unwrap();
     let callback = dir.path().join("callback");
-    std::fs::write(
-        &callback,
-        format!(
-            "#!/bin/sh\nprintf '%s\\n' \"$* ${{NOTIFY_SOCKET-}}\" >> '{}'\n",
-            dir.path().join("calls").display()
-        ),
-    )
-    .unwrap();
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(&callback, std::fs::Permissions::from_mode(0o700)).unwrap();
+    for (program, told) in [(&callback, "calls"), (&early, "told-early")] {
+        std::fs::write(
+            program,
+            format!(
+                "#!/bin/sh\nprintf '%s\\n' \"$* ${{NOTIFY_SOCKET-}}\" >> '{}'\n",
+                dir.path().join(told).display()
+            ),
+        )
+        .unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(program, std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
     let ready = tokio::net::UnixDatagram::bind(dir.path().join("notify")).unwrap();
     let log_path = dir.path().join("hypridle.log");
     let log = std::fs::File::create(&log_path).unwrap();
@@ -243,6 +271,9 @@ async fn native_control_preserves_cookies_and_base_listeners_and_cancels_activit
             std::fs::read_to_string(&log_path).unwrap()
         ),
     }
+    // What was started before it was ready cannot speak to systemd in its name either.
+    let told = written(&dir.path().join("told-early")).await;
+    assert!(!told.contains("/notify"), "it can speak to systemd: {told}");
     let control = zbus::Proxy::new(
         &client,
         "org.laufan.Hypridle",
@@ -286,16 +317,7 @@ async fn native_control_preserves_cookies_and_base_listeners_and_cancels_activit
     notification(&listeners, 45 * 60000).idled();
     let idle = state(&control).await;
     assert!(idle.4);
-    let calls = dir.path().join("calls");
-    let told = tokio::time::timeout(Duration::from_secs(5), async {
-        loop {
-            match std::fs::read_to_string(&calls) {
-                Ok(told) if told.ends_with('\n') => break told,
-                _ => tokio::time::sleep(Duration::from_millis(10)).await,
-            }
-        }
-    });
-    let told = told.await.expect("the callback ran");
+    let told = written(&dir.path().join("calls")).await;
     assert!(!told.contains("/notify"), "it can speak to systemd: {told}");
     let _: () = control
         .call("SetTimeout", &(idle.1.clone(), 45u32))

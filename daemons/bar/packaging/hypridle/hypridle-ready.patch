@@ -7,7 +7,15 @@
  #include "../helpers/Log.hpp"
  #include "../config/ConfigManager.hpp"
  #include "csignal"
-@@ -140,6 +141,20 @@
+@@ -22,6 +23,7 @@
+ }
+ 
+ void CHypridle::run() {
++    shelllistTakeNotifySocket();
+     m_sWaylandState.registry = makeShared<CCWlRegistry>((wl_proxy*)wl_display_get_registry(m_sWaylandState.display));
+     m_sWaylandState.registry->setGlobal([this](CCWlRegistry* r, uint32_t name, const char* interface, uint32_t version) {
+         const std::string IFACE = interface;
+@@ -140,6 +142,20 @@
      setupShelllistControl();
      if (m_inhibitSleepBehavior != SLEEP_INHIBIT_NONE)
          inhibitSleep();
@@ -28,7 +36,7 @@
      enterEventLoop();
  }
  
-@@ -184,6 +199,9 @@
+@@ -184,6 +200,9 @@
              if (m_bTerminate)
                  break;
  
