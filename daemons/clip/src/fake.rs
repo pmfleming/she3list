@@ -445,6 +445,7 @@ fn told(details: &EntryDetails) -> EntryDetails {
         entry: details.entry.clone(),
         text: text.map(|it| Secret::new(it.reveal_secret().clone())),
         files: vec![],
+        files_left_out: 0,
         image: details.image,
         preview_truncated: details.preview_truncated,
     }
@@ -481,6 +482,7 @@ pub(crate) fn text_entry(text: &str) -> EntryDetails {
         },
         text: Some(Secret::new(text.into())),
         files: vec![],
+        files_left_out: 0,
         image: None,
         preview_truncated: false,
     }

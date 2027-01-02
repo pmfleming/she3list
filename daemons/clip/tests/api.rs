@@ -42,6 +42,7 @@ fn entry(id: &str, kind: EntryKind, text: Option<&str>) -> EntryDetails {
         },
         text: text.map(|it| Secret::new(it.to_owned())),
         files: vec![],
+        files_left_out: 0,
         image: None,
         preview_truncated: false,
     }

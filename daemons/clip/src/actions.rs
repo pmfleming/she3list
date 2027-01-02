@@ -733,19 +733,26 @@ fn is_for(details: &EntryDetails, action: EntryAction) -> bool {
         EntryAction::Paste => kind != EntryKind::Binary,
         EntryAction::ImageAsFile | EntryAction::Annotate => kind == EntryKind::Image,
         EntryAction::OpenUrl => kind == EntryKind::Link,
-        EntryAction::OpenFile | EntryAction::RevealFile => !details.files.is_empty(),
+        EntryAction::OpenFile | EntryAction::RevealFile => files_named(details) > 0,
     }
 }
 
-fn selected_file(details: &EntryDetails, index: Option<usize>) -> Result<&FilePreview, Invalid> {
-    let file = details.files.get(index.unwrap_or_default());
-    file.ok_or_else(|| Invalid {
-        field: field_name!("file_index"),
-        rule: Rule::Range {
-            least: 0,
-            most: details.files.len() as i64 - 1,
-        },
-    })
+fn files_named(details: &EntryDetails) -> usize {
+    details.files.len() + details.files_left_out as usize
+}
+
+fn selected_file(details: &EntryDetails, index: Option<usize>) -> Answer<&FilePreview, NotActed> {
+    let index = index.unwrap_or_default();
+    match details.files.get(index) {
+        Some(file) => Ok(file),
+        None if index < files_named(details) => Err(Refused::Said(NotActed::FileLeftOut)),
+        None => {
+            let field = field_name!("file_index");
+            let most = files_named(details) as i64 - 1;
+            let rule = Rule::Range { least: 0, most };
+            Err(Invalid { field, rule }.into())
+        }
+    }
 }
 
 fn validate_query(query: &str, limit: usize) -> Result<(), Invalid> {

@@ -155,10 +155,14 @@ pub(super) fn entry_details(stored: StoredEntry, max_text_bytes: usize) -> Entry
         Err(_) => None,
     };
     let content = ResolvedContent::resolve(&stored.mime, bytes, MAX_THUMBNAIL_BYTES);
+    let image = content.image_metadata();
+    let files = that_fit(content.into_files());
+    let named = files_named(&stored.mime, bytes);
     EntryDetails {
         text,
-        image: content.image_metadata(),
-        files: that_fit(content.into_files()),
+        image,
+        files_left_out: u32::try_from(named.saturating_sub(files.len())).unwrap_or(u32::MAX),
+        files,
         preview_truncated: truncated,
         entry: stored.summary,
     }
@@ -210,12 +214,7 @@ impl<'a> ResolvedContent<'a> {
             };
         }
         let semantic_mime = canonical_mime(stored_mime);
-        let files = match semantic_mime {
-            "text/uri-list" | "x-special/gnome-copied-files" | "text/plain" => {
-                parse_files(semantic_mime, bytes)
-            }
-            _ => Vec::new(),
-        };
+        let files = parse_files(semantic_mime, bytes);
         let local_image = local_image_source_from_files(&files, max_file_bytes);
         let kind = if local_image.is_some() {
             EntryKind::Image
@@ -305,10 +304,14 @@ fn image_reader<R: BufRead + Seek>(reader: ImageReader<R>) -> io::Result<ImageRe
     reader.limits(limits);
     Ok(reader)
 }
-fn parse_files(mime: &str, bytes: &[u8]) -> Vec<FilePreview> {
-    let Ok(text) = std::str::from_utf8(bytes) else {
-        return Vec::new();
-    };
+/// The addresses of files in a content of this type, and what is to become of the files.
+fn addresses(mime: &str, bytes: &[u8]) -> (FileSelectionOperation, impl Iterator<Item = Url>) {
+    let names_files = matches!(
+        mime,
+        "text/uri-list" | "x-special/gnome-copied-files" | "text/plain"
+    );
+    let text = std::str::from_utf8(bytes).ok().filter(|_| names_files);
+    let text = text.unwrap_or_default();
     let mut lines = text
         .lines()
         .filter(|line| !line.is_empty() && !line.starts_with('#'));
@@ -321,25 +324,36 @@ fn parse_files(mime: &str, bytes: &[u8]) -> Vec<FilePreview> {
     } else {
         Copy
     };
-    // Inspect enough valid URIs to distinguish a single-image selection from
-    // a longer file list, even when invalid lines precede later references.
     // Plain text is prose unless a line is explicitly a file URI: any `word:`
     // prefix would otherwise parse as a URL with an arbitrary scheme.
     let file_scheme_only = mime == "text/plain";
-    lines
-        .filter_map(|uri| file_preview(uri, operation, file_scheme_only))
+    let addresses = lines
+        .filter_map(|uri| Url::parse(uri).ok())
+        .filter(move |url| !file_scheme_only || url.scheme() == "file");
+    (operation, addresses)
+}
+fn parse_files(mime: &str, bytes: &[u8]) -> Vec<FilePreview> {
+    let (operation, addresses) = addresses(mime, bytes);
+    // Inspect enough valid URIs to distinguish a single-image selection from
+    // a longer file list, even when invalid lines precede later references.
+    addresses
         .take(MAX_FILES + 1)
+        .map(|url| file_preview(url, operation))
         .collect()
 }
-fn file_preview(
-    uri: &str,
-    operation: FileSelectionOperation,
-    file_scheme_only: bool,
-) -> Option<FilePreview> {
-    let url = Url::parse(uri).ok()?;
-    if file_scheme_only && url.scheme() != "file" {
-        return None;
+/// How many files there are in it, also beyond those that are looked at.
+fn files_named(stored_mime: &str, bytes: &[u8]) -> usize {
+    if detected_image_mime(bytes).is_some() {
+        return 0;
     }
+    let mime = if stored_mime.is_empty() {
+        "text/plain"
+    } else {
+        stored_mime
+    };
+    addresses(canonical_mime(mime), bytes).1.count()
+}
+fn file_preview(url: Url, operation: FileSelectionOperation) -> FilePreview {
     let local_path = url.to_file_path().ok();
     let display_name = local_path
         .as_deref()
@@ -352,12 +366,12 @@ fn file_preview(
                 .map(str::to_owned)
         })
         .unwrap_or_else(|| "File".into());
-    Some(FilePreview {
+    FilePreview {
         exists: local_path.is_some_and(|path| path.exists()),
         uri: Secret::new(url.into()),
         display_name: Secret::new(display_name),
         operation,
-    })
+    }
 }
 fn canonical_mime(mime: &str) -> &str {
     const ALIASES: [(&str, &str); 6] = [

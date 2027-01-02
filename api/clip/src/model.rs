@@ -81,12 +81,14 @@ pub struct FilePreview {
 
 /// `text` is at most 256 KiB, the start of the entry when `preview_truncated`. The rest
 /// of a larger entry, and the bytes of an image, are never sent. `files` are the first 100 that
-/// the text names, and less than [`MOST_FILES_BYTES`](crate::MOST_FILES_BYTES).
+/// the text names, and less than [`MOST_FILES_BYTES`](crate::MOST_FILES_BYTES). It names
+/// `files_left_out` more; of a larger entry those in its start are counted.
 #[derive(Debug, Serialize, Deserialize)]
 pub struct EntryDetails {
     pub entry: EntrySummary,
     pub text: Option<Secret<String>>,
     pub files: Vec<FilePreview>,
+    pub files_left_out: u32,
     pub image: Option<ImageMetadata>,
     pub preview_truncated: bool,
 }

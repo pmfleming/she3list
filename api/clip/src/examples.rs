@@ -58,6 +58,7 @@ pub fn details() -> EntryDetails {
             exists: true,
             operation: FileSelectionOperation::Cut,
         }],
+        files_left_out: 0,
         image: Some(ImageMetadata {
             width: 640,
             height: 480,

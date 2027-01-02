@@ -56,6 +56,9 @@ pub enum NotActed {
     },
     /// The entry names a file that is not there any more.
     FileGone,
+    /// The entry names this file, but it is one of those that
+    /// [`EntryDetails`](crate::model::EntryDetails) leaves out, so nobody has seen its name.
+    FileLeftOut,
     /// There is nowhere to paste: see [`NoSession`].
     NoSession,
     /// The entry **is** deleted, but a copy of its content is left. The daemon tries again to
