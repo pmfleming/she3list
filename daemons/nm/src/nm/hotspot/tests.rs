@@ -7,8 +7,9 @@ use std::time::{Duration, Instant};
 use anyhow::Result;
 use zbus::OwnedObjectPath;
 
+use crate::error::{ErrorCode, ErrorOperation, ErrorReport};
 use crate::nm::{ConnectionSettings, SETTINGS_PATH};
-use crate::test_support::workflows::{FakeNm, isolated};
+use crate::test_support::workflows::{FakeNm, Outcome, isolated};
 use crate::variant::value_map;
 
 /// It has this many profiles of hotspots, all volatile, and lets none of them go.
@@ -122,6 +123,52 @@ fn a_left_hotspot_can_be_remembered_while_others_are_tried() -> Result<()> {
                 assert!(is_free, "the list is locked");
             });
             assert_eq!(*fake.nm.left_hotspots(), [1, 2, 3].map(profile));
+            Ok(())
+        },
+    )
+}
+
+/// What cannot be read says nothing of whether there is a hotspot, and one that runs is not
+/// told as none.
+#[test]
+fn a_hotspot_that_cannot_be_read_is_not_none() -> Result<()> {
+    isolated(
+        concat!(
+            module_path!(),
+            "::a_hotspot_that_cannot_be_read_is_not_none"
+        ),
+        || {
+            let fake = that_keeps_hotspots(1)?;
+            {
+                let mut state = fake.state.lock().unwrap();
+                (state.hotspot, state.current) = (true, Some(Outcome::Connected));
+            }
+            assert!(fake.nm.hotspot_status()?.active);
+            let mut wrong = Vec::new();
+            for hidden in ["Mode", "ActiveConnection", "Connection"] {
+                fake.state.lock().unwrap().hides = Some(hidden);
+                let status = fake.nm.hotspot_status().map(|status| status.active);
+                let stopped = fake.nm.stop_hotspot().map(|stopped| stopped.status);
+                for told in [status.map(|_| ()), stopped.map(|_| ())] {
+                    let code = told.map_err(|error| {
+                        ErrorReport::from_error(&error, ErrorOperation::HotspotOperation).code
+                    });
+                    if code != Err(ErrorCode::AuthorizationRequired) {
+                        wrong.push(format!("{hidden}: {code:?}"));
+                    }
+                }
+            }
+            // A connection without a profile is none, and there is nothing else to ask.
+            {
+                let mut state = fake.state.lock().unwrap();
+                (state.hides, state.names_no_profile, state.lists) = (None, true, 0);
+            }
+            assert!(!fake.nm.hotspot_status()?.active);
+            let lists = fake.state.lock().unwrap().lists;
+            if lists != 0 {
+                wrong.push(format!("the profiles were listed {lists} times"));
+            }
+            assert!(wrong.is_empty(), "{wrong:#?}");
             Ok(())
         },
     )

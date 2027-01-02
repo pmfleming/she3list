@@ -195,24 +195,28 @@ impl Nm {
 
     fn hotspot_status_for_device(&self, device: HotspotDevice) -> Result<Option<HotspotStatus>> {
         let wifi = self.proxy(&device.path, WIFI_IFACE)?;
-        if wifi.get_property::<u32>("Mode").unwrap_or(0) != WIFI_MODE_AP {
-            return Ok(None);
-        }
+        let mode: Option<u32> = if_there(wifi.get_property("Mode")).context("read the mode")?;
         drop(wifi);
-        let device_proxy = self.proxy(&device.path, DEVICE_IFACE)?;
-        let active_path: OwnedObjectPath = device_proxy
-            .get_property("ActiveConnection")
-            .unwrap_or_default();
-        drop(device_proxy);
-        if active_path.as_str() == "/" {
+        if mode != Some(WIFI_MODE_AP) {
             return Ok(None);
         }
+        // It can have ended since the device was asked: then there is no active connection, or none
+        // to name its profile, or no profile.
+        let device_proxy = self.proxy(&device.path, DEVICE_IFACE)?;
+        let active_path = named_if_there(device_proxy.get_property("ActiveConnection"))
+            .context("read the active connection")?;
+        drop(device_proxy);
+        let Some(active_path) = active_path else {
+            return Ok(None);
+        };
         let active = self.proxy(active_path.as_str(), ACTIVE_CONNECTION_IFACE)?;
         let state: u32 = active.get_property("State").unwrap_or(0);
-        let profile_path: OwnedObjectPath = active.get_property("Connection").unwrap_or_default();
+        let profile_path = named_if_there(active.get_property("Connection"))
+            .context("read the profile of the active connection")?;
         drop(active);
-        // It can have ended since the device was asked: then there is no active connection to name
-        // its profile, or no profile.
+        let Some(profile_path) = profile_path else {
+            return Ok(None);
+        };
         let Some(settings) = self.connection_settings_if_present(&profile_path)? else {
             return Ok(None);
         };
@@ -499,6 +503,21 @@ impl Nm {
     fn is_own_hotspot(&self, path: &OwnedObjectPath) -> Result<bool> {
         Ok(is_hotspot(&self.connection_settings(path)?) && self.is_volatile(path)?)
     }
+}
+
+/// `None` when what was asked has gone. What cannot be read for another reason is an error, for it
+/// can be a hotspot that runs.
+fn if_there<T>(read: zbus::Result<T>) -> Result<Option<T>> {
+    match read {
+        Ok(value) => Ok(Some(value)),
+        Err(error) if crate::error::is_gone(&error) => Ok(None),
+        Err(error) => Err(error.into()),
+    }
+}
+
+/// NetworkManager names `/` when there is none.
+fn named_if_there(read: zbus::Result<OwnedObjectPath>) -> Result<Option<OwnedObjectPath>> {
+    Ok(if_there(read)?.filter(|named| named.as_str() != "/"))
 }
 
 /// A profile that does not say what it is is one for a network.
