@@ -4,6 +4,7 @@ use crate::{
     faults::{Fault, Faults},
     health::SetAsideLog,
 };
+use sha2::{Digest as _, Sha256};
 use std::{
     fmt,
     fs::{self, File, OpenOptions, TryLockError},
@@ -292,6 +293,10 @@ impl Mark {
     pub(crate) fn is_empty(&self) -> bool {
         self.length == 0
     }
+
+    pub(crate) fn is_as_long_as(&self, other: &Self) -> bool {
+        self.length == other.length
+    }
 }
 
 impl From<&fs::Metadata> for Mark {
@@ -354,6 +359,25 @@ impl FromStr for Mark {
             modified: (next().parse()?, next().parse()?),
         })
     }
+}
+
+/// What is in this file, as a short text that another content does not have. `None` if the
+/// file does not look like this, or not any more when all of it was read.
+pub(crate) fn digest_of(path: &Path, mark: Mark) -> io::Result<Option<String>> {
+    let mut file = private_file(path, Create::Never)?;
+    let mut digest = Sha256::new();
+    let mut part = vec![0; 1 << 20];
+    while Mark::from(&file.metadata()?) == mark {
+        let length = file.read(&mut part)?;
+        if length == 0 {
+            let whole = digest.finalize();
+            return Ok(Some(
+                whole.iter().map(|byte| format!("{byte:02x}")).collect(),
+            ));
+        }
+        digest.update(&part[..length]);
+    }
+    Ok(None)
 }
 
 fn unsafe_file(path: &Path, why: &str) -> io::Error {

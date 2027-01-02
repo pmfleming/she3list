@@ -2367,6 +2367,78 @@ async fn nothing_set_aside_outlives_a_database_that_may_not_be_kept() {
     }
 }
 
+/// The engine fails on the database, and while the question about that is open somebody sets
+/// its time anew, or puts the same bytes there once more. That is no other database, so its log
+/// is still its own: it is read, and nobody hears that it is foreign.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_database_with_the_same_bytes_keeps_its_log() {
+    for (copies, how) in [Copies::Snapshots]
+        .into_iter()
+        .chain(NO_SNAPSHOTS)
+        .flat_map(|copies| ["another time", "copied over", "replaced"].map(|how| (copies, how)))
+    {
+        let case = format!("{copies:?}, {how}");
+        let root = tempfile::tempdir().unwrap();
+        let main = main_file(root.path());
+        let store = start(root.path(), alpha(copies));
+        let handle = ready(&store, "alpha").await;
+        add(&handle, "alpha", "in the database").await.unwrap();
+        assert!(store.shutdown(SOON).await);
+        killed_with(root.path(), copies, "only in the log").await;
+
+        let faults = Faults::default();
+        (0..3).for_each(|_| faults.once(Fault::CheckPanics));
+        let mut slow = config(root.path()).with_faults(&faults);
+        slow.retry = Duration::from_secs(60);
+        let store = Store::start(slow, alpha(copies));
+        assert_eq!(broken(&store, "alpha").await.problem, Problem::Unclear);
+        let bytes = std::fs::read(&main).unwrap();
+        match how {
+            "another time" => {
+                let file = std::fs::File::options().write(true).open(&main).unwrap();
+                let hour = Duration::from_secs(60 * 60);
+                file.set_modified(std::time::SystemTime::now() - hour)
+                    .unwrap();
+            }
+            "copied over" => put(Some(Fault::ByCopyingOver), &bytes, &main),
+            _ => put(None, &bytes, &main),
+        }
+        assert!(store.shutdown(SOON).await);
+
+        let store = start(root.path(), alpha(copies));
+        looked_at(&store).await;
+        // As the history of the apps answers by itself.
+        let namespace = store.namespace("alpha");
+        if let Some(found) = namespace.broken() {
+            let _ = namespace.go_on_without_log(found.found_ms).await;
+        }
+        let rows = bodies(&ready(&store, "alpha").await, "alpha").await;
+        assert_eq!(rows, ["in the database", "only in the log"], "{case}");
+        assert_eq!(foreign_logs(&store), NOTHING, "{case}");
+        assert!(!store.health().files[0].without_log, "{case}");
+    }
+}
+
+/// A log was set aside earlier, and lies beside a database that is damaged today. Who chooses
+/// to delete that one deletes the log with it, and who keeps the one keeps the other.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_log_set_aside_earlier_goes_when_somebody_deletes_the_database() {
+    let copies = Copies::AskEachTime;
+    for request in [Request::DeleteAndStartEmpty, Request::StartEmpty] {
+        let root = tempfile::tempdir().unwrap();
+        let main = main_file(root.path());
+        with_secret(root.path(), copies).await;
+        damage_file(&main).unwrap();
+        let aside = set_aside_before(&main, Duration::from_secs(60));
+        std::fs::write(&aside, "a log").unwrap();
+        let store = start(root.path(), alpha(copies));
+        choose(&store, "alpha", request).await;
+        let kept = request == Request::StartEmpty;
+        assert_eq!(aside.exists(), kept, "{request:?}");
+        assert_eq!(foreign_logs(&store).len(), usize::from(kept), "{request:?}");
+    }
+}
+
 /// A log that was set aside stays for seven days. Then the store deletes it, at a start or
 /// while it runs or waits for an answer. Nothing else that has such a name goes.
 #[tokio::test(flavor = "multi_thread")]

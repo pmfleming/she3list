@@ -526,6 +526,8 @@ fn insist<T>(mut look: impl FnMut() -> Result<T, EngineError>) -> Result<T, Engi
 /// that log is there it stays so, whatever takes the place of the database
 /// (`log_of`). If the log goes, the database that was there first stays written down: that
 /// another one was copied over it says that the log was not the one of this.
+/// What was in the database is written down as well, so that one with the same bytes is not
+/// taken for another one because it has another time.
 pub(crate) fn note_question(layout: &Layout, about: Option<Mark>) -> io::Result<()> {
     let asked = &layout.asked();
     let log = log_beside(layout);
@@ -536,8 +538,16 @@ pub(crate) fn note_question(layout: &Layout, about: Option<Mark>) -> io::Result<
     let first = files::read_line::<Mark>(asked, "file")?.filter(|first| {
         log.is_none() && about.is_some_and(|about| about.identity == first.identity)
     });
+    // To look at all of it costs something, but only once for a question. If it cannot be read,
+    // the question is put all the same.
+    let bytes = match (first, about) {
+        (Some(_), _) => files::read_line(asked, "bytes")?,
+        (None, Some(about)) => files::digest_of(&layout.main(), about).unwrap_or_default(),
+        (None, None) => None,
+    };
     let mut lines = vec![("at_ms", files::now_ms().to_string())];
     lines.extend((first.or(about)).map(|about| ("file", about.to_string())));
+    lines.extend(bytes.map(|bytes| ("bytes", bytes)));
     lines.extend(log.map(|log| ("log", log.to_string())));
     match files::write_record(asked, &lines) {
         // The question itself is written down already.
@@ -582,6 +592,15 @@ fn log_of(layout: &Layout, main: Mark) -> io::Result<LogBeside> {
     let emptied = files::read_line::<Mark>(&layout.engine(), "emptied")?;
     let asked = files::read_line::<Mark>(&layout.asked(), "file")?;
     let asked_with = files::read_line::<Mark>(&layout.asked(), "log")?;
+    let (main, unsure) = match asked {
+        Some(asked) if asked != main => match same_bytes(layout, asked, main)? {
+            // Somebody has set its time anew, or has put the same there again.
+            Some(true) => (asked, false),
+            Some(false) => (main, false),
+            None => (main, true),
+        },
+        _ => (main, false),
+    };
     // The store has written into neither of them since it asked, so this finds a
     // database that was written over and is still the same file.
     let written_over = asked.is_some_and(|asked| asked.identity == main.identity && asked != main);
@@ -608,7 +627,7 @@ fn log_of(layout: &Layout, main: Mark) -> io::Result<LogBeside> {
         {
             LogBeside::Strange {
                 why: STRANGE_LOG,
-                gone: true,
+                gone: !unsure,
             }
         }
         // That a log is there does not say that anything is in it.
@@ -625,6 +644,19 @@ fn log_of(layout: &Layout, main: Mark) -> io::Result<LogBeside> {
         None if same && another && emptied.is_none() => LogBeside::Missing,
         _ => LogBeside::Fits,
     })
+}
+
+/// Whether the database has the bytes that it had when somebody was asked about it. `None`:
+/// nobody has written down what they were, or it cannot be read.
+fn same_bytes(layout: &Layout, asked: Mark, main: Mark) -> io::Result<Option<bool>> {
+    let Some(then) = files::read_line::<String>(&layout.asked(), "bytes")? else {
+        return Ok(None);
+    };
+    if !asked.is_as_long_as(&main) {
+        return Ok(Some(false));
+    }
+    let now = files::digest_of(&layout.main(), main).unwrap_or_default();
+    Ok(now.map(|now| now == then))
 }
 
 /// The logs that `.engine` has under this name (`GIVEN_UP`, `BEFORE`).
@@ -1654,6 +1686,37 @@ mod tests {
         std::fs::remove_file(layout.log())?;
         note_question(&layout, Some(now()?))?;
         assert!(matches!(log_of(&layout, now()?)?, LogBeside::Fits));
+        Ok(())
+    }
+
+    /// A question of an earlier version does not say what was in the database. If that looks
+    /// different by now, its log is not read, but nobody knows that the database it belonged to
+    /// is gone, so it is not deleted either.
+    #[test]
+    fn a_database_that_may_be_the_same_is_not_called_gone() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let layout = layout(root.path());
+        let (main, log) = (layout.main(), layout.log());
+        for path in [&main, &log] {
+            std::fs::write(path, "something")?;
+            files::private_file(path, Create::IfMissing)?;
+        }
+        let now = || Mark::of(&main).ok_or(io::ErrorKind::NotFound);
+        let known = [("file", now()?.identity), ("log", Identity::of(&log)?)];
+        let known = known.map(|(name, file)| (name, file.to_string()));
+        files::write_record(&layout.engine(), &known)?;
+        let asked = [
+            ("file", now()?.to_string()),
+            (
+                "log",
+                Mark::of(&log).ok_or(io::ErrorKind::NotFound)?.to_string(),
+            ),
+        ];
+        files::write_record(&layout.asked(), &asked)?;
+        // As long as the one before.
+        std::fs::write(&main, "different")?;
+        let found = log_of(&layout, now()?)?;
+        assert!(matches!(found, LogBeside::Strange { gone: false, .. }));
         Ok(())
     }
 

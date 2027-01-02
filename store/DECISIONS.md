@@ -291,18 +291,37 @@ it checks the file, or while it replaces it. This is what the store does about i
   neither and asks. If the person then chooses anything but to try again, only the log is set
   aside, and the file is checked by itself. A log that the store does not know came with the
   file, and is read.
+- **The same bytes are the same database.** When a person is asked, `.asked` also gets a digest of the whole
+  database (SHA-256, `bytes`). If the file has another time or is another one while the question is open, the
+  store reads it once more. With the same bytes it is the database that it was, and its log is its own: a
+  `touch`, or a copy of the same over it, changed only its time, and cost it its log until 2 January 2027.
+  Under `Copies::Never` that log was even deleted. To read the whole file costs as much as a check of it,
+  and happens only once for a question and when the file looks different. If nobody knows the bytes (a question
+  of an earlier version, or a file that cannot be read), a log is set aside and never deleted for that.
+  One misjudgment stays: if no question was open and somebody puts the same bytes there as a new file, without
+  the log, that is another database for the store. It asks, and where nothing may be kept the answer deletes
+  the log.
 - **A foreign log is kept for seven days.** Decided by the owner on 2 January 2027. It is renamed to
   `she3list.<namespace>.db.foreign-<time>-wal`, a name that nothing opens, because what is in it may
   be nowhere else. The store deletes it seven days after that time, by the clock of the computer,
   at a start, while the database is open and while a question about it is. `FileHealth::foreign_logs`
   says where each lies and until when, and `set_aside` has the names too. What the engine keeps beside a
-  log (`-shm`, `-tshm`) is made from it and holds nothing else, so that is deleted at once.
+  log (`-shm`, `-tshm`) is made from it and holds nothing else, so that is deleted at once. Nothing else
+  is: if another log has the name of the first one by then, it stays and is looked at by itself.
+- **A clock that jumps deletes no log.** There is only the clock of the computer to say how old a log is, and
+  the times of files are made with the same one. A computer without a battery begins far in the past until
+  the network corrects it. So a log is deleted only if it seems to be between seven and thirty days old. If it
+  seems older, or comes from the future, the clock was wrong then or is now: it gets the present time in its
+  name, and the seven days begin again. So a log may stay longer, if the computer was off for a month. It goes
+  early only if the clock jumps ahead by a few days or weeks, so that the log seems to be of an age that can be
+  true. Against that there would have to be a second clock that goes on while the computer is off.
 - **Who deletes, deletes all of it.** Decided by the owner on the same day. If a person chooses to
   delete the database, every log that was set aside for it goes in the same act. If the question was
   about the log itself, that log and the earlier ones are deleted and the database stays if it is sound. A log
   that came after the question is set aside, because nobody has answered for that. A service that wipes
   deletes what `set_aside` lists. And with `Copies::Never` nothing that was set aside outlives its
-  database: the logs go when that is deleted, and when another file has taken its place. The store knows
+  database: the logs go when that is deleted, and when another file has taken its place. If the store deletes
+  one that lay beside the new file, it says so in the journal and in `FileHealth::deleted_log`. The store knows
   whose log it is by the log that it has written beside each database (`before` in `.engine`); one that it has
   never seen counts as one of the present database, and goes after seven days at the latest.
 - **A log without which the store has gone on is never read again.** `.engine` keeps which one it was
@@ -315,24 +334,33 @@ it checks the file, or while it replaces it. This is what the store does about i
   after every commit, before the change is called stored, what the last frame of the log is and
   where (`she3list.<namespace>.written`). The sum in its head is made of everything before it, and of
   two numbers that the engine makes anew each time the log begins again. So a log with that frame
-  has everything that was stored, and no older copy has it, neither of this log nor of an earlier one.
-  If it is not there, the log is foreign; if the log is empty and should not be, it is missing. The note
+  was whole when that frame was written, and no older copy has it, neither of this log nor of an earlier
+  one. The frame has to be there to its end: a log that somebody has cut, also inside the last frame, is
+  not the one that was written. What the store does not look at is what comes before that frame. If that is
+  damaged later, the engine stops reading there without a word, as it did before.
+  If the frame is not there, the log is foreign; if the log is empty and should not be, it is missing. The note
   says when the log is empty, too, and after an orderly end every log with something in it is foreign.
   "Empty" means that no change is stored in it. The engine writes the beginning of a log, and the pages
   of a change, before the change is stored, and a kill at that moment leaves them there.
   It costs one small write for each commit, without waiting for the disk, and three that wait each
   time the log is emptied. What may be lost of it in a power failure makes it ask for less, so the right
-  log always passes.
+  log always passes. The note is read as it is written, and not through a link: if one is there, nothing is
+  opened, and the error names it.
 - **What that does not see.** (1) The first commit after the log was emptied: between the moment
   before it and the moment when its end is noted, the store does not know how the log ends. If the
-  process is killed in these few milliseconds, whatever log is put there then is read. (2) A kill
+  process is killed in these few milliseconds, whatever log is put there then is read. It takes longer
+  if that commit fails and the process goes on, as when a migration cannot be stored: then it is so until
+  the next commit, or until the log is emptied again. (2) A kill
   between any other commit and its note: a copy that was made in exactly that state lacks at most the
   one change that nobody was told is stored. (3) After a power failure the last notes may be missing, so a
   copy from the last seconds before it may pass, without the changes of those seconds; if the first
   note since the log was emptied is missing as well, so may any. (4) If somebody writes over the
-  database as well, the store takes the two for a pair that was put back together, as before.
+  database as well, the store takes the two for a pair that was put back together, as before. A new time
+  of the database is enough for that, unless a question was open: only then the store knows its bytes.
   (5) The shared file: its log is that of several processes, and only its identity is compared.
-  (6) The first start after an earlier version of the store, which has left no note.
+  (6) The first start after an earlier version of the store, which has left no note. (7) A log that is
+  damaged before its last frame (above). (8) A note that another program of the same user has deleted or
+  written anew. Such a program can do worse directly.
 - **After an orderly end there is no log.** With a file for each namespace the store empties it
   when it ends, if nobody is reading. So whoever stops the service, puts a backup there in any
   way and starts it again is not asked anything.
