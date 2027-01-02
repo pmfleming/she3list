@@ -143,7 +143,7 @@ With `expected_version`, the `version` of `Details`, an update is refused with `
 
 ## Codes of a network
 
-The camera belongs to the shell. `wifi.qr.parse` looks at what it read: the SSID, the security, whether it is hidden and whether there is a password. It takes the escapes of the format, and the quotes of older codes of NetworkManager around values in hexadecimal digits. Refused are:
+The camera belongs to the shell, and nothing outside the shell connects from a code through the daemon. `wifi.qr.parse` looks at what it read: the SSID, the security, whether it is hidden and whether there is a password. It takes the escapes of the format, and the quotes of older codes of NetworkManager around values in hexadecimal digits. Refused are:
 
 - a text that does not begin with `WIFI:` or has no SSID, or one that is too long;
 - a password for WPA that is not 8 to 63 characters or 64 hexadecimal digits, and a WEP key of a wrong length;

@@ -59,7 +59,9 @@ reveal credentials or mutate settings merely by opening. This does not add a gen
 enterprise/WEP editor: those authentication types retain their existing native
 SecretAgent fields and validation, rather than guessing replacements from defaults.
 Remember defaults on; explicit opt-out still creates only a volatile profile and
-never updates/deletes an earlier saved profile. Forget and Qrca remain separate.
+never updates/deletes an earlier saved profile. Forget remains separate. Nothing outside
+the shell connects from a Wi-Fi code through the daemon; a Qrca that a person installs
+writes to NetworkManager by itself, and none of this holds for what it writes.
 
 ## Boundary regressions and deployment
 

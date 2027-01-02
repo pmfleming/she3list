@@ -184,10 +184,12 @@ and proves DeleteSecrets cancels prompts without waiting on the confirmation loc
   its band field on the current profile; it no longer replays whole checkpoints
   that could restore obsolete passwords or overwrite unrelated edits. Recovery
   refuses a competing band change and does not reconnect a different profile.
-- Qrca delegated to `nm-daemon client` and `wifi.qr.connect`, with credentials on
-  stdin, not argv. That command is gone since the daemon speaks over its binary
-  socket, so Qrca needs a caller of `nm-api` before the two are deployed together. It waits for the matching terminal event, handles early replies
-  and transport loss without replay, and has no independent profile writer.
+- Nothing outside the shell connects from a Wi-Fi code through the daemon. The shell
+  has its own scanner, and sends what it read with `wifi.qr.connect`. A patched Qrca did
+  the same through `nm-daemon client`; the patch and that command are both gone. An
+  unpatched Qrca, if a person installs one, writes to NetworkManager by itself. It is
+  outside what the daemon promises: that there is one writer of profiles, and that the
+  person chooses whether a network is remembered.
 - Private-bus confirmation tests cover owner replacement, deletion, cancellation,
   staged edits, permission/auth requirements, policy changes, activation failure,
   read/write errors, concurrent edits before/after commit, mismatched secrets,
@@ -197,10 +199,7 @@ and proves DeleteSecrets cancels prompts without waiting on the confirmation loc
   Retiring the keyring backend also retires its old provider tests. VM checks on
   all three NM versions additionally cover actual band-edit password preservation.
   The final full frontend run passed 327 Qt cases (one existing RHI-only skip),
-  authoritative QML lint and the producer contract check. Qrca's 14 native
-  Qt/QProcess cases cover both Remember choices and failure ordering. The actual
-  local-build production NM/Qrca packages passed their tests, including isolated
-  scanner GUI startup. Lockfiles and the Rust toolchain policy were unchanged.
+  authoritative QML lint and the producer contract check. Lockfiles and the Rust toolchain policy were unchanged.
 
 The earlier intermittent activation-fixture timeout also occurred once in the
 production Nix build; diagnostic isolated runs and the subsequent production test
@@ -210,7 +209,7 @@ flakiness risk, not a claimed fix.
 
 ## Remaining rollout checkpoints
 
-4. Deploy daemon, Shelllist and Qrca together. Enter missing passwords through
+4. Deploy daemon and shell together. Enter missing passwords through
    normal Connect prompts with Remember enabled; verify explicit NM storage.
    No automatic import, profile recreation or ownership-only conversion.
 5. User-observed cold boot and before-login connection verification with backup

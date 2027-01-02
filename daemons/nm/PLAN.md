@@ -119,7 +119,6 @@ This is history. Where a step speaks of the D-Bus service, `nm-daemon client`, e
 
 ## Remaining open items
 
-1. Give Qrca, which is outside this repository, a caller of `nm-api`: it used `nm-daemon client`, which is gone.
-2. Run real Wi-Fi connect/cancel/SecretAgent integration tests on target machines, including OpenConnect multi-stage login and WireGuard key prompts.
-3. Optionally import OpenVPN and WireGuard configuration files; profiles are currently created with NetworkManager's own tooling.
-4. Continue reviewing complexity and test hotspots as new NetworkManager surfaces are added.
+1. Run real Wi-Fi connect/cancel/SecretAgent integration tests on target machines, including OpenConnect multi-stage login and WireGuard key prompts.
+2. Optionally import OpenVPN and WireGuard configuration files; profiles are currently created with NetworkManager's own tooling.
+3. Continue reviewing complexity and test hotspots as new NetworkManager surfaces are added.
