@@ -163,7 +163,8 @@ It deletes nothing there that it has not made. `reserve` has to be a folder of t
 symlink, and everything in it a plain file with the name, the size and the content that the daemon
 gives one. If anything is otherwise, all of it stays as it is, no room is kept, and `no_reserve` of
 the state names what is in the way. Move that elsewhere, and the next piece of work makes the
-reserve. `no_reserve` also says when there was no room for it.
+reserve. Until then, and when there was no room for it, `no_reserve` says that it is not whole. It
+is looked at for every answer, unless work goes on: that costs 0.2 ms.
 
 | What is full | What happens |
 |---|---|
@@ -179,16 +180,19 @@ down before that it begins, with an empty file: that works on a disk without a f
 on one without a free inode. There it begins nothing by itself.
 
 The history and the new inventory may find no room after such a cleanup. `error` of the state then
-begins with "The cleanup went through, but only", and the history shows the cleanup until the next
-piece of work, or until the daemon ends.
+begins with "The cleanup went through, but", or with "The cleanup has ended, but" when somebody or its
+time had ended it, and the history shows the cleanup until the next piece of work, or until the
+daemon ends.
 
-Where nothing goes, the run says for each cache that there was no space. Deleting any file there is
-enough, and the next cleanup works.
+Where nothing goes, the run says for each cache that there was no space, also when the reason is
+that something else is in the place of the reserve: only `no_reserve` names that. Deleting any file
+there is enough, and the next cleanup works.
 
 ### What is not promised
 
 - A single file that is moved by itself, and that somebody writes at the same size and gives its
-  old time between the last look at it and the move, goes as if nothing had happened.
+  old time between the last look at it and the move, goes as if nothing had happened. So do the
+  other names of a file when somebody does that in the moment after one of them was deleted.
 - What a program writes through a shared mapping into a file that is already taken out can go with
   it. Only for an agent session is the memory of the processes looked at, as their open files are.
 - A process that hangs in the kernel because a disk does not answer ends when the kernel lets go of
@@ -199,9 +203,11 @@ enough, and the next cleanup works.
   to the last block or file, is not cleaned until somebody frees a little there.
 - A cleanup of a full disk can be missing from the saved history. The state says so until the next
   piece of work.
-- A session that somebody begins to use during a request, less than a second after the daemon has
-  looked, is away from its place for a moment. When its program makes the folder anew in that moment,
-  the old one waits for its `Place`.
+- A session that somebody begins to use during a request, after the daemon has last looked, is away
+  from its place for a moment. That look is at most a second old, and the time that it took. When
+  its program makes the folder anew in that moment, the old one waits for its `Place`. A later
+  request that names the session then deletes the new folder, the old one comes back into its place,
+  and only another request deletes that one too.
 - What somebody puts into something that waits here through a folder that they had open, while the
   clock is set back to before it was taken out, goes with the rest if the clock is right again, to 2
   seconds, or the machine was started anew, before a cleanup looks at it. So does what they put
