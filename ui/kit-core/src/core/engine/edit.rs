@@ -329,9 +329,6 @@ impl Engine {
                 return;
             }
         }
-        if let Some(state) = f.leads_to {
-            self.todo.push(Then::Go(Goto::State(state)));
-        }
         let edit = self.edit.take();
         self.commit_from(place, edit);
     }
@@ -342,7 +339,8 @@ impl Engine {
     }
 
     /// Saves the value of a field, which was typed in this edit if it was typed.
-    /// Nothing is saved if it is wrong, or a mixed one that was not touched.
+    /// Nothing is saved if it is wrong, or a mixed one that was not touched. Only a
+    /// saved edit leads to another state.
     fn commit_from(&mut self, place: usize, edit: Option<Edit>) {
         let Some(f) = self.view.fields.get_mut(place) else {
             return;
@@ -367,6 +365,10 @@ impl Engine {
         let id = f.id;
         let zone = f.zone;
         let acts = f.acts;
+        let leads_to = match &edit {
+            Some(_) => f.leads_to,
+            None => None,
+        };
         let value = f.control.value();
         let owner = self.owner_of(zone);
         if !acts {
@@ -377,6 +379,13 @@ impl Engine {
         if self.in_settings() && is(self.panel.only, id) {
             self.memory.only = shown_kind(&value);
             self.sift(true);
+        }
+        if let Some(state) = leads_to {
+            self.todo.push(Then::LeadsOn {
+                state,
+                place,
+                drawing: self.drawing,
+            });
         }
         self.todo.push(Then::Saved {
             field: id,
@@ -437,6 +446,15 @@ impl Engine {
             f.saving = true;
             f.waits = queued > 0;
         }
+    }
+
+    /// A field whose value was saved leads to another state. If the panel has opened it
+    /// again, it cannot take the value, and the engine stays there.
+    pub(super) fn leads_on(&mut self, state: StateId, place: usize, drawing: u32) {
+        if drawing == self.drawing && self.edit.is_some() && is(self.field, place) {
+            return;
+        }
+        self.go(Goto::State(state));
     }
 
     /// Tab, after the field before was saved or dropped. It stays at a value that is

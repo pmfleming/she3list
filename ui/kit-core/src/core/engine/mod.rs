@@ -151,6 +151,12 @@ enum Then {
     },
     /// Go there.
     Go(Goto),
+    /// The panel has seen a save in a field that leads to another state.
+    LeadsOn {
+        state: StateId,
+        place: usize,
+        drawing: u32,
+    },
     /// Tab goes on to the next field.
     NextField {
         from: usize,
@@ -877,6 +883,11 @@ impl Engine {
                 drawing,
             } => self.saved(field, place, state, drawing),
             Then::Go(goto) => self.go(goto),
+            Then::LeadsOn {
+                state,
+                place,
+                drawing,
+            } => self.leads_on(state, place, drawing),
             Then::TimeIsUp => self.time_is_up(),
             Then::NextField {
                 from,

@@ -1344,6 +1344,63 @@ fn an_edit_does_not_come_back_over_a_value_that_was_replaced() {
     }
 }
 
+/// A field that leads to another state goes there once its value is saved. If the panel
+/// refuses it, or the value is wrong, or nothing was to be saved, the engine stays: the
+/// field, the marker and the value are where they were.
+#[test]
+fn a_field_that_leads_on_stays_until_its_value_is_saved() {
+    let with = |change: fn(&mut Field)| {
+        move |_: StateId| {
+            let mut view = three(true);
+            view.fields[1].leads_to = Some(StateId(2));
+            change(&mut view.fields[1]);
+            view
+        }
+    };
+    let gone = |told: &[Effect]| {
+        told.iter()
+            .any(|x| matches!(x, Effect::Show(_) | Effect::DraftLost(_)))
+    };
+    let saves = |told: &[Effect]| told.iter().any(|x| matches!(x, Effect::Save(..)));
+    let plain = with(|_| {});
+    for input in [key(Key::Enter), key(Key::Tab), back()] {
+        let mut e = start(panel(false, false), &plain);
+        type_b(&mut e, 1, &plain);
+        let told = turn(&mut e, 2, input.clone(), &plain);
+        assert!(told.contains(&Effect::Save(FIELD, text(66))));
+        assert_eq!(e.state(), StateId(2));
+
+        // Refused, and then taken.
+        let mut e = start(panel(false, false), &plain);
+        type_b(&mut e, 1, &plain);
+        let acts = vec![Act::Edit(FIELD, true)];
+        let told = turn_doing(&mut e, 2, input.clone(), acts, &plain);
+        assert!(told.contains(&Effect::Save(FIELD, text(66))));
+        assert!(!gone(&told), "{told:?}");
+        assert_eq!((e.state(), marked(&e)), (StateId(1), (Some(FIELD), true)));
+        assert_eq!(in_the_hand(&e), (Some(text(66)), Some((text(65), true))));
+        turn(&mut e, 3, input.clone(), &plain);
+        assert_eq!(e.state(), StateId(2));
+
+        // Wrong.
+        let wrong = with(|f| f.invalid = true);
+        let mut e = start(panel(false, false), &wrong);
+        type_b(&mut e, 1, &wrong);
+        let told = turn(&mut e, 2, input.clone(), &wrong);
+        assert!(told.contains(&Effect::Invalid(FIELD)), "{told:?}");
+        assert!(!gone(&told) && !saves(&told), "{told:?}");
+        assert_eq!((e.state(), marked(&e)), (StateId(1), (Some(FIELD), false)));
+        assert_eq!(in_the_hand(&e), (Some(text(66)), None));
+    }
+    // Several values, and nobody has chosen one.
+    let mixed = with(|f| f.mixed = true);
+    let mut e = start(panel(false, false), &mixed);
+    turn(&mut e, 1, Input::Act(Act::Edit(FIELD, true)), &mixed);
+    let told = turn(&mut e, 2, key(Key::Enter), &mixed);
+    assert!(!gone(&told) && !saves(&told), "{told:?}");
+    assert_eq!(e.state(), StateId(1));
+}
+
 /// The hand still holds a panel's own picture when Enter saves it, or Tab goes on to the
 /// next field. Then it holds nothing any more: what it does is not for the saved field.
 #[test]
