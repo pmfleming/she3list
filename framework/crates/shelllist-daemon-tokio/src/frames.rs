@@ -75,9 +75,9 @@
 //!   ([`FrameLimits::write`]). After that the connection is closed: a reader that is this slow is
 //!   cut off, and must connect again.
 //! - **A caller has 30 seconds to catch up** ([`FrameLimits::behind`]). This is for one that
-//!   takes each frame in time and never comes to the last. Only the time in which it lets the
-//!   daemon wait counts, and it counts from nothing again when the caller has read everything.
-//!   Then the connection is closed.
+//!   takes each frame in time and never comes to the last. The time in which it lets the daemon
+//!   wait is added up, and the time in which there is nothing for it is taken off again. At 30
+//!   seconds the connection is closed.
 //! - There may be 64 watches on a connection ([`FrameLimits::watches`]) and 1024 in all
 //!   ([`FrameLimits::all_watches`]). One more ends with [`NotDone::Busy`], also one that follows
 //!   an answer.
@@ -397,7 +397,7 @@ pub struct FrameLimits {
     pub opening: Duration,
     /// For one frame.
     pub write: Duration,
-    /// For a caller that is being written to all the time, until it has read everything.
+    /// How much longer a caller may let the daemon wait than there is nothing for it.
     pub behind: Duration,
     /// For a service to give the whole state.
     pub state: Duration,

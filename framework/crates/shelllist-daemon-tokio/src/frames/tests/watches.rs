@@ -340,7 +340,7 @@ async fn a_first_state_waits_for_room_and_is_refused_when_none_comes() {
 async fn a_reader_that_never_catches_up_is_cut_off_and_a_quick_one_is_not() {
     let limits = FrameLimits {
         write: LONG,
-        behind: Duration::from_secs(1),
+        behind: Duration::from_millis(1_500),
         ..FrameLimits::default()
     };
     let (logs, _capture) = Logs::start();
@@ -359,16 +359,17 @@ async fn a_reader_that_never_catches_up_is_cut_off_and_a_quick_one_is_not() {
     });
     let reads = tokio::spawn(async move {
         let begun = Instant::now();
-        while begun.elapsed() < Duration::from_secs(3) {
+        while begun.elapsed() < Duration::from_secs(4) {
             quick.next().await.expect("the quick one was cut off");
         }
         quick
     });
     let begun = Instant::now();
-    // Ten frames in a second. More than that waits for it, whatever is left out.
+    // The daemon waits for it some hundred milliseconds for a frame at most, far less than the
+    // time it has. But more always waits for it, whatever is left out.
     while slow.next().await.is_some() {
         assert!(begun.elapsed() < LONG, "it was never cut off");
-        sleep(Duration::from_millis(100)).await;
+        sleep(Duration::from_millis(20)).await;
     }
     assert_eq!(logs.matching(&["WARN", "has not caught up"]).len(), 1);
     let _quick = reads.await.unwrap();

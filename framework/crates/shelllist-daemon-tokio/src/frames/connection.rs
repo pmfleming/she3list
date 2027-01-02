@@ -208,10 +208,16 @@ impl<S: FrameService> Connection<S> {
 
     async fn write(&self, mut stream: OwnedWriteHalf) -> End {
         let limits = &self.daemon.limits;
-        // How long the caller has let us wait since it had read everything. What it waits for
-        // does not count, so nobody is cut off for what others do.
+        // How much longer the caller has let us wait than there was nothing for it. That nothing
+        // waits for a moment says little: for a slow reader it is often because of what was
+        // left out.
         let mut behind = Duration::ZERO;
-        while let Some(mut leaving) = self.outbox.next().await {
+        loop {
+            let idle = Instant::now();
+            let Some(mut leaving) = self.outbox.next().await else {
+                return End::Stopped;
+            };
+            behind = behind.saturating_sub(idle.elapsed());
             let begun = Instant::now();
             let writing = write_frame(&mut stream, &mut leaving.frame);
             let left = limits.behind.saturating_sub(behind);
@@ -221,13 +227,8 @@ impl<S: FrameService> Connection<S> {
                 Err(_) if left < limits.write => return End::Behind,
                 Err(_) => return End::TooSlow,
             }
-            drop(leaving);
             behind += begun.elapsed();
-            if self.outbox.is_read() {
-                behind = Duration::ZERO;
-            }
         }
-        End::Stopped
     }
 
     async fn read(self: &Arc<Self>, mut stream: OwnedReadHalf, tasks: &mut JoinSet<()>) -> End {

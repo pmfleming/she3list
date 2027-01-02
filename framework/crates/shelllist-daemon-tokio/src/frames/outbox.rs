@@ -427,13 +427,6 @@ impl Outbox {
 
     // For the writer.
 
-    /// Whether the caller has all that there was for it, and no watch has missed something.
-    pub(super) fn is_read(&self) -> bool {
-        let state = self.lock();
-        let mut watches = state.open.values().filter_map(|it| it.watching.as_ref());
-        state.queue.is_empty() && watches.all(|it| it.missed.is_none())
-    }
-
     /// The next frame. `None` when the daemon is going away and all is said.
     pub(super) async fn next(&self) -> Option<Leaving> {
         loop {

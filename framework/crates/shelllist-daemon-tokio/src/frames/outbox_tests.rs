@@ -349,20 +349,3 @@ fn all_callers_together_have_so_many_watches() {
     drop(one);
     drop(other);
 }
-
-#[test]
-fn all_is_read_when_nothing_waits_and_nothing_was_missed() {
-    let outbox = outbox();
-    assert!(outbox.is_read());
-    let _watch = open_watch(&outbox, 1);
-    assert!(outbox.state(1, event(b"a")));
-    assert!(!outbox.is_read());
-    sent(&outbox).unwrap();
-    assert!(outbox.is_read());
-    outbox.lost(1, 1);
-    sent(&outbox).unwrap();
-    assert!(!outbox.is_read(), "the whole state is still to come");
-    assert!(outbox.state(1, event(b"b")));
-    sent(&outbox).unwrap();
-    assert!(outbox.is_read());
-}
