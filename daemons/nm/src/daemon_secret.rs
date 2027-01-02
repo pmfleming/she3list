@@ -690,10 +690,7 @@ fn apply_secret_response(
     if let Some(reason) = request.policy.rejection(response.save) {
         return Err(SecretAgentError::NoSecrets(format!("{reason:?}")));
     }
-    let mut values = response_values(request, response.password, response.values);
-    values.retain(|key, value| {
-        request.secret_keys.contains(key) && !value.reveal_secret().is_empty()
-    });
+    let values = response_values(request, response.password, response.values);
     if values.is_empty() {
         return Err(SecretAgentError::NoSecrets(
             "secret request contained no requested values".to_string(),
@@ -718,6 +715,8 @@ fn reject_cancelled_response(cancelled: bool) -> SecretResult<()> {
         ));
     }
     Ok(())
+/// What of an answer is for NetworkManager. An empty value is none, so the password fills its
+/// place. [`PendingEntry::rejection`] looks for the same in an answer before it is taken.
 }
 
 fn response_values(
@@ -725,12 +724,18 @@ fn response_values(
     password: Option<Secret<String>>,
     mut values: SecretValues,
 ) -> SecretValues {
-    if let Some(password) = password.filter(|password| !password.reveal_secret().is_empty()) {
+    values.retain(|_, value| is_there(value));
+    if let Some(password) = password.filter(is_there) {
         values
             .entry(request.primary_secret_key().to_string())
+    values.retain(|key, _| request.secret_keys.contains(key));
             .or_insert(password);
     }
     values
+fn is_there(value: &Secret<String>) -> bool {
+    !value.reveal_secret().is_empty()
+}
+
 }
 
 fn apply_response_values(
@@ -937,7 +942,6 @@ impl PendingEntry {
 
     /// Why this answer is not handed on, as far as that can be said before it is.
     fn rejection(&self, answer: &SecretProvideParams) -> Option<NotDelivered> {
-        let is_there = |value: &Secret<String>| !value.reveal_secret().is_empty();
         let password = answer.password.as_ref().filter(|it| is_there(it));
         let offers = |key: &String| {
             answer.values.get(key).is_some_and(is_there)
