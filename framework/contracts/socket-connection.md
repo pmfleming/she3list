@@ -65,7 +65,15 @@ their callers send and however little they read. In bytes, and the same in MiB:
 | **Together** | | **905,969,664** | **864** |
 
 It is a sum of limits, not what a daemon uses. In real use there are a few connections, and
-nearly nothing waits. What is not in it:
+nearly nothing waits.
+
+One caller may have 128 MiB of the 256 MiB of states and events (`FrameLimits::unsent_bytes`),
+where it was 64 MiB before, so that a daemon can declare a state of 64 MiB. That is a part of the
+row and not a row of its own, so the sum is the same. What changed is that two callers who do not
+read can use up what there is for all, where it took four, until they are cut off. And a declared
+state can be twice as large, which counts in the first point below.
+
+What is not in it:
 
 - **What the daemon itself has of a body**: a value that it has read from a request, a state or
   an answer while it is being encoded. A state for which there is no room is dropped at once, so
@@ -75,7 +83,13 @@ nearly nothing waits. What is not in it:
   measured.
 - **The rest of the last step.** A body that grows while it is encoded can have room for twice its
   bytes. Nothing is written into that room, and it is not counted.
-- **What the allocator keeps.** It does not give all of it back to the system when it is free.
+- **What the allocator keeps.** When callers leave, the daemon frees what waited for them, and the
+  allocator keeps a part of that for the next ones and does not give it back to the system. So the
+  process looks large afterwards, and does not grow with each crowd. Measured with 30 crowds, one
+  after the other, of 1,024 watches each and up to 256 MiB that nobody read: after a crowd had
+  left, less than 1 MiB was in use and 85 to 200 MiB were still of the process. With a crowd it had
+  260 MiB at the first, and never more than 287 MiB later. Told to give back what is free, the
+  allocator kept 8 MiB.
 
 A daemon that has other limits has another sum. An answer over its limit is lost
 (`Unknown::Unwritable`), a request over it is refused (`NotDone::Busy`), and a state waits.
