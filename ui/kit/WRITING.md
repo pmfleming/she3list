@@ -135,14 +135,14 @@ that on 2 January 2027.
 | a switch, an option that is pressed, the − and + of a number | At once, with the press. |
 | a value that is dragged | When the hand lets go. |
 | a number, a text, an address, and whatever the arrow keys have moved | With Enter, Tab or Shift Tab. |
-| any of them, after Esc or a press elsewhere | Not at all: the field has its old value back. |
+| the same, after Esc or a press elsewhere | Not at all: the field has its old value back. |
 
 After a press elsewhere the status line says so: "Name unchanged" (EDIT-4 in
 [ENGINE.md](../kit-core/ENGINE.md)). Only after a press on a switch it does not. That clears the
 sentence at once, and only the panel is told, by `Effect::DraftLost` (Q1 there).
 
-So a page has no "Save", no "Apply" and no "Done", and no button that
-says it in other words. Some still have one: see below.
+So a page has no "Save", no "Apply" and no "Done", and no button that says it in other words.
+One panel still has one: see below.
 
 - **A button does something**: it locks, connects, plays or removes. It is named after that.
 - **A guard is no save button.** A question before something that is hard to take back, or a much
