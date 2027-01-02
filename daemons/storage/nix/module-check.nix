@@ -50,6 +50,14 @@ assert nixpkgs.lib.hasInfix "X-RestartIfChanged=false" (
 # Long enough for the 45 seconds of the cleanup at the end.
 assert daemon.serviceConfig.TimeoutStopSec == "60s";
 assert configuration.home == "/home/owner";
+# The filters of these take away what a removal needs to be safe: openat2, statx, renameat2.
+assert daemon.serviceConfig.NoNewPrivileges;
+assert builtins.all (name: !(daemon.serviceConfig ? ${name})) [
+  "RestrictSUIDSGID"
+  "RestrictFileSystems"
+  "SystemCallFilter"
+  "SystemCallArchitectures"
+];
 # Nobody else measures or cleans, and what an older version has armed is disarmed.
 assert names systemd.services == [ "storage-shutdown" ];
 assert names systemd.timers == [ ];

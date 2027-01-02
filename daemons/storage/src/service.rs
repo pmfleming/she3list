@@ -102,8 +102,9 @@ struct Running {
     course: Arc<Course>,
 }
 impl View {
-    // Unreadable state is set aside and reads as defaults.
-    fn read(holder: &Owner, at: u64) -> Self {
+    // Unreadable state is set aside and reads as defaults. What is on its way out of a cache
+    // can only be looked at where something can be removed.
+    fn read(holder: &Owner, at: u64, can_clean: bool) -> Self {
         // A checkpoint that cannot be recorded yet (full disk) stays for the
         // next attempt; it must not keep the daemon from starting.
         if let Err(error) = state::recover(holder) {
@@ -113,7 +114,10 @@ impl View {
         Self {
             snapshot: preview(holder, &standing, at),
             history: state::history(holder),
-            leftovers: clean::settle(holder, &Pins::of(&standing.policy)),
+            leftovers: match can_clean {
+                true => clean::settle(holder, &Pins::of(&standing.policy)),
+                false => vec![],
+            },
             standing,
             running: None,
             error: None,
@@ -174,7 +178,8 @@ fn planned_under(snapshot: &Snapshot, standing: &Standing) -> bool {
 pub(crate) struct Storage {
     // Nobody else reads or writes the state, or deletes anything, while this lives.
     holder: Owner,
-
+    // Why nothing can be removed here, if that is so. It is looked at once, at the start.
+    cannot_clean: Option<String>,
     view: Mutex<View>,
     busy: watch::Sender<bool>,
     deadline: Deadline,
@@ -237,15 +242,19 @@ impl Storage {
         config.validate()?;
         let holder = state::own(config)?;
         let at = clock();
-
+        let unable = clean::able(&holder).err();
+        let cannot_clean = unable.map(|error| format!("{error:#}"));
+        if let Some(why) = &cannot_clean {
+            tracing::error!("nothing is removed, by nobody: {why}");
+        }
         let view = View {
             quiet_since: state::quiet_since(&holder, at),
-            ..View::read(&holder, at)
+            ..View::read(&holder, at, cannot_clean.is_none())
         };
         Ok(Arc::new(Self {
             view: Mutex::new(view),
             holder,
-
+            cannot_clean,
             busy: watch::Sender::new(false),
             deadline: Deadline::new(expire)?,
             limits,
@@ -276,7 +285,7 @@ impl Storage {
             inventory: snapshot.as_ref().map(|it| it.revision.clone()),
             last_run: view.history.first().map(|run| run.id.clone()),
             at_shutdown: None,
-
+            cannot_clean: self.cannot_clean.clone(),
             leftovers: view.leftovers.clone(),
             // As the scan measured it: never read from the disk here.
             advisories: (snapshot.as_ref()).map_or_else(Vec::new, |it| it.advisories.clone()),
@@ -285,7 +294,7 @@ impl Storage {
         // It differs from what the inventory shows as eligible: ages are current and
         // scan-time activity is rechecked at the end instead.
         let at_shutdown = snapshot
-            .filter(|_| Trigger::Shutdown.permitted(&state.policy))
+            .filter(|_| Trigger::Shutdown.permitted(&state.policy) && self.cannot_clean.is_none())
             .map(|snapshot| {
                 let available = live.map_or(u64::MAX, |live| live.available);
                 let (at, trigger) = ((self.clock)(), Trigger::Shutdown);
@@ -326,7 +335,9 @@ impl Storage {
         let owners = valid_owners(asked.owners)?;
         let mut view = self.view();
         view.free(NotCleaned::Running)?;
-
+        if self.cannot_clean.is_some() {
+            return Err(Refused::Said(NotCleaned::CannotClean));
+        }
         // What is in the files, and not what was there when the daemon read them last:
         // the plan that was looked at, of the policy that holds.
         view.standing = state::policy(&self.holder);
@@ -389,7 +400,9 @@ impl Storage {
         // the inventory acknowledge a newly planned revision before a cleanup.
         view.snapshot = preview(&self.holder, &view.standing, (self.clock)());
         // What is left waits for something else when its place is pinned now, or no longer.
-        view.leftovers = clean::settle(&self.holder, &Pins::of(&view.standing.policy));
+        if self.cannot_clean.is_none() {
+            view.leftovers = clean::settle(&self.holder, &Pins::of(&view.standing.policy));
+        }
         saved.map_err(refusal)?;
         Ok(policy)
     }
@@ -515,7 +528,7 @@ impl Storage {
     fn publish(&self, done: Done, course: &Course, limit: Duration) {
         // Files that hold a few megabytes are read without the lock: nobody else
         // writes them before the work is over.
-        let mut now = View::read(&self.holder, (self.clock)());
+        let mut now = View::read(&self.holder, (self.clock)(), self.cannot_clean.is_none());
         let mut error = match done.error {
             // Who ended it knows why it did not come to its end.
             Some(_) if course.cancelled() => None,
@@ -590,7 +603,7 @@ impl Storage {
             if view.running.is_some() {
                 view.inventory_at = Some(at);
             }
-        } else if settled && tend::due(&self.holder, at) {
+        } else if settled && self.cannot_clean.is_none() && tend::due(&self.holder, at) {
             self.begin(&mut view, work, move |storage, course| {
                 let (progress, close) = (|doing| storage.progress(doing), || course.close());
                 match tend::tend(&storage.holder, at, course.flag(), &progress, &close) {
@@ -621,7 +634,8 @@ impl Storage {
     // end has just stopped: another one would go on with what was to end.
     pub(crate) fn may_clean_at_the_end(&self) -> bool {
         let view = self.view();
-        let wanted = Trigger::Shutdown.permitted(&view.standing.policy);
+        let wanted =
+            Trigger::Shutdown.permitted(&view.standing.policy) && self.cannot_clean.is_none();
         if wanted && view.cut_short {
             tracing::info!("not cleaned at the end of the session: a cleanup was under way");
         }

@@ -39,6 +39,7 @@ pub fn state() -> State {
             bytes: 11,
             candidates: 12,
         }),
+        cannot_clean: Some("openat2: Function not implemented".into()),
         leftovers: vec![Leftover {
             path: Some("/home/user/.gradle/caches/8.14/transforms".into()),
             at: "/home/user/.local/state/she3list-storage/removals/1767139100-4711-0.gone".into(),

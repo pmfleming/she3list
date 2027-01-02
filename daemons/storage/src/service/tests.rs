@@ -785,7 +785,7 @@ async fn it_measures_thoroughly_at_the_first_look_and_then_twelve_hours_later() 
             observed,
             ..Default::default()
         };
-        let mut view = super::View::read(&state::Owner::assumed(&config), at);
+        let mut view = super::View::read(&state::Owner::assumed(&config), at, true);
         view.snapshot = Some(Arc::new(snapshot));
         view.inventory_at = begun;
         view.inventory_due(at)

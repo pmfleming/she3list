@@ -17,7 +17,9 @@ let
     # Gradle cache has thousands. The default soft limit of 1024 failed
     # every Gradle cleanup with EMFILE.
     LimitNOFILE = "65536:524288";
-    RestrictSUIDSGID = true;
+    # Not RestrictSUIDSGID: its filter takes openat2 away, which is what keeps a removal
+    # beneath its folder. Nothing that filters system calls is set here but this one, of
+    # personality(2), which a removal does not need.
     LockPersonality = true;
   };
 in

@@ -56,6 +56,15 @@ impl Process {
         kill_process(Pid::from_child(&self.0), signal).unwrap();
     }
 
+    /// To the daemon and not to the strace around it, which keeps a signal to itself.
+    fn signal_child(&self, signal: Signal) -> Result<()> {
+        let id = self.0.id();
+        let children = fs::read_to_string(format!("/proc/{id}/task/{id}/children"))?;
+        let child = children.split_whitespace().next().context("no child")?;
+        let child = Pid::from_raw(child.parse()?).context("no child")?;
+        Ok(kill_process(child, signal)?)
+    }
+
     async fn ended(&mut self) -> Result<ExitStatus> {
         let started = Instant::now();
         loop {
@@ -702,6 +711,36 @@ async fn a_stop_during_a_cleanup_ends_it_and_begins_no_other_one() -> Result<()>
     end(daemon).await?;
     assert_eq!(home.history()?.len(), 2);
     assert_eq!(home.left_of_agent_session()?, left);
+    Ok(())
+}
+
+/// The sandbox of a unit can take a system call away. Then nothing is removed in a less certain
+/// way, and the daemon says so once and not at every turn.
+#[tokio::test]
+async fn without_the_calls_that_keep_a_removal_in_its_folder_nothing_is_removed() -> Result<()> {
+    let home = Home::new()?;
+    let _systemd = home.systemd(Says::Job(Some("stop"))).await?;
+    let Some(mut daemon) = home.spawn_with("openat2:error=ENOSYS")? else {
+        return Ok(());
+    };
+    let mut peer = home.peer().await?;
+    let armed = Policy {
+        shutdown_enabled: true,
+        ..Policy::default()
+    };
+    assert_eq!(peer.call::<SetPolicy>(&armed).await?, Ok(armed));
+    let asked = measured(&home, &mut peer).await?;
+    let state = state_of(&mut peer).await?;
+    let why = state.cannot_clean.context("it says nothing")?;
+    assert!(why.contains("openat2"), "{why}");
+    assert_eq!((state.at_shutdown, state.error), (None, None));
+    let refused = peer.call::<Clean>(&asked).await?;
+    assert_eq!(refused, Err(Refused::Said(NotCleaned::CannotClean)));
+    drop(peer);
+    daemon.signal_child(Signal::TERM)?;
+    daemon.ended().await?;
+    assert!(home.agent_session().join("scratchpad/notes.md").exists());
+    assert!(home.history()?.is_empty());
     Ok(())
 }
 

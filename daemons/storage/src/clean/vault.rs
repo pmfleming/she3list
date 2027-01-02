@@ -949,6 +949,21 @@ fn recorded(home: &File, record: OsString) -> Result<Option<Place>, PathBuf> {
     look().map_err(|_| path.clone())
 }
 
+// Whether the system does what a removal needs to be safe. Without it none is begun.
+pub(crate) fn able(holder: &Owner) -> Result<()> {
+    let look = || -> Result<()> {
+        let folder = directory(&holder.removals()).context("openat2")?;
+        Seen::of(&beneath(&folder, Path::new("."))?)?;
+        // Nothing has this name, and a system that does not know the call says something else.
+        let (from, to, flags) = ("nothing", "nowhere", RenameFlags::NOREPLACE);
+        match renameat_with(&folder, from, &folder, to, flags) {
+            Ok(()) | Err(Errno::NOENT) => Ok(()),
+            Err(error) => Err(error).context("renameat2"),
+        }
+    };
+    look().context("This system does not do what a removal needs")
+}
+
 // Between two cleanups: puts back what was never compared, and says what is left.
 pub(crate) fn settle(holder: &Owner, pins: &Pins) -> Vec<Leftover> {
     match Vault::open(holder, "settle") {

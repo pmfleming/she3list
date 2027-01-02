@@ -27,4 +27,6 @@ pub enum NotCleaned {
     /// No candidate of the inventory has this `project`, and nothing that an earlier cleanup has
     /// left.
     UnknownOwner { owner: PathBuf },
+    /// Nothing can be removed here. `cannot_clean` of `storage.state` says why.
+    CannotClean,
 }

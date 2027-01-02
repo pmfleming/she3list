@@ -36,6 +36,9 @@ pub struct State {
     /// inventory shows as eligible: things are older by now, and what was in use when it was
     /// measured is looked at again then. `None`: it is off, or nothing was measured.
     pub at_shutdown: Option<Selection>,
+    /// Why nothing can be removed here at all, also when a person asks for it: the system does
+    /// not do what a removal needs to be safe. A sentence. `None`: it can.
+    pub cannot_clean: Option<String>,
     /// What cleanups have taken out of caches and not deleted to the end. At most 64, and
     /// those that wait for more than a cleanup first.
     pub leftovers: Vec<Leftover>,

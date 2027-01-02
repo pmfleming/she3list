@@ -23,7 +23,7 @@ use remove::SLICE;
 use remove::fingerprint;
 pub(crate) use remove::kept;
 use vault::Vault;
-pub(crate) use vault::{elsewhere, settle};
+pub(crate) use vault::{able, elsewhere, settle};
 
 // The cleanup at the end of the session. It uses the last measured plan:
 // revalidation is mandatory, and it never walks the whole disk, waits on a scan, or
